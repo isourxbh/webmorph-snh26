@@ -82,27 +82,36 @@ export function describeCluster(c: Cluster) {
   return `${Math.round(c.shareOfFailures * 100)}% of failures come from ${c.label}, failing at ${(c.failRate * 100).toFixed(0)}% vs a ${(c.baselineRate * 100).toFixed(1)}% baseline (${c.lift.toFixed(1)}×)${err}.`;
 }
 
-/** First 15-minute bucket where failure rate exceeds 3× the window's median bucket. */
+/**
+ * Failure onset via binomial change-point detection: try every 5-minute boundary and pick the
+ * split that maximises the log-likelihood gain of "two failure rates" over "one rate".
+ * Robust to low-traffic noise (e.g. a couple of failures at 3 AM), unlike threshold rules.
+ */
 export function detectOnset(tx: Transaction[], from: number, to: number): number | undefined {
-  const size = 15 * 60_000;
-  const buckets: { t: number; n: number; f: number }[] = [];
-  for (let t = from; t < to; t += size) buckets.push({ t, n: 0, f: 0 });
-  for (const t of tx) {
-    const i = Math.floor((t.ts - from) / size);
-    if (i >= 0 && i < buckets.length) { buckets[i].n++; if (t.status === 'failed') buckets[i].f++; }
+  const sorted = tx.filter((t) => t.ts >= from && t.ts <= to).sort((a, b) => a.ts - b.ts);
+  const N = sorted.length;
+  const F = sorted.filter((t) => t.status === 'failed').length;
+  if (N < 30 || F < 5) return undefined;
+  const ll = (f: number, n: number) => {
+    if (!n) return 0;
+    const p = Math.min(Math.max(f / n, 1e-6), 1 - 1e-6);
+    return f * Math.log(p) + (n - f) * Math.log(1 - p);
+  };
+  const base = ll(F, N);
+  let best: { t: number; gain: number } | undefined;
+  let i = 0, fBefore = 0;
+  for (let t = from + 30 * 60_000; t < to - 15 * 60_000; t += 5 * 60_000) {
+    while (i < N && sorted[i].ts < t) { if (sorted[i].status === 'failed') fBefore++; i++; }
+    const n1 = i, n2 = N - i, f2 = F - fBefore;
+    if (n1 < 15 || n2 < 15) continue;
+    if (f2 / n2 < 2 * Math.max(fBefore / n1, 0.005)) continue; // only rate *increases* count as onset
+    const gain = ll(fBefore, n1) + ll(f2, n2) - base;
+    if (!best || gain > best.gain) best = { t, gain };
   }
-  const rates = buckets.filter((b) => b.n >= 4).map((b) => b.f / b.n).sort((a, b) => a - b);
-  const median = rates[Math.floor(rates.length / 2)] ?? 0.03;
-  const threshold = Math.max(0.08, median * 3);
-  // Require two consecutive hot buckets to avoid flagging noise.
-  for (let i = 0; i < buckets.length - 1; i++) {
-    const a = buckets[i], b = buckets[i + 1];
-    if (a.n >= 4 && a.f / a.n > threshold && b.n >= 4 && b.f / b.n > threshold) return a.t;
-  }
-  return undefined;
+  return best && best.gain > 6 ? best.t : undefined;
 }
 
-export interface CorrelatedEvent { event: OpsEvent; relevance: number; why: string }
+export interface CorrelatedEvent { event: OpsEvent; relevance: number; raw: number; why: string; role: 'likely cause' | 'symptom' | 'context' }
 
 /** Ranks ops events by closeness to the failure onset and overlap with the suspected cluster. */
 export function correlateEvents(events: OpsEvent[], onset: number | undefined, cluster: Cluster | undefined, now: number): CorrelatedEvent[] {
@@ -117,11 +126,14 @@ export function correlateEvents(events: OpsEvent[], onset: number | undefined, c
       const text = `${e.source} ${e.title} ${e.detail}`.toLowerCase();
       const hits = terms.filter((t) => text.includes(t.split(' ')[0]));
       const kindWeight = e.kind === 'deploy' || e.kind === 'config' ? 1.3 : e.kind === 'alert' ? 1 : 0.6;
-      const relevance = Math.min(1, timeScore * kindWeight * (1 + 0.6 * hits.length) * 0.75);
+      const raw = timeScore * kindWeight * (1 + 0.6 * hits.length) * 0.75;
+      const relevance = Math.min(1, raw);
+      const role: CorrelatedEvent['role'] = (e.kind === 'deploy' || e.kind === 'config') && minutes <= 0 && minutes > -120 ? 'likely cause'
+        : (e.kind === 'alert' || e.kind === 'incident' || e.kind === 'traffic') && minutes >= 0 ? 'symptom' : 'context';
       const rel = minutes <= 0 ? `${Math.round(-minutes)} min before onset` : `${Math.round(minutes)} min after onset`;
       const why = `${rel}${hits.length ? ` · mentions ${hits.join(', ')}` : ''}${e.kind === 'deploy' ? ' · change event' : ''}`;
-      return { event: e, relevance, why };
+      return { event: e, relevance, raw, why, role };
     })
     .filter((c) => c.relevance > 0.05)
-    .sort((a, b) => b.relevance - a.relevance);
+    .sort((a, b) => b.raw - a.raw);
 }

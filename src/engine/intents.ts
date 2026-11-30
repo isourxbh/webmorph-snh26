@@ -1,0 +1,166 @@
+export type IntentId =
+  | 'overview'
+  | 'investigate_failures'
+  | 'reconcile_settlements'
+  | 'analyze_revenue'
+  | 'manage_disputes'
+  | 'process_refunds'
+  | 'review_fraud'
+  | 'merchant_health'
+  | 'gateway_health'
+  | 'compare';
+
+export interface Stage {
+  id: string;
+  label: string;
+  hint: string;
+  widgets: string[];
+  /** Stages that let the user act; promoted when the request is urgent. */
+  actionable?: boolean;
+}
+
+export interface IntentDef {
+  id: IntentId;
+  label: string;
+  verb: string; // "You're investigating failed transactions"
+  icon: string;
+  /** Root keywords (prefix-matched, typo tolerant) and their weights. */
+  keywords: Record<string, number>;
+  /** Multi-word phrases matched against normalised text. */
+  phrases?: Record<string, number>;
+  /** Topic tags used to rank supporting widgets. */
+  tags: string[];
+  stages: Stage[];
+  /** Default time window if the user did not say one (hours back from now, or 'today'). */
+  defaultWindow?: 'today' | number;
+  density: 'compact' | 'comfortable';
+  examples: string[];
+}
+
+export const INTENTS: Record<IntentId, IntentDef> = {
+  overview: {
+    id: 'overview', label: 'Overview', verb: 'Monitoring everything', icon: '◫',
+    keywords: { overview: 4, dashboard: 3, everything: 3, summary: 3, home: 3, reset: 3, default: 2, all: 1 },
+    phrases: { 'big picture': 3, 'show all': 2, 'start over': 3 },
+    tags: [], stages: [], defaultWindow: 'today', density: 'compact',
+    examples: ['Show me the overview'],
+  },
+  investigate_failures: {
+    id: 'investigate_failures', label: 'Investigate failures', verb: 'Investigating failed transactions', icon: '⚠',
+    keywords: { fail: 3, unsuccess: 3, declin: 2.5, error: 2, investigat: 2, debug: 2, why: 1.5, root: 1, cause: 1.5, broken: 2, issue: 1, problem: 1, timeout: 2, drop: 1, bounce: 1.5 },
+    phrases: { 'root cause': 3, 'not going through': 3, 'success rate': 1.5, 'what went wrong': 3 },
+    tags: ['failures', 'events', 'gateway', 'errors'],
+    stages: [
+      { id: 'failed', label: 'Failed Transactions', hint: 'What failed, and how much it costs', widgets: ['impact_summary', 'failed_tx', 'error_codes'] },
+      { id: 'root', label: 'Root Cause', hint: 'Which segment is abnormal, and since when', widgets: ['root_cause', 'failure_trend'] },
+      { id: 'events', label: 'Related Events', hint: 'Changes and alerts around the onset', widgets: ['related_events', 'gateway_status'] },
+      { id: 'resolve', label: 'Resolution', hint: 'Fix, recover, and communicate', widgets: ['resolution'], actionable: true },
+    ],
+    defaultWindow: 'today', density: 'comfortable',
+    examples: ["Investigate today's failed transactions", 'Why are card payments failing?'],
+  },
+  reconcile_settlements: {
+    id: 'reconcile_settlements', label: 'Reconcile settlements', verb: 'Reconciling settlements', icon: '⇄',
+    keywords: { settl: 4, reconcil: 4, payout: 3, ledger: 3, mismatch: 3, batch: 1.5, short: 1, missing: 1, books: 2 },
+    phrases: { 'close out': 2, 'match payments': 2 },
+    tags: ['settlements', 'events'],
+    stages: [
+      { id: 'batches', label: 'Settlement Batches', hint: 'Expected vs settled per gateway and day', widgets: ['settlements_table'] },
+      { id: 'mismatch', label: 'Mismatches', hint: 'Batches that do not add up', widgets: ['settlement_mismatches', 'alerts_feed'] },
+      { id: 'close', label: 'Close Out', hint: 'Resolve and sign off', widgets: ['closeout'], actionable: true },
+    ],
+    defaultWindow: 24 * 7, density: 'compact',
+    examples: ["Reconcile yesterday's settlements"],
+  },
+  analyze_revenue: {
+    id: 'analyze_revenue', label: 'Analyse revenue', verb: 'Analysing revenue', icon: '↗',
+    keywords: { revenue: 4, sales: 3, gmv: 3, trend: 2.5, growth: 3, earn: 2, income: 2, volume: 1.5, report: 2, analy: 1.5, forecast: 2, performance: 1, money: 1 },
+    phrases: { 'how much': 1.5, 'how are we doing': 2 },
+    tags: ['revenue', 'volume', 'trend', 'merchants', 'methods', 'regions'],
+    stages: [
+      { id: 'trend', label: 'Trend', hint: 'Where revenue is heading', widgets: ['kpi_revenue', 'kpi_volume', 'volume_trend'] },
+      { id: 'breakdown', label: 'Breakdown', hint: 'What it is made of', widgets: ['revenue_breakdown', 'method_mix', 'region_breakdown'] },
+      { id: 'merchants', label: 'Top Merchants', hint: 'Who drives it', widgets: ['top_merchants'] },
+      { id: 'report', label: 'Report', hint: 'Package and share', widgets: ['report_export'], actionable: true },
+    ],
+    defaultWindow: 24 * 7, density: 'compact',
+    examples: ['Show revenue trends for last week'],
+  },
+  manage_disputes: {
+    id: 'manage_disputes', label: 'Handle disputes', verb: 'Handling disputes', icon: '⚖',
+    keywords: { disput: 4, chargeback: 4, evidence: 3, claim: 1.5, contest: 2, representment: 3, deadline: 1.5 },
+    tags: ['disputes'],
+    stages: [
+      { id: 'open', label: 'Open Disputes', hint: 'Everything awaiting a response', widgets: ['kpi_disputes', 'disputes_table'] },
+      { id: 'deadlines', label: 'Deadlines', hint: 'What expires first', widgets: ['dispute_deadlines'] },
+      { id: 'respond', label: 'Evidence & Respond', hint: 'Attach proof and submit', widgets: ['dispute_workbench'], actionable: true },
+    ],
+    density: 'comfortable',
+    examples: ['Review open chargebacks'],
+  },
+  process_refunds: {
+    id: 'process_refunds', label: 'Process refunds', verb: 'Processing refunds', icon: '↺',
+    keywords: { refund: 4, reimburs: 3, return: 1.5, cancel: 1, approv: 1 },
+    phrases: { 'money back': 3, 'pay back': 2 },
+    tags: ['refunds'],
+    stages: [
+      { id: 'queue', label: 'Refund Queue', hint: 'Pending requests', widgets: ['kpi_refunds', 'refunds_queue'] },
+      { id: 'verify', label: 'Verify', hint: 'Check flagged, high-value requests', widgets: ['refund_review'] },
+      { id: 'process', label: 'Process', hint: 'Approve the rest in bulk', widgets: ['refund_bulk'], actionable: true },
+    ],
+    density: 'comfortable',
+    examples: ['Process pending refunds'],
+  },
+  review_fraud: {
+    id: 'review_fraud', label: 'Review fraud', verb: 'Reviewing suspicious activity', icon: '⛨',
+    keywords: { fraud: 4, suspicious: 3.5, risk: 3, scam: 3, fake: 2, velocity: 2, block: 2, stolen: 3, anomal: 2, abuse: 2, attack: 2 },
+    phrases: { 'card testing': 4 },
+    tags: ['fraud', 'risk', 'alerts'],
+    stages: [
+      { id: 'signals', label: 'Risk Signals', hint: 'Unusual patterns right now', widgets: ['kpi_risk', 'risk_clusters'] },
+      { id: 'context', label: 'Context', hint: 'Alerts raised by the risk engine', widgets: ['alerts_feed'] },
+      { id: 'decide', label: 'Decide', hint: 'Block or allow', widgets: ['fraud_actions'], actionable: true },
+    ],
+    defaultWindow: 'today', density: 'comfortable',
+    examples: ['Check suspicious transactions'],
+  },
+  merchant_health: {
+    id: 'merchant_health', label: 'Merchant health', verb: 'Reviewing a merchant', icon: '◉',
+    keywords: { merchant: 3, seller: 2, store: 1, partner: 1.5, client: 1, doing: 1 },
+    phrases: { 'how is': 1.5 },
+    tags: ['merchants', 'failures', 'disputes', 'refunds'],
+    stages: [
+      { id: 'profile', label: 'Profile', hint: 'At-a-glance health', widgets: ['merchant_profile'] },
+      { id: 'performance', label: 'Performance', hint: 'Volume and failures over time', widgets: ['volume_trend', 'failure_trend'] },
+      { id: 'issues', label: 'Issues', hint: 'Failures, disputes and refunds', widgets: ['failed_tx', 'disputes_table', 'refunds_queue'] },
+    ],
+    defaultWindow: 24 * 7, density: 'comfortable',
+    examples: ['How is Saffron Kitchen doing?'],
+  },
+  gateway_health: {
+    id: 'gateway_health', label: 'Gateway health', verb: 'Checking gateway health', icon: '⇶',
+    keywords: { gateway: 3, routing: 3, rout: 2.5, latency: 3, uptime: 3, slow: 2, provider: 1.5, failover: 3, outage: 2, down: 1.5, health: 1 },
+    tags: ['gateway', 'health', 'latency', 'failures'],
+    stages: [
+      { id: 'status', label: 'Status', hint: 'Live health per gateway', widgets: ['gateway_status', 'kpi_latency'] },
+      { id: 'errors', label: 'Errors', hint: 'Failure rate and error mix', widgets: ['failure_trend', 'error_codes'] },
+      { id: 'routing', label: 'Routing', hint: 'Shift traffic', widgets: ['routing_control'], actionable: true },
+    ],
+    defaultWindow: 'today', density: 'comfortable',
+    examples: ['Is the Kestrel gateway healthy?'],
+  },
+  compare: {
+    id: 'compare', label: 'Compare', verb: 'Comparing segments', icon: '⇔',
+    keywords: { compar: 4, vs: 4, versus: 4, against: 2, differen: 2, better: 1.5, worse: 1.5, between: 1 },
+    phrases: { 'side by side': 3 },
+    tags: ['compare', 'methods', 'regions', 'gateway'],
+    stages: [
+      { id: 'compare', label: 'Comparison', hint: 'Head-to-head metrics', widgets: ['comparison'] },
+      { id: 'drivers', label: 'Drivers', hint: 'What explains the gap', widgets: ['method_mix', 'region_breakdown', 'error_codes'] },
+    ],
+    defaultWindow: 24 * 7, density: 'compact',
+    examples: ['Compare UPI vs Card success rate'],
+  },
+};
+
+export const INTENT_LIST = Object.values(INTENTS);

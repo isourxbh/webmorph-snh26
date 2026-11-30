@@ -1,0 +1,234 @@
+import type { Scope } from '../data/query';
+import { startOfDay } from '../data/generate';
+import { CATALOG, DASHBOARD_WIDGETS, META, type WidgetKind } from './catalog';
+import { INTENTS, type IntentId } from './intents';
+import type { Entities, Urgency } from './entities';
+import type { Density, UIContext } from './context';
+import { usageScore, type Learned } from './adaptation';
+
+export type Variant = 'full' | 'compact' | 'text';
+
+export interface PlannedWidget {
+  id: string;
+  title: string;
+  kind: WidgetKind;
+  span: number;
+  variant: Variant;
+  score: number;
+  reasons: { label: string; delta: number }[];
+  pinned: boolean;
+  primary: boolean;
+}
+
+export interface PlannedStage {
+  id: string;
+  label: string;
+  hint: string;
+  actionable: boolean;
+  widgets: PlannedWidget[];
+}
+
+export interface LayoutPlan {
+  intent: IntentId;
+  label: string;
+  verb: string;
+  icon: string;
+  mode: 'dashboard' | 'workflow';
+  stages: PlannedStage[];
+  supporting: PlannedWidget[];
+  tray: PlannedWidget[];
+  columns: number;
+  density: Density;
+  urgency: Urgency;
+  navigation: 'none' | 'stepper-top' | 'stepper-bottom';
+  oneStageAtATime: boolean;
+  scope: Scope;
+  headline: string;
+  decisions: string[];
+}
+
+export interface PlanInput {
+  intent: IntentId;
+  entities: Entities;
+  ctx: UIContext;
+  learned: Learned;
+  now: number;
+}
+
+const GROUP_WIDGETS = new Set(['impact_summary', 'merchant_profile']);
+
+const ENTITY_TAGS = (e: Entities): string[] => {
+  const s = e.scope, tags: string[] = [];
+  if (s.methods?.length) tags.push('methods');
+  if (s.regions?.length) tags.push('regions');
+  if (s.merchants?.length) tags.push('merchants');
+  if (s.gateways?.length) tags.push('gateway');
+  if (s.statuses?.includes('failed')) tags.push('failures');
+  if (e.compare) tags.push('compare');
+  return tags;
+};
+
+/** Resolve the data window: explicit time from the request, else the task's sensible default. */
+export function resolveScope(intent: IntentId, e: Entities, now: number): { scope: Scope; defaulted: boolean } {
+  const scope = { ...e.scope };
+  const def = INTENTS[intent].defaultWindow;
+  if (!e.timeExplicit && def) {
+    if (def === 'today') Object.assign(scope, { from: startOfDay(now), to: now, timeLabel: 'Today' });
+    else Object.assign(scope, { from: now - def * 3_600_000, to: now, timeLabel: def === 168 ? 'Last 7 days' : `Last ${def}h` });
+    return { scope, defaulted: true };
+  }
+  return { scope, defaulted: false };
+}
+
+function columnsFor(ctx: UIContext, mode: LayoutPlan['mode']): number {
+  let c = ctx.device === 'mobile' ? 1 : ctx.device === 'tablet' ? 2 : mode === 'dashboard' ? 4 : 3;
+  if (ctx.a11y.largeText) c = Math.max(1, c - 1);
+  return c;
+}
+
+function spanFor(kind: WidgetKind, id: string, primary: boolean, cols: number, alone: boolean): number {
+  if (cols === 1) return 1;
+  if (GROUP_WIDGETS.has(id) || alone) return cols;
+  switch (kind) {
+    case 'kpi': return 1;
+    case 'table': return primary || cols <= 3 ? cols : 2;
+    case 'analysis': case 'action': return primary ? cols : Math.min(2, cols);
+    default: return Math.min(2, cols);
+  }
+}
+
+function variantFor(kind: WidgetKind, ctx: UIContext): Variant {
+  if (ctx.a11y.screenReader && (kind === 'chart' || kind === 'status')) return 'text';
+  if (ctx.device === 'mobile' && kind !== 'kpi') return 'compact';
+  return 'full';
+}
+
+/** Explainable relevance score for a widget given the full situation. */
+export function scoreWidget(id: string, intent: IntentId, e: Entities, ctx: UIContext, learned: Learned, urgency: Urgency, now: number) {
+  const m = META[id];
+  const reasons: PlannedWidget['reasons'] = [];
+  const add = (label: string, delta: number) => { if (delta) reasons.push({ label, delta: Math.round(delta * 10) / 10 }); };
+  add('baseline importance', m.base * 10);
+  if (!m.dashboard) add('task-specific widget', -6);
+  const itags = INTENTS[intent].tags;
+  const overlap = m.tags.filter((t) => itags.includes(t)).length;
+  add(`matches task topics (${overlap})`, Math.min(18, overlap * 6));
+  const etags = ENTITY_TAGS(e).filter((t) => m.tags.includes(t));
+  add(`matches what you mentioned (${etags.join(', ')})`, etags.length * 5);
+  const use = usageScore(learned, intent, id, now);
+  add('you use this often for this task', Math.min(12, use * 4));
+  const fb = learned.widgetWeights[intent]?.[id] ?? 0;
+  add(fb > 0 ? 'you rated this helpful' : 'you rated this unhelpful', fb * 6);
+  if (urgency && m.kind === 'action') add('urgent: actions first', 8 * urgency);
+  if (urgency && m.tags.includes('trend')) add('urgent: trends de-emphasised', -4 * urgency);
+  if (ctx.device === 'mobile' && (m.kind === 'chart' || m.kind === 'table')) add('small screen: heavy widget', m.kind === 'chart' ? -3 : -2);
+  if (ctx.a11y.screenReader && m.kind === 'chart') add('screen-reader mode: visual chart', -3);
+  const pinned = (learned.pinned[intent] ?? []).includes(id);
+  if (pinned) add('pinned by you', 100);
+  return { score: reasons.reduce((a, r) => a + r.delta, 0), reasons, pinned };
+}
+
+export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): LayoutPlan {
+  const def = INTENTS[intent];
+  const mode: LayoutPlan['mode'] = def.stages.length ? 'workflow' : 'dashboard';
+  const urgency: Urgency = ctx.urgencyOverride ?? entities.urgency;
+  const cols = columnsFor(ctx, mode);
+  const hidden = new Set(learned.hidden[intent] ?? []);
+  const decisions: string[] = [];
+  const { scope, defaulted } = resolveScope(intent, entities, now);
+
+  const make = (id: string, primary: boolean, alone: boolean): PlannedWidget => {
+    const m = META[id];
+    const s = scoreWidget(id, intent, entities, ctx, learned, urgency, now);
+    return { id, title: m.title, kind: m.kind, span: spanFor(m.kind, id, primary, cols, alone), variant: variantFor(m.kind, ctx), primary, ...s };
+  };
+
+  if (scope.timeLabel) decisions.push(defaulted ? `Scoped data to “${scope.timeLabel}” — the usual window for this task` : `Scoped data to “${scope.timeLabel}” as you asked`);
+  const named = entities.mentions.filter((m) => m.key !== 'timeLabel' && m.key !== 'urgency').map((m) => m.label);
+  if (named.length) decisions.push(`Filtered every widget to: ${named.join(', ')}`);
+
+  let stages: PlannedStage[] = [];
+  let supporting: PlannedWidget[] = [];
+  const tray: PlannedWidget[] = [];
+
+  if (mode === 'dashboard') {
+    const ids = DASHBOARD_WIDGETS.filter((id) => !hidden.has(id));
+    const scored = ids.map((id) => make(id, false, false));
+    // Pinned first, KPI strip next, then everything else by learned relevance.
+    scored.sort((a, b) => Number(b.pinned) - Number(a.pinned) || Number(b.kind === 'kpi') - Number(a.kind === 'kpi') || b.score - a.score);
+    if (urgency === 2) {
+      const keep = scored.filter((w) => w.kind === 'kpi' || w.kind === 'status' || META[w.id].tags.includes('health') || ['alerts_feed', 'gateway_status', 'failure_trend'].includes(w.id));
+      scored.filter((w) => !keep.includes(w)).forEach((w) => tray.push(w));
+      stages = [{ id: 'all', label: 'Now', hint: '', actionable: false, widgets: keep }];
+      decisions.push(`Urgent: trimmed the dashboard to ${keep.length} health-critical widgets`);
+    } else {
+      stages = [{ id: 'all', label: 'Dashboard', hint: '', actionable: false, widgets: scored }];
+      decisions.push(`Showing the standard ${scored.length}-widget dashboard, ordered by your usage`);
+    }
+  } else {
+    stages = def.stages.map((st) => {
+      const visible = st.widgets.filter((id) => !hidden.has(id) || st.widgets.length === 1);
+      st.widgets.filter((id) => !visible.includes(id)).forEach((id) => tray.push(make(id, false, false)));
+      // Keep authored order, but strong feedback can reorder within a stage.
+      const ordered = visible
+        .map((id, i) => ({ id, k: 100 - i * 5 + (learned.widgetWeights[intent]?.[id] ?? 0) * 6 }))
+        .sort((a, b) => b.k - a.k)
+        .map((x) => x.id);
+      return {
+        id: st.id, label: st.label, hint: st.hint, actionable: !!st.actionable,
+        widgets: ordered.map((id, i) => make(id, i === 0, ordered.length === 1)),
+      };
+    });
+    decisions.push(`Rebuilt the page as a ${stages.length}-step workflow: ${stages.map((s) => s.label).join(' → ')}`);
+
+    if (urgency === 2) {
+      const act = stages.filter((s) => s.actionable);
+      const rest = stages.filter((s) => !s.actionable).map((s) => {
+        s.widgets.slice(1).forEach((w) => tray.push(w));
+        return { ...s, widgets: s.widgets.slice(0, 1) };
+      });
+      stages = [...act.map((s) => ({ ...s, label: `Act now · ${s.label}` })), ...rest];
+      decisions.push('Urgent: moved the action step first and kept only the key widget of each other step');
+    }
+
+    const inStages = new Set(stages.flatMap((s) => s.widgets.map((w) => w.id)));
+    const candidates = CATALOG.filter((w) => !inStages.has(w.id) && !tray.some((t) => t.id === w.id) && !def.stages.some((s) => s.widgets.includes(w.id)))
+      .map((w) => make(w.id, false, false))
+      .filter((w) => !hidden.has(w.id))
+      .sort((a, b) => b.score - a.score);
+    const deviceCap = ctx.device === 'desktop' ? 5 : ctx.device === 'tablet' ? 3 : 0;
+    let cap = learned.supportCap[intent] ?? deviceCap;
+    if (ctx.device === 'mobile') cap = 0;
+    if (ctx.a11y.largeText) cap = Math.max(0, cap - 1);
+    if (urgency === 2) cap = 0; else if (urgency === 1) cap = Math.min(cap, 2);
+    const pinnedSupport = candidates.filter((w) => w.pinned);
+    supporting = [...pinnedSupport, ...candidates.filter((w) => !w.pinned && w.score > 8).slice(0, Math.max(0, cap - pinnedSupport.length))];
+    candidates.filter((w) => !supporting.includes(w)).forEach((w) => tray.push(w));
+    decisions.push(supporting.length
+      ? `Kept ${supporting.length} supporting widgets ranked by relevance; ${tray.length} others moved to the tray`
+      : `No supporting widgets (${ctx.device === 'mobile' ? 'small screen' : urgency ? 'urgent request' : 'your preference'}); ${tray.length} widgets in the tray`);
+  }
+  for (const id of hidden) if (!tray.some((t) => t.id === id) && META[id]) tray.push(make(id, false, false));
+
+  let density: Density = def.density;
+  if (urgency === 2 || ctx.a11y.largeText) density = 'spacious';
+  else if (ctx.device === 'mobile' && density === 'compact') density = 'comfortable';
+  if (ctx.densityOverride) density = ctx.densityOverride;
+  if (density !== def.density) decisions.push(`Density set to ${density}${ctx.densityOverride ? ' (your choice)' : urgency === 2 ? ' for faster scanning under pressure' : ctx.a11y.largeText ? ' for large text' : ' for touch'}`);
+
+  const navigation: LayoutPlan['navigation'] = mode === 'dashboard' ? 'none' : ctx.device === 'mobile' ? 'stepper-bottom' : 'stepper-top';
+  const oneStageAtATime = mode === 'workflow' && ctx.device === 'mobile';
+  if (oneStageAtATime) decisions.push('Small screen: one step at a time with thumb-reachable navigation');
+  if (ctx.a11y.screenReader) decisions.push('Screen-reader mode: charts rendered as accessible data tables');
+  if (ctx.a11y.largeText) decisions.push(`Large text: reduced to ${cols} column${cols > 1 ? 's' : ''}`);
+  const pinnedCount = (learned.pinned[intent] ?? []).length;
+  if (pinnedCount || hidden.size) decisions.push(`Applied your preferences: ${pinnedCount} pinned, ${hidden.size} hidden`);
+
+  const headline = [def.verb, scope.timeLabel, mode === 'workflow' ? `${stages.length} steps` : `${stages[0].widgets.length} widgets`]
+    .filter(Boolean).join(' · ');
+
+  return {
+    intent, label: def.label, verb: def.verb, icon: def.icon, mode, stages, supporting, tray,
+    columns: cols, density, urgency, navigation, oneStageAtATime, scope, headline, decisions,
+  };
+}

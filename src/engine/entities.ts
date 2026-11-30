@@ -1,0 +1,152 @@
+import type { PaymentMethod, Region, TxStatus } from '../data/types';
+import type { Scope } from '../data/query';
+import { BANKS, GATEWAYS, MERCHANTS, startOfDay } from '../data/generate';
+import { levenshtein, normalise } from './text';
+
+export type Urgency = 0 | 1 | 2;
+export type CompareDim = 'method' | 'gateway' | 'region' | 'bank';
+
+export interface Entities {
+  scope: Scope;
+  urgency: Urgency;
+  urgencyTerms: string[];
+  compare?: { dim: CompareDim; values: string[] };
+  /** Human-readable chips ("Today", "Card", "Kestrel"…). */
+  mentions: { key: keyof Scope | 'urgency'; label: string; value?: string }[];
+  timeExplicit: boolean;
+}
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+const METHOD_WORDS: [RegExp, PaymentMethod][] = [
+  [/\bupi\b/, 'UPI'],
+  [/\b(cards?|credit|debit|visa|mastercard|rupay)\b/, 'Card'],
+  [/\b(net ?banking|nb)\b/, 'NetBanking'],
+  [/\bwallets?\b/, 'Wallet'],
+];
+const REGION_WORDS: [RegExp, Region][] = [
+  [/\bnorth(ern)?\b/, 'North'], [/\bsouth(ern)?\b/, 'South'], [/\beast(ern)?\b/, 'East'], [/\bwest(ern)?\b/, 'West'],
+];
+const STATUS_WORDS: [RegExp, TxStatus][] = [
+  [/\b(fail(?!over)\w*|declin\w*|unsuccessful|errored|bounced)\b/, 'failed'],
+  [/\b(pending|stuck|processing)\b/, 'pending'],
+  [/\brefunded\b/, 'refunded'],
+  [/\b(successful|succeeded|completed)\b/, 'success'],
+];
+const URGENT_STRONG = /\b(urgent(ly)?|asap|emergency|critical|p0|sev ?1|immediately|right now)\b/g;
+const URGENT_WEAK = /\b(quick(ly)?|fast|now|down|outage|losing|complain\w*|spik\w*|burning)\b|!{1,}/g;
+
+const DAY_NAMES = (n: number) => (n === 1 ? 'day' : 'days');
+
+/** Parse a time window. Returns undefined when the text names none. */
+export function parseTime(text: string, now: number): { from: number; to: number; label: string } | undefined {
+  const t = normalise(text);
+  const sod = startOfDay(now);
+  if (/\byesterday\b/.test(t)) return { from: sod - DAY, to: sod - 1, label: 'Yesterday' };
+  if (/\b(this morning|since morning)\b/.test(t)) return { from: sod + 6 * HOUR, to: now, label: 'Since 6 AM' };
+  if (/\btoday\b|\btonight\b/.test(t)) return { from: sod, to: now, label: 'Today' };
+  if (/\bthis week\b/.test(t)) {
+    const d = new Date(sod);
+    const back = (d.getDay() + 6) % 7; // Monday start
+    return { from: sod - back * DAY, to: now, label: 'This week' };
+  }
+  if (/\bthis month\b/.test(t)) {
+    const d = new Date(now); d.setDate(1); d.setHours(0, 0, 0, 0);
+    return { from: d.getTime(), to: now, label: 'This month' };
+  }
+  if (/\blast month\b/.test(t)) {
+    const end = new Date(now); end.setDate(1); end.setHours(0, 0, 0, 0);
+    const start = new Date(end); start.setMonth(start.getMonth() - 1);
+    return { from: start.getTime(), to: end.getTime() - 1, label: 'Last month' };
+  }
+  const m = t.match(/\b(?:last|past|previous)\s+(\d+|a|an|one|two|three|few)?\s*(minute|min|hour|hr|day|week|fortnight)s?\b/);
+  if (m) {
+    const words: Record<string, number> = { a: 1, an: 1, one: 1, two: 2, three: 3, few: 3 };
+    const n = m[1] ? (words[m[1]] ?? parseInt(m[1], 10)) : 1;
+    const unit = m[2];
+    const ms = unit.startsWith('min') ? 60_000 : unit.startsWith('h') ? HOUR : unit === 'day' ? DAY : unit === 'fortnight' ? 14 * DAY : 7 * DAY;
+    const label = unit.startsWith('min') ? `Last ${n} min` : unit.startsWith('h') ? `Last ${n}h` : unit === 'day' ? `Last ${n} ${DAY_NAMES(n)}` : unit === 'fortnight' ? 'Last 14 days' : n === 1 ? 'Last 7 days' : `Last ${n} weeks`;
+    return { from: now - n * ms, to: now, label };
+  }
+  const since = t.match(/\bsince (\d{1,2})\s*(am|pm)?\b/);
+  if (since) {
+    let h = parseInt(since[1], 10) % 12;
+    if (since[2] === 'pm') h += 12;
+    return { from: sod + h * HOUR, to: now, label: `Since ${since[1]}${since[2] ?? ':00'}` };
+  }
+  return undefined;
+}
+
+function parseAmount(t: string): { min?: number; max?: number } {
+  const unit = (n: string, u?: string) => {
+    let v = parseFloat(n.replace(/,/g, ''));
+    if (u === 'k') v *= 1e3; else if (u === 'l' || u === 'lakh' || u === 'lac') v *= 1e5; else if (u === 'cr') v *= 1e7;
+    return v;
+  };
+  const out: { min?: number; max?: number } = {};
+  const re = /(over|above|more than|greater than|at least|>=?|under|below|less than|<=?)\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d+)?)\s*(k|l|lakh|lac|cr)?\b/g;
+  for (const m of t.matchAll(re)) {
+    const v = unit(m[2], m[3]);
+    if (/over|above|more|greater|least|>/.test(m[1])) out.min = v; else out.max = v;
+  }
+  return out;
+}
+
+/** Finds a known name in text; tolerant of case and one typo in names ≥ 5 letters. */
+function findNames(t: string, names: readonly string[]): string[] {
+  const tokens = t.split(' ');
+  return names.filter((name) => {
+    const lower = name.toLowerCase();
+    if (t.includes(lower)) return true;
+    const first = lower.split(' ')[0];
+    return tokens.some((tok) => tok === first || (first.length >= 5 && tok.length >= 5 && levenshtein(tok, first) <= 1));
+  });
+}
+
+export function extractEntities(text: string, now: number): Entities {
+  const t = normalise(text);
+  const scope: Scope = {};
+  const mentions: Entities['mentions'] = [];
+
+  const time = parseTime(text, now);
+  if (time) {
+    Object.assign(scope, { from: time.from, to: time.to, timeLabel: time.label });
+    mentions.push({ key: 'timeLabel', label: time.label });
+  }
+
+  const methods = METHOD_WORDS.filter(([re]) => re.test(t)).map(([, m]) => m);
+  if (methods.length) { scope.methods = methods; methods.forEach((m) => mentions.push({ key: 'methods', label: m, value: m })); }
+
+  const regions = REGION_WORDS.filter(([re]) => re.test(t)).map(([, r]) => r);
+  if (regions.length) { scope.regions = regions; regions.forEach((r) => mentions.push({ key: 'regions', label: `${r} region`, value: r })); }
+
+  // Words like "refund" or "settle" must not become a status filter; only explicit status adjectives do.
+  const statuses = STATUS_WORDS.filter(([re]) => re.test(t)).map(([, s]) => s);
+  if (statuses.length) { scope.statuses = statuses; statuses.forEach((s) => mentions.push({ key: 'statuses', label: s[0].toUpperCase() + s.slice(1), value: s })); }
+
+  const gateways = findNames(t, GATEWAYS);
+  if (gateways.length) { scope.gateways = gateways; gateways.forEach((g) => mentions.push({ key: 'gateways', label: `${g} gateway`, value: g })); }
+
+  const banks = findNames(t, BANKS);
+  if (banks.length) { scope.banks = banks; banks.forEach((b) => mentions.push({ key: 'banks', label: b, value: b })); }
+
+  const merchants = findNames(t, MERCHANTS);
+  if (merchants.length) { scope.merchants = merchants; merchants.forEach((m) => mentions.push({ key: 'merchants', label: m, value: m })); }
+
+  const amt = parseAmount(t);
+  if (amt.min !== undefined) { scope.minAmount = amt.min; mentions.push({ key: 'minAmount', label: `≥ ₹${amt.min.toLocaleString('en-IN')}` }); }
+  if (amt.max !== undefined) { scope.maxAmount = amt.max; mentions.push({ key: 'maxAmount', label: `≤ ₹${amt.max.toLocaleString('en-IN')}` }); }
+
+  const strong = [...text.toLowerCase().matchAll(URGENT_STRONG)].map((m) => m[0]);
+  const weak = [...text.toLowerCase().matchAll(URGENT_WEAK)].map((m) => m[0]);
+  const urgency: Urgency = strong.length || weak.length >= 2 ? 2 : weak.length ? 1 : 0;
+  if (urgency) mentions.push({ key: 'urgency', label: urgency === 2 ? 'Urgent' : 'Time-sensitive' });
+
+  let compare: Entities['compare'];
+  const candidates: [CompareDim, string[]][] = [['method', methods], ['gateway', gateways], ['region', regions], ['bank', banks]];
+  const best = candidates.find(([, v]) => v.length >= 2);
+  if (best) compare = { dim: best[0], values: best[1] };
+
+  return { scope, urgency, urgencyTerms: [...strong, ...weak], compare, mentions, timeExplicit: !!time };
+}

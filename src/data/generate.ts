@@ -62,7 +62,7 @@ function trafficWeight(hour: number) {
 /**
  * Builds the demo database. The story baked into the data:
  *  - ~14 days of normal traffic with a ~3% background failure rate.
- *  - TODAY, starting ~2.5h ago, Kestrel gateway card payments to Meridian Bank fail
+ *  - TODAY, starting ~3h ago, Kestrel gateway card payments fail (Meridian Bank worst)
  *    with ISSUER_TIMEOUT / TLS_HANDSHAKE_FAILED — right after a Kestrel deploy that
  *    changed TLS ciphers. That is the root cause the Investigate workflow should find.
  *  - Yesterday's Nimbus settlement has a mismatch; a risky customer is card-testing.
@@ -71,7 +71,7 @@ export function generateDatabase(now = Date.now(), seed = 2026): Database {
   const r = rng(seed);
   const today = startOfDay(now);
   // Keep the incident inside "today" even when the demo is opened just after midnight.
-  const incidentStart = Math.max(now - 2.5 * HOUR, today + 5 * 60_000);
+  const incidentStart = Math.max(now - 3 * HOUR, today + 5 * 60_000);
   const tx: Transaction[] = [];
   let n = 0;
 
@@ -83,7 +83,7 @@ export function generateDatabase(now = Date.now(), seed = 2026): Database {
     for (let h = 0; h < 24; h++) {
       const hourStart = dayStart + h * HOUR;
       if (hourStart > now) break;
-      const count = Math.round(14 * trafficWeight(h) * (0.85 + r.next() * 0.3) * (day === 0 ? 1.08 : 1));
+      const count = Math.round(80 * trafficWeight(h) * (0.85 + r.next() * 0.3) * (day === 0 ? 1.08 : 1));
       for (let i = 0; i < count; i++) {
         const ts = hourStart + Math.floor(r.next() * HOUR);
         if (ts > now) continue;
@@ -95,8 +95,9 @@ export function generateDatabase(now = Date.now(), seed = 2026): Database {
         let errorCode: string | undefined;
         let latencyMs = Math.round(250 + r.next() * 650);
 
-        const inIncident = ts >= incidentStart && gateway === 'Kestrel' && method === 'Card' && bank === 'Meridian Bank';
-        if (inIncident && r.next() < 0.72) {
+        // Kestrel card traffic breaks after the deploy; Meridian Bank (strictest TLS policy) is hit hardest.
+        const inIncident = ts >= incidentStart && gateway === 'Kestrel' && method === 'Card';
+        if (inIncident && r.next() < (bank === 'Meridian Bank' ? 0.8 : 0.3)) {
           status = 'failed';
           errorCode = r.next() < 0.8 ? 'ISSUER_TIMEOUT' : 'TLS_HANDSHAKE_FAILED';
           latencyMs = Math.round(3000 + r.next() * 5000);
@@ -126,7 +127,7 @@ export function generateDatabase(now = Date.now(), seed = 2026): Database {
   }
 
   // Card-testing pattern: many small card attempts from one customer over the last few hours.
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < 10; i++) {
     const ts = now - r.int(5, 240) * 60_000;
     tx.push({
       id: `TX${(100000 + n++).toString(36).toUpperCase()}`,
@@ -147,7 +148,7 @@ export function generateDatabase(now = Date.now(), seed = 2026): Database {
 
   ev(incidentStart - 9 * 60_000, 'deploy', 'Kestrel', 'Kestrel gateway v4.12 rolled out', 'Release notes: updated TLS cipher suite for issuer connections; connection-pool tuning.', 'info');
   ev(incidentStart + 6 * 60_000, 'alert', 'Monitoring', 'Card auth p95 latency > 3s on Kestrel', 'Latency SLO breached for card authorisations routed via Kestrel.', 'warn');
-  ev(incidentStart + 14 * 60_000, 'alert', 'Monitoring', 'Failure rate 9× baseline: Kestrel · Card', 'ISSUER_TIMEOUT errors concentrated on Meridian Bank BINs.', 'critical');
+  ev(incidentStart + 14 * 60_000, 'alert', 'Monitoring', 'Failure rate 9× baseline: Kestrel · Card', 'ISSUER_TIMEOUT / TLS handshake errors, concentrated on Meridian Bank BINs.', 'critical');
   ev(incidentStart + 40 * 60_000, 'traffic', 'Checkout', 'Retry storm detected on checkout', 'Customers are re-attempting failed card payments; duplicate-charge risk rising.', 'warn');
   ev(today - DAY + 2 * HOUR, 'bank_notice', 'Meridian Bank', 'Meridian Bank planned maintenance (completed)', 'Maintenance window 02:00–03:00 yesterday. No issues reported.', 'info');
   ev(now - 5 * HOUR, 'config', 'Nimbus', 'Nimbus UPI collect timeout raised to 45s', 'Change ticket CHG-2231.', 'info');
