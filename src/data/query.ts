@@ -1,0 +1,92 @@
+import type { PaymentMethod, Region, Transaction, TxStatus } from './types';
+
+/** A data scope derived from the user's intent (time range, filters…). Widgets render inside it. */
+export interface Scope {
+  from?: number;
+  to?: number;
+  timeLabel?: string;
+  statuses?: TxStatus[];
+  methods?: PaymentMethod[];
+  gateways?: string[];
+  banks?: string[];
+  merchants?: string[];
+  regions?: Region[];
+  minAmount?: number;
+  maxAmount?: number;
+}
+
+export function applyScope(txs: Transaction[], s: Scope, opts: { ignoreStatus?: boolean } = {}): Transaction[] {
+  return txs.filter((t) =>
+    (s.from === undefined || t.ts >= s.from) &&
+    (s.to === undefined || t.ts <= s.to) &&
+    (opts.ignoreStatus || !s.statuses?.length || s.statuses.includes(t.status)) &&
+    (!s.methods?.length || s.methods.includes(t.method)) &&
+    (!s.gateways?.length || s.gateways.includes(t.gateway)) &&
+    (!s.banks?.length || s.banks.includes(t.bank)) &&
+    (!s.merchants?.length || s.merchants.includes(t.merchant)) &&
+    (!s.regions?.length || s.regions.includes(t.region)) &&
+    (s.minAmount === undefined || t.amount >= s.minAmount) &&
+    (s.maxAmount === undefined || t.amount <= s.maxAmount));
+}
+
+export interface Summary {
+  count: number;
+  volume: number;
+  failed: number;
+  successRate: number;
+  avgLatency: number;
+  revenue: number;
+}
+
+export function summarize(txs: Transaction[]): Summary {
+  let volume = 0, failed = 0, success = 0, lat = 0, revenue = 0;
+  for (const t of txs) {
+    volume += t.amount;
+    lat += t.latencyMs;
+    if (t.status === 'failed') failed++;
+    if (t.status === 'success') { success++; revenue += t.amount; }
+  }
+  const settled = success + failed;
+  return {
+    count: txs.length, volume, failed, revenue,
+    successRate: settled ? success / settled : 1,
+    avgLatency: txs.length ? lat / txs.length : 0,
+  };
+}
+
+export function groupBy<K extends string>(txs: Transaction[], key: (t: Transaction) => K) {
+  const map = new Map<K, Transaction[]>();
+  for (const t of txs) {
+    const k = key(t);
+    const arr = map.get(k);
+    if (arr) arr.push(t); else map.set(k, [t]);
+  }
+  return [...map.entries()].map(([k, list]) => ({ key: k, list, ...summarize(list) }));
+}
+
+/** Buckets transactions into equal time slices between from..to. */
+export function series(txs: Transaction[], from: number, to: number, buckets: number) {
+  const size = (to - from) / buckets;
+  const out = Array.from({ length: buckets }, (_, i) => ({ t: from + i * size, count: 0, failed: 0, volume: 0 }));
+  for (const t of txs) {
+    const i = Math.floor((t.ts - from) / size);
+    if (i < 0 || i >= buckets) continue;
+    out[i].count++;
+    out[i].volume += t.amount;
+    if (t.status === 'failed') out[i].failed++;
+  }
+  return out.map((b) => ({ ...b, failRate: b.count ? b.failed / b.count : 0 }));
+}
+
+export const inr = (n: number) =>
+  '₹' + (n >= 1e7 ? (n / 1e7).toFixed(2) + ' Cr' : n >= 1e5 ? (n / 1e5).toFixed(2) + ' L' : Math.round(n).toLocaleString('en-IN'));
+export const pct = (n: number, d = 1) => (n * 100).toFixed(d) + '%';
+export const timeOf = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+export const dateOf = (ts: number) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' });
+export function ago(ts: number, now: number) {
+  const m = Math.round((now - ts) / 60_000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m}m ago`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h}h ago` : `${Math.round(h / 24)}d ago`;
+}
