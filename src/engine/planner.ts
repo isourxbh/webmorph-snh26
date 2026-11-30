@@ -1,5 +1,5 @@
 import type { Scope } from '../data/query';
-import { todayWindow } from '../data/generate';
+import { startOfDay, todayWindow } from '../data/generate';
 import { CATALOG, DASHBOARD_WIDGETS, META, type WidgetKind } from './catalog';
 import { INTENTS, type IntentId } from './intents';
 import type { Entities, Urgency } from './entities';
@@ -160,7 +160,8 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
     return { id, title: m.title, kind: m.kind, span: spanFor(m.kind, id, primary, cols, alone), variant: variantFor(m.kind, ctx), primary, ...s };
   };
 
-  if (scope.timeLabel) decisions.push(defaulted ? `Scoped data to “${scope.timeLabel}” — the usual window for this task` : `Scoped data to “${scope.timeLabel}” as you asked`);
+  const early = scope.timeLabel === 'Last 24h' && now - startOfDay(now) < 6 * 3_600_000 ? ' (it is early in the day, so “today” covers the last 24 hours)' : '';
+  if (scope.timeLabel) decisions.push(defaulted ? `Scoped data to “${scope.timeLabel}” — the usual window for this task${early}` : `Scoped data to “${scope.timeLabel}” as you asked${early}`);
   const named = entities.mentions.filter((m) => m.key !== 'timeLabel' && m.key !== 'urgency').map((m) => m.label);
   if (named.length) decisions.push(`Filtered every widget to: ${named.join(', ')}`);
 
@@ -193,7 +194,10 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
         .map((x) => x.id);
       return {
         id: st.id, label: st.label, hint: st.hint, actionable: !!st.actionable,
-        widgets: fillRows(ordered.map((id, i) => make(id, i === 0, ordered.length === 1)), cols),
+        widgets: fillRows(ordered.map((id, i) => {
+          const w = make(id, i === 0, ordered.length === 1);
+          return { ...w, score: w.score + 40, reasons: [{ label: `required by step “${st.label}”`, delta: 40 }, ...w.reasons] };
+        }), cols),
       };
     });
     decisions.push(`Rebuilt the page as a ${stages.length}-step workflow: ${stages.map((s) => s.label).join(' → ')}`);
