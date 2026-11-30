@@ -1,6 +1,6 @@
 import type { PaymentMethod, Region, TxStatus } from '../data/types';
 import type { Scope } from '../data/query';
-import { BANKS, GATEWAYS, MERCHANTS, startOfDay } from '../data/generate';
+import { BANKS, GATEWAYS, MERCHANTS, startOfDay, todayWindow } from '../data/generate';
 import { levenshtein, normalise } from './text';
 
 export type Urgency = 0 | 1 | 2;
@@ -45,7 +45,7 @@ export function parseTime(text: string, now: number): { from: number; to: number
   const sod = startOfDay(now);
   if (/\byesterday\b/.test(t)) return { from: sod - DAY, to: sod - 1, label: 'Yesterday' };
   if (/\b(this morning|since morning)\b/.test(t)) return { from: sod + 6 * HOUR, to: now, label: 'Since 6 AM' };
-  if (/\btoday\b|\btonight\b/.test(t)) return { from: sod, to: now, label: 'Today' };
+  if (/\btoday\b|\btonight\b/.test(t)) return todayWindow(now);
   if (/\bthis week\b/.test(t)) {
     const d = new Date(sod);
     const back = (d.getDay() + 6) % 7; // Monday start

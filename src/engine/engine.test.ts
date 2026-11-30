@@ -67,6 +67,8 @@ describe('entity extraction', () => {
     expect(parseTime('in the last 3 days', NOW)).toMatchObject({ from: NOW - 3 * 86_400_000, label: 'Last 3 days' });
     expect(parseTime('past 2 hours', NOW)?.label).toBe('Last 2h');
     expect(parseTime('no time here', NOW)).toBeUndefined();
+    const early = new Date('2026-12-03T01:00:00').getTime();
+    expect(parseTime('today', early)).toMatchObject({ from: early - 86_400_000, label: 'Last 24h' });
   });
 
   it('extracts filters, amounts, urgency and comparisons', () => {

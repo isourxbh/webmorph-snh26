@@ -54,6 +54,15 @@ export function startOfDay(ts: number) {
   return d.getTime();
 }
 
+/**
+ * "Today" as an operator means it: before 6 AM the calendar day is nearly empty, so the
+ * working window becomes the last 24 hours (labelled honestly in the UI).
+ */
+export function todayWindow(now: number): { from: number; to: number; label: string } {
+  const sod = startOfDay(now);
+  return now - sod < 6 * HOUR ? { from: now - DAY, to: now, label: 'Last 24h' } : { from: sod, to: now, label: 'Today' };
+}
+
 /** Diurnal traffic curve: quiet at night, peaks around lunch and evening. */
 function trafficWeight(hour: number) {
   return 0.25 + Math.exp(-((hour - 13) ** 2) / 10) + 0.9 * Math.exp(-((hour - 20) ** 2) / 6);
@@ -70,8 +79,7 @@ function trafficWeight(hour: number) {
 export function generateDatabase(now = Date.now(), seed = 2026): Database {
   const r = rng(seed);
   const today = startOfDay(now);
-  // Keep the incident inside "today" even when the demo is opened just after midnight.
-  const incidentStart = Math.max(now - 3 * HOUR, today + 5 * 60_000);
+  const incidentStart = now - 3 * HOUR;
   const tx: Transaction[] = [];
   let n = 0;
 
@@ -124,6 +132,22 @@ export function generateDatabase(now = Date.now(), seed = 2026): Database {
         });
       }
     }
+  }
+
+  // Incident traffic at a steady rate (customers retrying failed card payments), so the signal
+  // is clear whatever hour the demo is opened — even overnight when organic traffic is thin.
+  for (let i = 0; i < 70; i++) {
+    const ts = incidentStart + Math.floor(r.next() * (now - incidentStart));
+    const bank = r.next() < 0.6 ? 'Meridian Bank' : r.pick(BANKS);
+    const failed = r.next() < (bank === 'Meridian Bank' ? 0.8 : 0.35);
+    tx.push({
+      id: `TX${(100000 + n++).toString(36).toUpperCase()}`,
+      ts, amount: Math.round(Math.exp(5.5 + r.next() * 3) / 10) * 10, method: 'Card', gateway: 'Kestrel', bank,
+      status: failed ? 'failed' : 'success', errorCode: failed ? (r.next() < 0.8 ? 'ISSUER_TIMEOUT' : 'TLS_HANDSHAKE_FAILED') : undefined,
+      latencyMs: failed ? r.int(3000, 8000) : r.int(1800, 3300),
+      merchant: r.weighted(merchantWeights), region: r.weighted([['North', 30], ['South', 28], ['West', 26], ['East', 16]] as const),
+      riskScore: r.int(0, 40), customerId: `CUS-${r.int(1000, 9999)}`,
+    });
   }
 
   // Card-testing pattern: many small card attempts from one customer over the last few hours.

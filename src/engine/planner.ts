@@ -1,5 +1,5 @@
 import type { Scope } from '../data/query';
-import { startOfDay } from '../data/generate';
+import { todayWindow } from '../data/generate';
 import { CATALOG, DASHBOARD_WIDGETS, META, type WidgetKind } from './catalog';
 import { INTENTS, type IntentId } from './intents';
 import type { Entities, Urgency } from './entities';
@@ -73,7 +73,7 @@ export function resolveScope(intent: IntentId, e: Entities, now: number): { scop
   const scope = { ...e.scope };
   const def = INTENTS[intent].defaultWindow;
   if (!e.timeExplicit && def) {
-    if (def === 'today') Object.assign(scope, { from: startOfDay(now), to: now, timeLabel: 'Today' });
+    if (def === 'today') { const w = todayWindow(now); Object.assign(scope, { from: w.from, to: w.to, timeLabel: w.label }); }
     else Object.assign(scope, { from: now - def * 3_600_000, to: now, timeLabel: def === 168 ? 'Last 7 days' : `Last ${def}h` });
     return { scope, defaulted: true };
   }
@@ -128,6 +128,23 @@ export function scoreWidget(id: string, intent: IntentId, e: Entities, ctx: UICo
   return { score: reasons.reduce((a, r) => a + r.delta, 0), reasons, pinned };
 }
 
+const plan1 = (w: PlannedWidget, cols: number) => (w.kind === 'kpi' ? 1 : cols);
+
+/** Packs widgets into rows and widens the last widget of each row so no row leaves a gap. */
+export function fillRows(ws: PlannedWidget[], cols: number): PlannedWidget[] {
+  const out = ws.map((w) => ({ ...w, span: Math.min(w.span, cols) }));
+  let used = 0, rowStart = 0;
+  out.forEach((w, i) => {
+    if (used + w.span > cols) {
+      out[i - 1].span += cols - used;
+      used = 0; rowStart = i;
+    }
+    used += w.span;
+  });
+  if (out.length && used < cols && !(out.slice(rowStart).every((w) => w.kind === 'kpi') && out.length > rowStart + 1)) out[out.length - 1].span += cols - used;
+  return out;
+}
+
 export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): LayoutPlan {
   const def = INTENTS[intent];
   const mode: LayoutPlan['mode'] = def.stages.length ? 'workflow' : 'dashboard';
@@ -159,10 +176,10 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
     if (urgency === 2) {
       const keep = scored.filter((w) => w.kind === 'kpi' || w.kind === 'status' || META[w.id].tags.includes('health') || ['alerts_feed', 'gateway_status', 'failure_trend'].includes(w.id));
       scored.filter((w) => !keep.includes(w)).forEach((w) => tray.push(w));
-      stages = [{ id: 'all', label: 'Now', hint: '', actionable: false, widgets: keep }];
+      stages = [{ id: 'all', label: 'Now', hint: '', actionable: false, widgets: fillRows(keep, cols) }];
       decisions.push(`Urgent: trimmed the dashboard to ${keep.length} health-critical widgets`);
     } else {
-      stages = [{ id: 'all', label: 'Dashboard', hint: '', actionable: false, widgets: scored }];
+      stages = [{ id: 'all', label: 'Dashboard', hint: '', actionable: false, widgets: fillRows(scored, cols) }];
       decisions.push(`Showing the standard ${scored.length}-widget dashboard, ordered by your usage`);
     }
   } else {
@@ -176,7 +193,7 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
         .map((x) => x.id);
       return {
         id: st.id, label: st.label, hint: st.hint, actionable: !!st.actionable,
-        widgets: ordered.map((id, i) => make(id, i === 0, ordered.length === 1)),
+        widgets: fillRows(ordered.map((id, i) => make(id, i === 0, ordered.length === 1)), cols),
       };
     });
     decisions.push(`Rebuilt the page as a ${stages.length}-step workflow: ${stages.map((s) => s.label).join(' → ')}`);
@@ -185,7 +202,7 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
       const act = stages.filter((s) => s.actionable);
       const rest = stages.filter((s) => !s.actionable).map((s) => {
         s.widgets.slice(1).forEach((w) => tray.push(w));
-        return { ...s, widgets: s.widgets.slice(0, 1) };
+        return { ...s, widgets: fillRows(s.widgets.slice(0, 1).map((w) => ({ ...w, span: plan1(w, cols) })), cols) };
       });
       stages = [...act.map((s) => ({ ...s, label: `Act now · ${s.label}` })), ...rest];
       decisions.push('Urgent: moved the action step first and kept only the key widget of each other step');

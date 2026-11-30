@@ -98,7 +98,7 @@ export function detectOnset(tx: Transaction[], from: number, to: number): number
     return f * Math.log(p) + (n - f) * Math.log(1 - p);
   };
   const base = ll(F, N);
-  let best: { t: number; gain: number } | undefined;
+  const cands: { t: number; gain: number }[] = [];
   let i = 0, fBefore = 0;
   for (let t = from + 30 * 60_000; t < to - 15 * 60_000; t += 5 * 60_000) {
     while (i < N && sorted[i].ts < t) { if (sorted[i].status === 'failed') fBefore++; i++; }
@@ -106,9 +106,13 @@ export function detectOnset(tx: Transaction[], from: number, to: number): number
     if (n1 < 15 || n2 < 15) continue;
     if (f2 / n2 < 2 * Math.max(fBefore / n1, 0.005)) continue; // only rate *increases* count as onset
     const gain = ll(fBefore, n1) + ll(f2, n2) - base;
-    if (!best || gain > best.gain) best = { t, gain };
+    cands.push({ t, gain });
   }
-  return best && best.gain > 6 ? best.t : undefined;
+  const best = Math.max(-Infinity, ...cands.map((c) => c.gain));
+  if (best <= 6) return undefined;
+  // Sparse traffic makes several boundaries near-equally likely; take the latest one within a
+  // 2-nat likelihood interval of the best, which lands on the first failures instead of the quiet gap.
+  return cands.filter((c) => c.gain >= best - 2).reduce((a, b) => (b.t > a.t ? b : a)).t;
 }
 
 export interface CorrelatedEvent { event: OpsEvent; relevance: number; raw: number; why: string; role: 'likely cause' | 'symptom' | 'context' }

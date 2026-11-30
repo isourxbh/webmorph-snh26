@@ -1,0 +1,42 @@
+import { useState } from 'react';
+import type { PlannedWidget } from '../engine/planner';
+import { WIDGETS, type WidgetProps } from '../widgets/registry';
+
+export interface FrameHandlers {
+  onInteract: (id: string) => void;
+  onPin: (id: string) => void;
+  onHide: (id: string) => void;
+  onRate: (id: string, delta: number) => void;
+}
+
+export function WidgetFrame({ w, props, handlers, rated }: { w: PlannedWidget; props: WidgetProps; handlers: FrameHandlers; rated?: number }) {
+  const [why, setWhy] = useState(false);
+  const Body = WIDGETS[w.id];
+  const top = [...w.reasons].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).slice(0, 5);
+  return (
+    <section
+      className={`widget kind-${w.kind} ${w.primary ? 'primary' : ''} ${w.pinned ? 'pinned' : ''}`}
+      style={{ gridColumn: `span ${w.span}`, viewTransitionName: `w-${w.id}` } as React.CSSProperties}
+      aria-labelledby={`h-${w.id}`}
+      onPointerDownCapture={() => handlers.onInteract(w.id)}
+    >
+      <header className="widget-head">
+        <h3 id={`h-${w.id}`}>{w.title}</h3>
+        <div className="widget-tools" role="toolbar" aria-label={`${w.title} options`}>
+          <button className={`tool ${why ? 'on' : ''}`} onClick={() => setWhy(!why)} aria-expanded={why} title="Why is this here?">?</button>
+          <button className={`tool ${rated && rated > 0 ? 'on' : ''}`} onClick={() => handlers.onRate(w.id, 1)} title="More useful for this task" aria-label="Rate useful">👍</button>
+          <button className={`tool ${rated && rated < 0 ? 'on' : ''}`} onClick={() => handlers.onRate(w.id, -1)} title="Less useful for this task" aria-label="Rate not useful">👎</button>
+          <button className={`tool ${w.pinned ? 'on' : ''}`} onClick={() => handlers.onPin(w.id)} title={w.pinned ? 'Unpin' : 'Always show for this task'} aria-pressed={w.pinned} aria-label="Pin">📌</button>
+          <button className="tool" onClick={() => handlers.onHide(w.id)} title="Hide for this task (moves to tray)" aria-label="Hide">✕</button>
+        </div>
+      </header>
+      {why && (
+        <div className="why">
+          <div className="small"><strong>Relevance score {w.score.toFixed(1)}</strong>{w.primary ? ' · primary in this step' : ''} · span {w.span} · {w.variant} view</div>
+          <ul>{top.map((r) => <li key={r.label} className="small"><span className={r.delta >= 0 ? 'tone-good' : 'tone-bad'}>{r.delta >= 0 ? '+' : ''}{r.delta}</span> {r.label}</li>)}</ul>
+        </div>
+      )}
+      <div className="widget-body">{Body ? <Body {...props} /> : <em>Unknown widget</em>}</div>
+    </section>
+  );
+}
