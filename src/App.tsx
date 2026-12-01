@@ -12,8 +12,8 @@ import {
   emptyLearned, implicitIntent, learnCorrection, loadLearned, rateLayout, rateWidget, recordInteraction,
   saveLearned, setHidden, togglePin, type Learned,
 } from './engine/adaptation';
-import { CommandBar } from './components/CommandBar';
-import { Canvas, WorkflowNav } from './components/Canvas';
+import { CommandBar, IntentStrip } from './components/CommandBar';
+import { Canvas, WorkflowNav, type StepView } from './components/Canvas';
 import { ClarifyCard, ContextBar, ExplainPanel, SimulatorPanel, TrayPanel, type SimState, type Theme } from './components/Panels';
 import { Icon } from './components/Icons';
 import { META } from './engine/catalog';
@@ -26,6 +26,8 @@ function initialTheme(): Theme {
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 const LIVE_MS = 4000;
+const STEP_KEY = 'webmorph.stepview';
+const initialStepView = (): StepView => (localStorage.getItem(STEP_KEY) === 'all' ? 'all' : 'step');
 
 interface Session {
   query: string;
@@ -63,6 +65,7 @@ export default function App() {
   const [theme, setThemeState] = useState<Theme>(initialTheme);
   const [live, setLive] = useState(true);
   const [undo, setUndo] = useState<{ id: string; intent: IntentId } | null>(null);
+  const [stepView, setStepViewState] = useState<StepView>(initialStepView);
   const lastInteract = useRef<{ id: string; ts: number }>({ id: '', ts: 0 });
 
   useEffect(() => saveLearned(learned), [learned]);
@@ -86,6 +89,7 @@ export default function App() {
     return () => clearTimeout(t);
   }, [undo]);
   useEffect(() => { try { localStorage.setItem(SESSION_KEY, JSON.stringify(session)); } catch { /* ignore */ } }, [session]);
+  useEffect(() => { try { localStorage.setItem(STEP_KEY, stepView); } catch { /* ignore */ } }, [stepView]);
 
   // ---- effective context = live environment + simulator overrides ----
   const ctx: UIContext = useMemo(() => {
@@ -97,8 +101,9 @@ export default function App() {
       a11y: { ...env.a11y, ...sim.a11y },
       urgencyOverride: sim.urgency === 'auto' ? undefined : sim.urgency,
       densityOverride: sim.density === 'auto' ? undefined : sim.density,
+      stepView,
     };
-  }, [env, sim]);
+  }, [env, sim, stepView]);
 
   const plan = useMemo(
     () => planLayout({ intent: session.intent, entities: session.entities, ctx, learned, now: db.now }),
@@ -113,6 +118,9 @@ export default function App() {
   }, [ctx.a11y.reducedMotion]);
 
   const setTheme = (t: Theme) => morph(() => setThemeState(t));
+  const setStepView = (v: StepView) => morph(() => setStepViewState(v));
+  // Moving between steps morphs too (one step swaps for the next in step view).
+  const goStage = (i: number) => morph(() => setSession((s) => ({ ...s, stage: i })));
 
   const apply = useCallback((intent: IntentId, entities: Entities, query: string, result: IntentResult | null) => {
     morph(() => {
@@ -224,17 +232,17 @@ export default function App() {
             <span className="live-dot" aria-hidden />{live ? 'Live' : 'Paused'}
           </button>
           <button className="btn ghost sm" onClick={() => setPanel('context')}><Icon name="sliders" size={14} /> <span className="hide-sm">Context</span></button>
-          <button className="btn ghost sm" onClick={() => setPanel('tray')} disabled={!plan.tray.length} aria-label={`Tray, ${plan.tray.length} widgets`}>
-            <Icon name="tray" size={14} /> <span className="hide-sm">Tray</span> <span className="count num">{plan.tray.length}</span>
-          </button>
-          <button className="icon-btn" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}>
-            <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
+          <button className="btn ghost sm" onClick={() => setPanel('tray')} disabled={!plan.tray.length}
+            aria-label={`Hidden widgets: ${plan.tray.length}`} title="Widgets hidden by you or auto-hidden for this task">
+            <Icon name="layers" size={14} /> <span>Hidden<span className="hide-sm"> ·</span></span> <span className="count num">{plan.tray.length}</span>
           </button>
         </div>
       </header>
 
       <CommandBar learned={learned} current={session.intent} onSubmit={submit} liveMorph={liveMorph} setLiveMorph={setLiveMorph}
         onLiveApply={(r) => r.intent && apply(r.intent, r.entities, r.query, r)} />
+
+      {session.intent === 'overview' && <IntentStrip onPick={submit} />}
 
       {clarify && <ClarifyCard query={clarify.query} result={clarify.result} reason={clarify.reason} onPick={pickClarified} onDismiss={() => setClarify(null)} />}
 
@@ -259,17 +267,17 @@ export default function App() {
         onRemoveMention={removeMention} onExplain={() => setPanel('explain')} onHome={() => goIntent('overview', '')}
         onRate={rateCurrentLayout} rated={layoutRated} />
 
-      {plan.navigation === 'stepper-top' && <WorkflowNav plan={plan} activeStage={session.stage} completed={session.completed} setStage={(i) => setSession({ ...session, stage: i })} position="top" />}
+      {plan.navigation === 'stepper-top' && <WorkflowNav plan={plan} activeStage={session.stage} completed={session.completed} setStage={goStage} position="top" stepView={stepView} setStepView={setStepView} />}
 
       <Canvas plan={plan} widgetProps={widgetProps} handlers={handlers} ratings={learned.widgetWeights[session.intent] ?? {}}
         activeStage={Math.min(session.stage, plan.stages.length - 1)} completed={session.completed}
-        setStage={(i) => setSession((s) => ({ ...s, stage: i }))} completeStage={completeStage} reducedMotion={!!ctx.a11y.reducedMotion} />
+        setStage={(i) => (plan.oneStageAtATime ? goStage(i) : setSession((s) => ({ ...s, stage: i })))} completeStage={completeStage} reducedMotion={!!ctx.a11y.reducedMotion} />
 
-      {plan.navigation === 'stepper-bottom' && <WorkflowNav plan={plan} activeStage={session.stage} completed={session.completed} setStage={(i) => morph(() => setSession({ ...session, stage: i }))} position="bottom" />}
+      {plan.navigation === 'stepper-bottom' && <WorkflowNav plan={plan} activeStage={session.stage} completed={session.completed} setStage={goStage} position="bottom" />}
 
       {undo && (
         <div className="toast" role="status">
-          <span>Hid <strong>{META[undo.id]?.title}</strong> for this task</span>
+          <span>Hid <strong>{META[undo.id]?.title}</strong> — it's under Hidden</span>
           <button className="btn ghost sm" onClick={() => { morph(() => setLearned((l) => setHidden(l, undo.intent, undo.id, false))); setUndo(null); }}>
             <Icon name="undo" size={14} /> Undo
           </button>

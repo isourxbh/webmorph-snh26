@@ -23,6 +23,12 @@ describe('text matching', () => {
     expect(matchRoot('setlement', 'settl')).toBe(0.8);
     expect(matchRoot('cat', 'fail')).toBe(0);
   });
+
+  it('keeps typo tolerance narrow: no fuzzy hits on short words or different opening letters', () => {
+    expect(matchRoot('tpending', 'trend')).toBe(0);
+    expect(matchRoot('book', 'books')).toBe(0);
+    expect(matchRoot('refnd', 'refund')).toBe(0.8);
+  });
 });
 
 describe('intent detection', () => {
@@ -51,6 +57,21 @@ describe('intent detection', () => {
     expect(detectIntent("Investigate today's failed transactions", undefined, NOW).confidence).toBeGreaterThan(0.7);
     const vague = detectIntent('hmm what now', undefined, NOW);
     expect(vague.needsClarification).toBe(true);
+  });
+
+  it('asks for clarification on out-of-scope typo queries instead of morphing (regression)', () => {
+    const r = detectIntent('schedule the tpending taks', undefined, NOW);
+    expect(r.needsClarification).toBe(true);
+    expect(r.intent).not.toBe('analyze_revenue');
+    expect(detectIntent('book a meeting tomorrow', undefined, NOW).needsClarification).toBe(true);
+  });
+
+  it('treats a lone weak keyword or weak typo-match as uncertain, but trusts strong typos', () => {
+    expect(detectIntent('something is broken', undefined, NOW).needsClarification).toBe(true);
+    const weak = detectIntent('mismach', undefined, NOW);
+    expect(weak.needsClarification).toBe(true);
+    expect(weak.clarifyReason).toMatch(/typo/);
+    expect(detectIntent('refnd the custmer', undefined, NOW)).toMatchObject({ intent: 'process_refunds', needsClarification: false });
   });
 
   it('learns vocabulary from corrections', () => {
@@ -143,6 +164,29 @@ describe('layout planner', () => {
     expect(p.supporting.length).toBeLessThanOrEqual(3);
   });
 
+  it('shows one step at a time on desktop by default, all steps on request', () => {
+    expect(plan("Investigate today's failed transactions").oneStageAtATime).toBe(true);
+    expect(plan("Investigate today's failed transactions", { stepView: 'all' }).oneStageAtATime).toBe(false);
+    expect(plan('overview').oneStageAtATime).toBe(false);
+  });
+
+  it('pairs compact charts side by side instead of stacking full-width rows', () => {
+    const drivers = plan('compare UPI vs card success rate').stages.find((s) => s.id === 'drivers')!;
+    expect(drivers.widgets.map((w) => [w.id, !!w.half])).toEqual([['method_mix', false], ['region_breakdown', true], ['error_codes', true]]);
+    const breakdown = plan('show revenue trends for last week').stages.find((s) => s.id === 'breakdown')!;
+    expect(breakdown.widgets.filter((w) => w.half).map((w) => w.id)).toEqual(['method_mix', 'region_breakdown']);
+    expect(plan('compare UPI vs card', { device: 'mobile', width: 390 }).stages.flatMap((s) => s.widgets).some((w) => w.half)).toBe(false);
+  });
+
+  it('labels hidden widgets: hidden by you vs auto-hidden for the task', () => {
+    const l = setHidden(emptyLearned(), 'investigate_failures', 'error_codes', true);
+    const p = plan('investigate failed payments', {}, l);
+    expect(p.tray.find((w) => w.id === 'error_codes')?.hiddenBy).toBe('user');
+    const autos = p.tray.filter((w) => w.id !== 'error_codes');
+    expect(autos.length).toBeGreaterThan(10);
+    expect(autos.every((w) => w.hiddenBy === 'auto' && !!w.hiddenWhy)).toBe(true);
+  });
+
   it('every placed widget carries an explanation', () => {
     const p = plan('compare UPI vs card');
     for (const w of [...p.stages.flatMap((s) => s.widgets), ...p.supporting]) expect(w.reasons.length).toBeGreaterThan(0);
@@ -202,6 +246,11 @@ describe('live data', () => {
     const later = NOW + 5 * 60_000;
     const p = planLayout({ intent: 'investigate_failures', entities: e, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now: later });
     expect(p.scope.to).toBe(later);
+    // "last N" windows roll forward and keep their length; "today" keeps its start of day.
+    const rolling = extractEntities('revenue last 3 days', NOW);
+    const r = planLayout({ intent: 'analyze_revenue', entities: rolling, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now: later });
+    expect(r.scope.to! - r.scope.from!).toBe(3 * 86_400_000);
+    expect(p.scope.from).toBe(startOfDay(NOW));
   });
 
   it('new payments react to operator actions: Kestrel card failures stop after rollback', () => {

@@ -49,10 +49,12 @@ export function levenshtein(a: string, b: string): number {
 /**
  * Matches a token against a keyword root.
  * 1.0 = exact / prefix match ("failed" ↔ "fail"), 0.8 = one-typo match ("setlement" ↔ "settl"), 0 = no match.
+ * Typo tolerance is deliberately narrow: only for roots of 5+ letters, tokens of 5+ letters, and only when
+ * the first two letters agree — so "tpending" no longer reads as "trend" and "book" no longer as "books".
  */
 export function matchRoot(token: string, root: string): number {
   if (token === root || (root.length >= 3 && token.startsWith(root))) return 1;
-  if (root.length < 5 || token.length < 4) return 0;
+  if (root.length < 5 || token.length < 5 || token.slice(0, 2) !== root.slice(0, 2)) return 0;
   for (const len of [root.length - 1, root.length, root.length + 1]) {
     if (len > token.length) continue;
     if (levenshtein(token.slice(0, len), root) <= 1) return 0.8;

@@ -7,6 +7,8 @@ export interface Scope {
   timeLabel?: string;
   /** Window ends "now": the planner slides `to` forward as live data arrives. */
   live?: boolean;
+  /** A "last N" window: `from` slides too, so the window keeps its length. */
+  rolling?: boolean;
   statuses?: TxStatus[];
   methods?: PaymentMethod[];
   gateways?: string[];
@@ -82,6 +84,8 @@ export function series(txs: Transaction[], from: number, to: number, buckets: nu
 
 export const inr = (n: number) =>
   '₹' + (n >= 1e7 ? (n / 1e7).toFixed(2) + ' Cr' : n >= 1e5 ? (n / 1e5).toFixed(2) + ' L' : Math.round(n).toLocaleString('en-IN'));
+/** Exact rupees for tooltips, e.g. ₹1,24,530. */
+export const inrExact = (n: number) => '₹' + Math.round(n).toLocaleString('en-IN');
 export const pct = (n: number, d = 1) => (n * 100).toFixed(d) + '%';
 export const timeOf = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 export const dateOf = (ts: number) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' });

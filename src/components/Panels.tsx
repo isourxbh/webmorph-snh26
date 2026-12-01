@@ -26,7 +26,7 @@ export function ExplainPanel({ result, plan, ctx, onClose }: { result: IntentRes
   const placed: [string, PlannedWidget][] = [
     ...plan.stages.flatMap((s) => s.widgets.map((w) => [s.label, w] as [string, PlannedWidget])),
     ...plan.supporting.map((w) => ['Supporting', w] as [string, PlannedWidget]),
-    ...plan.tray.map((w) => ['Tray', w] as [string, PlannedWidget]),
+    ...plan.tray.map((w) => [w.hiddenBy === 'user' ? 'Hidden by you' : 'Auto-hidden', w] as [string, PlannedWidget]),
   ];
   return (
     <Drawer title="Why this layout?" onClose={onClose}>
@@ -63,8 +63,8 @@ export function ExplainPanel({ result, plan, ctx, onClose }: { result: IntentRes
           <thead><tr><th>Widget</th><th>Placed in</th><th>Score</th><th>Strongest reasons</th></tr></thead>
           <tbody>
             {placed.map(([where, w]) => (
-              <tr key={where + w.id} className={where === 'Tray' ? 'muted' : ''}>
-                <td>{w.title}</td><td>{where}</td><td className="mono">{w.score.toFixed(1)}</td>
+              <tr key={where + w.id} className={w.hiddenBy ? 'muted' : ''}>
+                <td>{w.title}</td><td>{w.half ? `${where} · ½ row` : where}</td><td className="mono">{w.score.toFixed(1)}</td>
                 <td>{[...w.reasons].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).slice(0, 2).map((r) => `${r.delta > 0 ? '+' : ''}${r.delta} ${r.label}`).join('; ')}</td>
               </tr>
             ))}
@@ -125,18 +125,36 @@ export function SimulatorPanel({ sim, setSim, env, theme, setTheme, onResetLearn
   );
 }
 
+/**
+ * The "Hidden" drawer. Widgets are never deleted: they are either hidden by you (✕ on a widget)
+ * or auto-hidden because the focused workflow for this task does not need them.
+ */
 export function TrayPanel({ plan, onRestore, onClose }: { plan: LayoutPlan; onRestore: (id: string) => void; onClose: () => void }) {
+  const mine = plan.tray.filter((w) => w.hiddenBy === 'user');
+  const auto = [...plan.tray.filter((w) => w.hiddenBy !== 'user')].sort((a, b) => b.score - a.score);
+  const row = (w: PlannedWidget) => (
+    <li key={w.id} className="tray-item">
+      <div className="grow">
+        <div className="row gap"><strong>{w.title}</strong><span className={`tray-badge ${w.hiddenBy === 'user' ? 'user' : 'auto'}`}>{w.hiddenBy === 'user' ? 'by you' : 'auto'}</span></div>
+        <div className="muted small">{w.hiddenWhy ?? 'Lower relevance for this task'} · relevance <span className="num">{w.score.toFixed(1)}</span></div>
+      </div>
+      <button className="btn ghost sm" onClick={() => onRestore(w.id)}>Bring back</button>
+    </li>
+  );
   return (
-    <Drawer title={`Tray · ${plan.tray.length} widget${plan.tray.length === 1 ? '' : 's'}`} onClose={onClose}>
-      <p className="small muted">Deprioritised for “{plan.label}”, not deleted. Bring one back and WebMorph will remember it for this task.</p>
-      <ul className="tray-list">
-        {[...plan.tray].sort((a, b) => b.score - a.score).map((w) => (
-          <li key={w.id} className="row between">
-            <span><strong>{w.title}</strong> <span className="muted small">score {w.score.toFixed(1)}</span></span>
-            <button className="btn ghost sm" onClick={() => onRestore(w.id)}>Bring back</button>
-          </li>
-        ))}
-      </ul>
+    <Drawer title={`Hidden widgets · ${plan.tray.length}`} onClose={onClose}>
+      <p className="small muted">Nothing here is deleted. Bring a widget back and WebMorph keeps it on screen for “{plan.label}” from now on.</p>
+      <section className="tray-group">
+        <h3><Icon name="x" size={12} /> Hidden by you · <span className="num">{mine.length}</span></h3>
+        {mine.length ? <ul className="tray-list">{mine.map(row)}</ul> : <p className="small muted">You haven't hidden anything for this task. Use <Icon name="x" size={12} className="inline-icon" label="Hide" /> on any widget to move it here.</p>}
+      </section>
+      <section className="tray-group">
+        <h3><Icon name="layers" size={12} /> Auto-hidden for this task · <span className="num">{auto.length}</span></h3>
+        <p className="small muted">{plan.mode === 'workflow'
+          ? `A focused “${plan.label}” workflow shows only what each step needs, plus the most relevant side widgets. Everything else waits here, ranked by relevance.`
+          : 'Trimmed from the dashboard for this situation, ranked by relevance.'}</p>
+        {auto.length > 0 && <ul className="tray-list">{auto.map(row)}</ul>}
+      </section>
     </Drawer>
   );
 }
@@ -152,6 +170,7 @@ export function ClarifyCard({ query, result, onPick, onDismiss, reason }: {
       <div className="grow">
         <strong>{reason === 'wrong' ? 'Sorry — what were you trying to do?' : `I'm not sure what “${query}” means yet.`}</strong>
         <span className="muted small"> Pick one and I'll remember it for next time.</span>
+        {reason === 'unsure' && result?.clarifyReason && <div className="muted small">Asking because: {result.clarifyReason}.</div>}
         <div className="chips">
           {ranked.slice(0, 3).map((i) => <button key={i} className="chip on" onClick={() => onPick(i)}><Icon name={INTENTS[i].icon} size={12} /> {INTENTS[i].label}</button>)}
           {rest.map((i) => <button key={i} className="chip" onClick={() => onPick(i)}><Icon name={INTENTS[i].icon} size={12} /> {INTENTS[i].label}</button>)}

@@ -1,26 +1,82 @@
-import { useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
-import { Icon } from '../components/Icons';
+import { useId, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { BrandMark, BrandName, Icon } from '../components/Icons';
+import { healthColor } from './palette';
 
 export type Tone = 'neutral' | 'good' | 'bad' | 'warn' | 'accent';
+
+const pctText = (v: number, d = 1) => `${(v * 100).toFixed(d)}%`;
+
+// ---------------------------------------------------------------- tooltip
+
+export interface TipRow { label: string; value: string; color?: string }
+
+/** One tooltip style for every chart: heading + swatch rows, values right-aligned in tabular figures. */
+function VizTip({ head, note, rows, style }: { head: ReactNode; note?: string; rows: TipRow[]; style: CSSProperties }) {
+  return (
+    <div className="viz-tip" style={style} role="status">
+      <div className="viz-tip-head">{head}</div>
+      {note && <div className="viz-tip-note">{note}</div>}
+      {rows.map((r) => (
+        <div key={r.label} className="viz-tip-row">
+          {r.color ? <span className="viz-swatch" style={{ background: r.color }} /> : <span className="viz-swatch blank" />}
+          <span className="viz-tip-label">{r.label}</span>
+          <span className="viz-tip-value num">{r.value}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Places a tooltip beside an anchor point, flipping to the other side near the right edge. */
+function besides(x: number, y: number, width: number, gap = 14, tipW = 200): CSSProperties {
+  return x + gap + tipW > width && x - gap - tipW > -12
+    ? { right: width - x + gap, top: y }
+    : { left: Math.max(-8, x + gap), top: y };
+}
+
+// ---------------------------------------------------------------- KPIs
+
+export function TrendPill({ delta, invert = false }: { delta: number; invert?: boolean }) {
+  const flat = Math.abs(delta) < 0.0005;
+  const tone = flat ? 'neutral' : (delta > 0) !== invert ? 'good' : 'bad';
+  if (flat) return <span className="trend-pill tone-neutral" aria-label="flat vs previous period"><Icon name="arrowRight" size={12} /><span className="num">0.0%</span></span>;
+  return (
+    <span className={`trend-pill tone-${tone}`} aria-label={`${delta >= 0 ? 'up' : 'down'} ${Math.abs(delta * 100).toFixed(1)} percent vs previous period`}>
+      <Icon name={delta >= 0 ? 'trendUp' : 'trendDown'} size={12} />
+      <span className="num">{delta >= 0 ? '+' : '−'}{Math.abs(delta * 100).toFixed(1)}%</span>
+    </span>
+  );
+}
 
 export function Kpi({ label, value, sub, delta, tone = 'neutral', invert = false }: {
   label: string; value: string; sub?: string; delta?: number; tone?: Tone; invert?: boolean;
 }) {
-  const flat = delta === undefined || Math.abs(delta) < 0.005;
-  const dTone = flat ? 'neutral' : (delta! > 0) !== invert ? 'good' : 'bad';
   return (
     <div className={`kpi tone-${tone}`}>
       <div className="kpi-label">{label}</div>
-      <div className="kpi-value num">{value}</div>
-      <div className="kpi-sub">
-        {delta !== undefined && (
-          <span className={`delta tone-${dTone}`} aria-label={`${delta >= 0 ? 'up' : 'down'} ${Math.abs(delta * 100).toFixed(1)} percent vs previous period`}>
-            <Icon name={delta >= 0 ? 'caretUp' : 'caretDown'} size={12} />
-            <span className="num">{Math.abs(delta * 100).toFixed(1)}%</span>
-          </span>
-        )}
-        {sub && <span className="num">{sub}</span>}
-        {delta !== undefined && <span className="vs">vs prev.</span>}
+      <div className="kpi-top">
+        <div className="kpi-value num">{value}</div>
+        {delta !== undefined && <TrendPill delta={delta} invert={invert} />}
+      </div>
+      {(sub || delta !== undefined) && (
+        <div className="kpi-sub">
+          {sub && <span className="num">{sub}</span>}
+          {delta !== undefined && <span className="vs">vs previous period</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** KPI with a semicircle health gauge in place of the big number. */
+export function GaugeKpi({ value, delta, sub, label }: { value: number; delta?: number; sub?: string; label: string }) {
+  return (
+    <div className="kpi kpi-gauge">
+      <RadialGauge value={value} sweep={180} size={118} thickness={10} display={pctText(value)} label={label} />
+      <div className="kpi-gauge-side">
+        {delta !== undefined && <TrendPill delta={delta} />}
+        {sub && <span className="kpi-sub num">{sub}</span>}
+        {delta !== undefined && <span className="vs small">vs previous period</span>}
       </div>
     </div>
   );
@@ -30,7 +86,9 @@ export function KpiRow({ children }: { children: ReactNode }) {
   return <div className="kpi-row">{children}</div>;
 }
 
-export interface BarItem { label: string; value: number; display?: string; tone?: Tone; note?: string }
+// ---------------------------------------------------------------- bars & rows
+
+export interface BarItem { label: string; value: number; display?: string; tone?: Tone; color?: string; note?: string }
 
 export function BarList({ items, max, text }: { items: BarItem[]; max?: number; text?: boolean }) {
   const m = max ?? Math.max(1, ...items.map((i) => i.value));
@@ -40,7 +98,9 @@ export function BarList({ items, max, text }: { items: BarItem[]; max?: number; 
       {items.map((i) => (
         <li key={i.label}>
           <div className="barlist-head"><span className="barlist-label">{i.label}</span><strong className="num">{i.display ?? i.value}</strong></div>
-          <div className="bar" role="presentation"><div className={`bar-fill tone-${i.tone ?? 'accent'}`} style={{ width: `${Math.max(1.5, (i.value / m) * 100)}%` }} /></div>
+          <div className="bar" role="presentation">
+            <div className={`bar-fill tone-${i.tone ?? 'accent'}`} style={{ width: `${Math.max(1.5, (i.value / m) * 100)}%`, ...(i.color ? { background: i.color } : {}) }} />
+          </div>
           {i.note && <div className="muted small">{i.note}</div>}
         </li>
       ))}
@@ -48,13 +108,44 @@ export function BarList({ items, max, text }: { items: BarItem[]; max?: number; 
   );
 }
 
+export interface RowFillItem { key: string; label: ReactNode; value: number; display: string; secondary?: string; color: string; onClick?: () => void; title?: string }
+
+/** Ranked rows with a translucent proportional fill behind each one (label left, value right). */
+export function RowFills({ items, header }: { items: RowFillItem[]; header?: [string, string] }) {
+  const max = Math.max(1, ...items.map((i) => i.value));
+  return (
+    <div className="rowfills">
+      {header && <div className="rowfills-head"><span>{header[0]}</span><span>{header[1]}</span></div>}
+      <ul>
+        {items.map((i) => {
+          const inner = (
+            <>
+              <span className="rowfill-bar" style={{ width: `${Math.max(3, (i.value / max) * 100)}%`, '--fill': i.color } as CSSProperties} aria-hidden />
+              <span className="rowfill-label">{i.label}</span>
+              {i.secondary && <span className="rowfill-secondary num">{i.secondary}</span>}
+              <span className="rowfill-value num">{i.display}</span>
+            </>
+          );
+          return (
+            <li key={i.key}>
+              {i.onClick ? <button type="button" className="rowfill" onClick={i.onClick} title={i.title}>{inner}</button> : <div className="rowfill">{inner}</div>}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- line chart
+
 /**
  * SVG area chart with gridlines, gradient fill and a hover / keyboard crosshair tooltip
  * (exact bucket time + value). `text` renders an accessible table instead.
  */
-export function LineChart({ values, labels, tips, format = (v) => v.toFixed(0), marker, tone = 'accent', height = 120, text, title }: {
+export function LineChart({ values, labels, tips, format = (v) => v.toFixed(0), marker, color = 'var(--c-indigo)', height = 120, text, title }: {
   values: number[]; labels: string[]; tips?: string[]; format?: (v: number) => string; marker?: { index: number; label: string };
-  tone?: Tone; height?: number; text?: boolean; title: string;
+  color?: string; height?: number; text?: boolean; title: string;
 }) {
   const gid = useId().replace(/:/g, '');
   const [hover, setHover] = useState<number | null>(null);
@@ -85,21 +176,21 @@ export function LineChart({ values, labels, tips, format = (v) => v.toFixed(0), 
   const hy = hover !== null ? (y(values[hover]) / H) * 100 : 0;
 
   return (
-    <figure className={`linechart tone-${tone}`}>
+    <figure className="linechart" style={{ '--series': color } as CSSProperties}>
       <div className="chart-meta">
         <span className="muted small">peak <span className="num">{format(peak)}</span></span>
         <span className="small">now <strong className="num">{format(last)}</strong></span>
       </div>
       <div
-        ref={ref} className="chart-plot" style={{ height: H }} tabIndex={0}
+        ref={ref} className="chart-plot" style={{ minHeight: H }} tabIndex={0}
         role="img" aria-label={`${title}: latest ${format(last)}, peak ${format(peak)}. Use arrow keys to inspect points.`}
         onPointerMove={pick} onPointerDown={pick} onPointerLeave={() => setHover(null)} onKeyDown={onKey} onBlur={() => setHover(null)}
       >
         <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden>
           <defs>
             <linearGradient id={gid} x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0" className="chart-stop" stopOpacity="0.32" />
-              <stop offset="0.7" className="chart-stop" stopOpacity="0.06" />
+              <stop offset="0" className="chart-stop" stopOpacity="0.34" />
+              <stop offset="0.7" className="chart-stop" stopOpacity="0.07" />
               <stop offset="1" className="chart-stop" stopOpacity="0" />
             </linearGradient>
           </defs>
@@ -118,10 +209,8 @@ export function LineChart({ values, labels, tips, format = (v) => v.toFixed(0), 
           <>
             <div className="crosshair" style={{ left: `${hx}%` }} />
             <div className="chart-dot" style={{ left: `${hx}%`, top: `${hy}%` }} />
-            <div className={`chart-tip ${hx > 60 ? 'flip' : ''}`} style={{ left: `${hx}%` }} role="status">
-              <div className="chart-tip-time">{tips?.[hover] ?? labels[hover]}</div>
-              <div className="chart-tip-value num">{format(values[hover])}</div>
-            </div>
+            <VizTip head={tips?.[hover] ?? labels[hover]} rows={[{ label: title, value: format(values[hover]), color }]}
+              style={hx > 60 ? { right: `calc(${100 - hx}% + 12px)`, top: -6 } : { left: `calc(${hx}% + 12px)`, top: -6 }} />
           </>
         )}
       </div>
@@ -133,6 +222,187 @@ export function LineChart({ values, labels, tips, format = (v) => v.toFixed(0), 
     </figure>
   );
 }
+
+// ---------------------------------------------------------------- donut
+
+export interface DonutSlice { key: string; label: string; value: number; color: string; brand?: boolean; note?: string; rows: TipRow[] }
+
+/** Annular sector, angles in radians clockwise from 12 o'clock, centred on (0,0). */
+function sector(r0: number, r1: number, a0: number, a1: number) {
+  const span = Math.min(a1 - a0, Math.PI * 2 - 1e-4);
+  const e = a0 + span;
+  const p = (r: number, a: number) => `${(r * Math.sin(a)).toFixed(2)} ${(-r * Math.cos(a)).toFixed(2)}`;
+  const large = span > Math.PI ? 1 : 0;
+  return `M${p(r1, a0)} A${r1} ${r1} 0 ${large} 1 ${p(r1, e)} L${p(r0, e)} A${r0} ${r0} 0 ${large} 0 ${p(r0, a0)} Z`;
+}
+
+/**
+ * Interactive donut: hovering, focusing or clicking a slice (or its legend row) pops it outward
+ * with an accent ring, dims the rest, swaps the centre metric and shows an exact tooltip.
+ */
+export function DonutChart({ slices, title, centerValue, centerLabel, format = (v) => v.toLocaleString('en-IN'), labelHeader = 'Segment', valueHeader = 'Value', extra = [], text, size = 184 }: {
+  slices: DonutSlice[]; title: string; centerValue: string; centerLabel: string; format?: (v: number) => string;
+  labelHeader?: string; valueHeader?: string; /** Tooltip rows also shown as legend columns when the card is wide. */ extra?: string[];
+  text?: boolean; size?: number;
+}) {
+  const [hover, setHover] = useState<string | null>(null);
+  const [locked, setLocked] = useState<string | null>(null);
+  const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
+  const figRef = useRef<HTMLElement>(null);
+  const sum = slices.reduce((s, x) => s + x.value, 0) || 1;
+  if (text || !slices.length) {
+    return <DataTable caption={title} columns={['Segment', valueHeader, 'Share']} rows={slices.map((s) => [s.label, format(s.value), pctText(s.value / sum)])} />;
+  }
+  const R = 84, r = 57;
+  let acc = 0;
+  const arcs = slices.map((s) => {
+    const a0 = (acc / sum) * Math.PI * 2;
+    acc += s.value;
+    const a1 = (acc / sum) * Math.PI * 2;
+    return { ...s, a0, a1, mid: (a0 + a1) / 2 };
+  });
+  const activeKey = hover ?? locked;
+  const active = arcs.find((a) => a.key === activeKey);
+
+  // The floating tooltip follows the pointer over slices; legend rows already show their numbers inline.
+  const fromPointer = (e: PointerEvent) => {
+    const f = figRef.current!.getBoundingClientRect();
+    setAnchor({ x: e.clientX - f.left, y: e.clientY - f.top });
+  };
+  const enter = (key: string, e?: PointerEvent) => { setHover(key); if (e) fromPointer(e); else setAnchor(null); };
+  const leave = () => { setHover(null); setAnchor(null); };
+  const toggle = (key: string) => { setLocked(locked === key ? null : key); };
+  const value = (a: DonutSlice, label: string) => a.rows.find((r) => r.label === label)?.value ?? '';
+
+  return (
+    <figure ref={figRef} className="donut viz" aria-label={`${title}: ${arcs.map((a) => `${a.label} ${pctText(a.value / sum)}`).join(', ')}`}>
+      <div className="donut-plot" style={{ width: size, height: size }} onPointerLeave={leave}>
+        <svg viewBox="-100 -100 200 200" width={size} height={size} aria-hidden>
+          {arcs.map((a) => {
+            const on = a.key === activeKey;
+            const d = sector(r, on ? R + 6 : R, a.a0, a.a1);
+            const shift = on ? 3 : 0;
+            return (
+              <path key={a.key} d={d} className={`donut-slice ${on ? 'on' : activeKey ? 'dim' : ''}`}
+                style={{ fill: a.color, transform: `translate(${(Math.sin(a.mid) * shift).toFixed(2)}px, ${(-Math.cos(a.mid) * shift).toFixed(2)}px)` }}
+                onPointerEnter={(e) => enter(a.key, e)} onPointerMove={fromPointer} onClick={() => toggle(a.key)} />
+            );
+          })}
+          {active && <path d={sector(R + 10, R + 13.5, active.a0, active.a1)} className="donut-ring" style={{ fill: active.color }} />}
+        </svg>
+        <div className="donut-center" aria-hidden>
+          <span className={`donut-value num ${!active && centerValue.length > 6 ? 'long' : ''}`}>{active ? pctText(active.value / sum) : centerValue}</span>
+          <span className="donut-label">{active ? active.label : centerLabel}</span>
+        </div>
+      </div>
+      <div className="donut-legend">
+        <div className="legend-head" aria-hidden>
+          <span className="legend-label">{labelHeader}</span><span className="legend-value">{valueHeader}</span><span className="legend-share">Share</span>
+          {extra.map((e) => <span key={e} className="legend-extra">{e}</span>)}
+        </div>
+        <ul>
+          {arcs.map((a) => (
+            <li key={a.key}>
+              <button type="button" className={`legend-item ${a.key === activeKey ? 'on' : activeKey ? 'dim' : ''}`} aria-pressed={locked === a.key}
+                onPointerEnter={() => enter(a.key)} onPointerLeave={leave} onFocus={() => enter(a.key)} onBlur={leave} onClick={() => toggle(a.key)}>
+                <span className="legend-label">
+                  {a.brand ? <BrandName name={a.label} size={16} /> : <><span className="viz-swatch" style={{ background: a.color }} />{a.label}</>}
+                </span>
+                <span className="legend-value num">{format(a.value)}</span>
+                <span className="legend-share num">{pctText(a.value / sum, 0)}</span>
+                {extra.map((e) => <span key={e} className="legend-extra num">{value(a, e)}</span>)}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+      {active && anchor && figRef.current && (
+        <VizTip head={<><span className="viz-swatch" style={{ background: active.color }} />{active.label}</>} note={active.note} rows={active.rows}
+          style={{ ...besides(anchor.x, anchor.y, figRef.current.clientWidth), transform: anchor.y > 120 ? 'translateY(calc(-100% - 12px))' : 'translateY(16px)' }} />
+      )}
+    </figure>
+  );
+}
+
+// ---------------------------------------------------------------- vertical bars
+
+export interface ColumnItem { key: string; label: string; value: number; display: string; color: string; head?: string; note?: string; brand?: boolean; rows: TipRow[] }
+
+/** Thick rounded-top columns with value labels on the caps and a rich hover / focus tooltip. */
+export function VerticalBarChart({ items, title, valueHeader = 'Value', text, height = 176 }: {
+  items: ColumnItem[]; title: string; valueHeader?: string; text?: boolean; height?: number;
+}) {
+  const [hover, setHover] = useState<{ key: string; x: number; y: number; w: number } | null>(null);
+  const plotRef = useRef<HTMLDivElement>(null);
+  if (text || !items.length) return <DataTable caption={title} columns={['Segment', valueHeader]} rows={items.map((i) => [i.label, i.display])} />;
+  const max = Math.max(...items.map((i) => i.value)) || 1;
+  const show = (key: string, el: HTMLElement) => {
+    const p = plotRef.current!.getBoundingClientRect();
+    const bar = el.querySelector('.vbar-bar')!.getBoundingClientRect();
+    setHover({ key, x: bar.left - p.left + bar.width / 2, y: bar.top - p.top, w: bar.width });
+  };
+  const item = hover && items.find((i) => i.key === hover.key);
+  const plotW = plotRef.current?.clientWidth ?? 0;
+  return (
+    <figure className="vbar viz" aria-label={`${title}: ${items.map((i) => `${i.label} ${i.display}`).join(', ')}`}>
+      <div ref={plotRef} className="vbar-plot" style={{ minHeight: height }} onPointerLeave={() => setHover(null)}>
+        <div className="vbar-grid" aria-hidden><span /><span /><span /><span /></div>
+        {items.map((i) => {
+          const h = Math.max(1.5, (i.value / max) * 100);
+          return (
+            <div key={i.key} className={`vbar-col ${hover ? (hover.key === i.key ? 'on' : 'dim') : ''}`} tabIndex={0}
+              aria-label={`${i.label}: ${i.display}`} onPointerEnter={(e) => show(i.key, e.currentTarget)} onFocus={(e) => show(i.key, e.currentTarget)} onBlur={() => setHover(null)}>
+              <span className="vbar-value num" style={{ bottom: `calc(${h}% + 5px)` }}>{i.display}</span>
+              <span className="vbar-bar" style={{ height: `${h}%`, background: i.color }} />
+            </div>
+          );
+        })}
+        {item && hover && (
+          <VizTip head={<><span className="viz-swatch" style={{ background: item.color }} />{item.head ?? item.label}</>} note={item.note} rows={item.rows}
+            style={columnTip(hover, plotW, plotRef.current?.clientHeight ?? height)} />
+        )}
+      </div>
+      <div className="vbar-labels" aria-hidden>
+        {items.map((i) => <span key={i.key}>{i.brand && <BrandMark name={i.label} size={14} />}<span>{i.label}</span></span>)}
+      </div>
+    </figure>
+  );
+}
+
+/** Tooltip beside the hovered column: right of the bar when it fits, otherwise left of it. */
+function columnTip(h: { x: number; y: number; w: number }, plotW: number, plotH: number): CSSProperties {
+  const top = Math.max(0, Math.min(h.y - 8, plotH - 96));
+  const right = h.x + h.w / 2 + 8, left = h.x - h.w / 2 - 8;
+  return right + 210 <= plotW || left < 210 ? { left: right, top } : { right: plotW - left, top };
+}
+
+// ---------------------------------------------------------------- radial gauge
+
+/** Arc gauge coloured by health (emerald ≥ 95 %, amber 85–94.9 %, rose below) with a tabular value in the middle. */
+export function RadialGauge({ value, size = 72, sweep = 270, thickness = 9, display, label, color }: {
+  value: number; size?: number; sweep?: 270 | 180; thickness?: number; display: string; label?: string; color?: string;
+}) {
+  const v = Math.max(0, Math.min(1, value));
+  const R = 50 - thickness / 2 - 1;
+  const pt = (deg: number) => `${(50 + R * Math.sin((deg * Math.PI) / 180)).toFixed(2)} ${(50 - R * Math.cos((deg * Math.PI) / 180)).toFixed(2)}`;
+  const d = `M${pt(-sweep / 2)} A${R} ${R} 0 ${sweep > 180 ? 1 : 0} 1 ${pt(sweep / 2)}`;
+  const vbH = sweep === 180 ? 50 + thickness / 2 + 1 : 100;
+  return (
+    <div className={`gauge sweep-${sweep}`} role="img" aria-label={`${label ?? 'Value'} ${display}`}
+      style={{ width: size, height: (size * vbH) / 100, '--g': color ?? healthColor(value), '--gs': `${size}px` } as CSSProperties}>
+      <svg viewBox={`0 0 100 ${vbH}`} width={size} height={(size * vbH) / 100} aria-hidden>
+        <path d={d} className="gauge-track" strokeWidth={thickness} pathLength={100} />
+        <path d={d} className="gauge-fill" strokeWidth={thickness} pathLength={100} strokeDasharray={`${(v * 100).toFixed(2)} 100`} />
+      </svg>
+      <div className="gauge-center" aria-hidden>
+        <span className="gauge-value num">{display}</span>
+        {label && <span className="gauge-label">{label}</span>}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- tables & bits
 
 export function DataTable({ columns, rows, maxRows, caption, onRow }: {
   columns: string[]; rows: ReactNode[][]; maxRows?: number; caption?: string; onRow?: (i: number) => void;

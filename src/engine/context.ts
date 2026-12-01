@@ -21,6 +21,8 @@ export interface UIContext {
   /** Set from the context simulator; overrides urgency detected in text. */
   urgencyOverride?: Urgency;
   densityOverride?: Density;
+  /** Workflow presentation on larger screens: one step at a time (default) or every step on one scrolling page. */
+  stepView?: 'step' | 'all';
 }
 
 export function deviceFor(width: number): Device {

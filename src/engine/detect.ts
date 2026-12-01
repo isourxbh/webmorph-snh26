@@ -7,7 +7,7 @@ export interface RankedIntent {
   intent: IntentId;
   score: number;
   /** Which words/signals contributed — shown in the "Why this layout?" panel. */
-  evidence: { term: string; weight: number }[];
+  evidence: { term: string; weight: number; fuzzy?: boolean }[];
 }
 
 export interface IntentResult {
@@ -18,9 +18,14 @@ export interface IntentResult {
   entities: Entities;
   /** True when we should ask instead of guessing. */
   needsClarification: boolean;
+  /** Why we are asking, in plain words (shown on the clarification card). */
+  clarifyReason?: string;
 }
 
-export const CLARIFY_BELOW = 0.38;
+/** Below this confidence WebMorph asks instead of morphing. */
+export const CLARIFY_BELOW = 0.55;
+/** A guess resting only on typo-matches this weak is never trusted on its own. */
+const WEAK_FUZZY = 2.5;
 
 /**
  * Hybrid, explainable intent classifier:
@@ -29,6 +34,7 @@ export const CLARIFY_BELOW = 0.38;
  *  3. entity-based evidence (a merchant name suggests merchant health, two methods + "vs" → compare…),
  *  4. vocabulary learned from the user's own corrections.
  * Scores are turned into a confidence from absolute strength × margin over the runner-up.
+ * It asks for clarification when confidence is under 55 %, or when the only evidence is a weak typo-match.
  */
 export function detectIntent(query: string, learned?: Learned, now = Date.now()): IntentResult {
   const tokens = tokenize(query);
@@ -43,7 +49,7 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
         const m = matchRoot(tok, root);
         if (m > best) { best = m; term = tok; }
       }
-      if (best) evidence.push({ term: best < 1 ? `${term} (≈${root})` : term, weight: w * best });
+      if (best) evidence.push({ term: best < 1 ? `${term} (≈${root})` : term, weight: w * best, fuzzy: best < 1 });
     }
     for (const [phrase, w] of Object.entries(def.phrases ?? {})) {
       if (norm.includes(phrase)) evidence.push({ term: `“${phrase}”`, weight: w });
@@ -72,12 +78,19 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
   const margin = top.score > 0 ? (top.score - Math.max(0, second.score)) / top.score : 0;
   const confidence = top.score > 0 ? strength * (0.55 + 0.45 * margin) : 0;
 
+  const fuzzyOnly = top.score > 0 && top.evidence.every((e) => e.fuzzy);
+  const weakFuzzy = fuzzyOnly && top.score < WEAK_FUZZY;
+  const clarifyReason = top.score <= 0 ? 'no task words recognised'
+    : weakFuzzy ? `only a weak typo-match (${top.evidence.map((e) => e.term).join(', ')})`
+      : confidence < CLARIFY_BELOW ? `confidence ${(confidence * 100).toFixed(0)}% is below ${(CLARIFY_BELOW * 100).toFixed(0)}%` : undefined;
+
   return {
     query,
     intent: top.score > 0 ? top.intent : null,
     confidence,
     ranked: ranked.filter((r) => r.score > 0),
     entities,
-    needsClarification: confidence < CLARIFY_BELOW,
+    needsClarification: !!clarifyReason,
+    clarifyReason,
   };
 }

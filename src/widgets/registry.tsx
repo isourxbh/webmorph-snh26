@@ -1,14 +1,15 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import type { Database, Transaction } from '../data/types';
-import { ago, applyScope, dateOf, groupBy, inr, pct, series, summarize, timeOf, type Scope } from '../data/query';
+import { ago, applyScope, dateOf, groupBy, inr, inrExact, pct, series, summarize, timeOf, type Scope } from '../data/query';
 import { api } from '../data/store';
 import { ERROR_CODES, GATEWAYS, todayWindow } from '../data/generate';
 import { correlateEvents, describeCluster, detectOnset, findRootCauses, type Cluster } from '../engine/analysis';
 import type { IntentId } from '../engine/intents';
 import type { Entities } from '../engine/entities';
 import type { Variant } from '../engine/planner';
-import { BarList, DataTable, Empty, Kpi, KpiRow, LineChart, Pill, type Tone } from './primitives';
-import { Icon } from '../components/Icons';
+import { BarList, DataTable, DonutChart, Empty, GaugeKpi, Kpi, KpiRow, LineChart, Pill, RadialGauge, RowFills, VerticalBarChart, type DonutSlice, type TipRow, type Tone } from './primitives';
+import { BrandMark, BrandName, Icon } from '../components/Icons';
+import { OTHER, seriesColor, severityColor } from './palette';
 
 export interface WidgetProps {
   db: Database;
@@ -39,11 +40,22 @@ function previousWindow(db: Database, scope: Scope) {
 
 const change = (cur: number, prev?: number) => (prev ? (cur - prev) / prev : undefined);
 
+type Group = ReturnType<typeof groupBy>[number];
+/** Exact numbers for a segment's tooltip. `share` is the segment's fraction of the whole. */
+const segRows = (g: Pick<Group, 'volume' | 'count' | 'successRate' | 'revenue'>, share: number, money: 'volume' | 'revenue' = 'volume'): TipRow[] => [
+  { label: money === 'volume' ? 'Volume' : 'Net revenue', value: inrExact(g[money]) },
+  { label: 'Payments', value: g.count.toLocaleString('en-IN') },
+  { label: 'Share', value: pct(share) },
+  { label: 'Success rate', value: pct(g.successRate) },
+];
+
 function windowSeries(tx: Transaction[], scope: Scope, now: number) {
   const from = scope.from ?? now - 7 * DAY;
   const to = scope.to ?? now;
   const hourly = to - from <= 1.5 * DAY;
-  const buckets = hourly ? Math.max(2, Math.ceil((to - from) / 3_600_000)) : Math.max(2, Math.ceil((to - from) / DAY));
+  // Whole buckets only: a window a few seconds past N buckets must not grow a near-empty extra one.
+  const exact = (to - from) / (hourly ? 3_600_000 : DAY);
+  const buckets = Math.max(2, exact - Math.floor(exact) < 0.02 ? Math.floor(exact) : Math.ceil(exact));
   const s = series(tx, from, from + buckets * (hourly ? 3_600_000 : DAY), buckets);
   const size = hourly ? 3_600_000 : DAY;
   const day = (t: number) => new Date(t).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
@@ -108,7 +120,8 @@ const kpiVolume: W = ({ db, scope }) => {
 const kpiSuccess: W = ({ db, scope }) => {
   const cur = summarize(useScoped(db, scope));
   const prev = previousWindow(db, scope);
-  return <Kpi label="Success rate" value={pct(cur.successRate)} tone={cur.successRate < 0.95 ? 'bad' : 'good'} delta={change(cur.successRate, prev && summarize(prev).successRate)} />;
+  return <GaugeKpi label="success" value={cur.successRate} delta={change(cur.successRate, prev && summarize(prev).successRate)}
+    sub={`${cur.failed.toLocaleString('en-IN')} failed of ${cur.count.toLocaleString('en-IN')}`} />;
 };
 const kpiFailed: W = ({ db, scope }) => {
   const cur = summarize(useScoped(db, scope));
@@ -142,7 +155,7 @@ const kpiRisk: W = ({ db, scope }) => {
 const volumeTrend: W = ({ db, scope, variant }) => {
   const tx = useScoped(db, scope);
   const { s, labels, tips } = windowSeries(tx, scope, db.now);
-  return <LineChart title="Volume" values={s.map((b) => b.volume)} labels={labels} tips={tips} format={inr} text={variant === 'text'} height={variant === 'compact' ? 90 : 130} />;
+  return <LineChart title="Volume" values={s.map((b) => b.volume)} labels={labels} tips={tips} format={inr} color="var(--c-indigo)" text={variant === 'text'} height={variant === 'compact' ? 90 : 130} />;
 };
 
 const failureTrend: W = ({ db, scope, variant }) => {
@@ -150,18 +163,24 @@ const failureTrend: W = ({ db, scope, variant }) => {
   const { s, labels, tips } = windowSeries(tx, scope, db.now);
   const { onset } = useRootCause(db, scope);
   const idx = onset ? s.findIndex((b, i) => onset >= b.t && (i === s.length - 1 || onset < s[i + 1].t)) : -1;
-  return <LineChart title="Failure rate" values={s.map((b) => b.failRate)} labels={labels} tips={tips} format={(v) => pct(v)} tone="bad" text={variant === 'text'}
+  return <LineChart title="Failure rate" values={s.map((b) => b.failRate)} labels={labels} tips={tips} format={(v) => pct(v)} color="var(--c-rose)" text={variant === 'text'}
     height={variant === 'compact' ? 90 : 130} marker={idx >= 0 ? { index: idx, label: `spike began ${timeOf(onset!)}` } : undefined} />;
 };
 
 const methodMix: W = ({ db, scope, variant }) => {
-  const groups = groupBy(useScoped(db, scope), (t) => t.method).sort((a, b) => b.count - a.count);
-  return <BarList text={variant === 'text'} items={groups.map((g) => ({ label: g.key, value: g.count, display: `${g.count.toLocaleString()} · ${pct(g.successRate)} ok`, tone: g.successRate < 0.94 ? 'bad' : 'accent' }))} />;
+  const tx = useScoped(db, scope);
+  const groups = groupBy(tx, (t) => t.method).sort((a, b) => b.count - a.count);
+  return <DonutChart title="Payment method mix" text={variant === 'text'} size={variant === 'compact' ? 150 : 184}
+    centerValue={tx.length.toLocaleString('en-IN')} centerLabel="payments" labelHeader="Method" valueHeader="Payments" extra={['Volume', 'Success rate']}
+    slices={groups.map((g) => ({ key: g.key, label: g.key, value: g.count, color: seriesColor(g.key), rows: segRows(g, g.count / Math.max(1, tx.length)) }))} />;
 };
 
 const regionBreakdown: W = ({ db, scope, variant }) => {
-  const groups = groupBy(useScoped(db, scope), (t) => t.region).sort((a, b) => b.volume - a.volume);
-  return <BarList text={variant === 'text'} items={groups.map((g) => ({ label: g.key, value: g.volume, display: inr(g.volume) }))} />;
+  const tx = useScoped(db, scope);
+  const total = summarize(tx).volume || 1;
+  const groups = groupBy(tx, (t) => t.region).sort((a, b) => b.volume - a.volume);
+  return <VerticalBarChart title="Volume by region" text={variant === 'text'} valueHeader="Volume" height={variant === 'compact' ? 136 : 172}
+    items={groups.map((g) => ({ key: g.key, label: g.key, value: g.volume, display: inr(g.volume), color: seriesColor(g.key), rows: segRows(g, g.volume / total) }))} />;
 };
 
 const gatewayStatus: W = ({ db, scope, variant }) => {
@@ -174,12 +193,15 @@ const gatewayStatus: W = ({ db, scope, variant }) => {
   return (
     <div className="gateway-grid">
       {rows.map(({ g, s }) => (
-        <div key={g.name} className={`gateway tone-${statusTone[g.status]}`}>
-          <div className="gateway-head"><strong>{g.name}</strong><StatusPill s={g.status} /></div>
-          <div className="gateway-metrics">
-            <span><b>{pct(s.successRate)}</b> success</span>
-            <span><b>{Math.round(s.avgLatency)}</b> ms</span>
-            <span><b>{pct(g.routingShare, 0)}</b> card traffic</span>
+        <div key={g.name} className={`gateway lift tone-${statusTone[g.status]}`}>
+          <div className="gateway-head"><BrandName name={g.name} size={20} /><StatusPill s={g.status} /></div>
+          <div className="gateway-body">
+            <RadialGauge value={s.successRate} size={66} thickness={10} display={pct(s.successRate)} label="success" />
+            <dl className="gateway-metrics">
+              <div><dt>Latency</dt><dd className="num">{Math.round(s.avgLatency)} ms</dd></div>
+              <div><dt>Card share</dt><dd className="num">{pct(g.routingShare, 0)}</dd></div>
+              <div><dt>Payments</dt><dd className="num">{s.count.toLocaleString('en-IN')}</dd></div>
+            </dl>
           </div>
         </div>
       ))}
@@ -190,26 +212,41 @@ const gatewayStatus: W = ({ db, scope, variant }) => {
 const topMerchants: W = ({ db, scope, variant, goIntent }) => {
   const groups = groupBy(useScoped(db, { ...scope, merchants: undefined }), (t) => t.merchant).sort((a, b) => b.revenue - a.revenue).slice(0, 6);
   if (variant === 'text') return <DataTable columns={['Merchant', 'Revenue', 'Success']} rows={groups.map((g) => [g.key, inr(g.revenue), pct(g.successRate)])} />;
-  return (
-    <ul className="barlist">
-      {groups.map((g) => (
-        <li key={g.key}>
-          <div className="barlist-head">
-            <button className="linkish" onClick={() => goIntent('merchant_health', `How is ${g.key} doing?`)}>{g.key}</button>
-            <strong>{inr(g.revenue)}</strong>
-          </div>
-          <div className="bar"><div className="bar-fill tone-accent" style={{ width: `${(g.revenue / groups[0].revenue) * 100}%` }} /></div>
-        </li>
-      ))}
-    </ul>
-  );
+  return <RowFills header={['Merchant', variant === 'compact' ? 'Revenue' : 'Success · Net revenue']} items={groups.map((g) => ({
+    key: g.key, label: <BrandName name={g.key} size={20} />, value: g.revenue, display: inr(g.revenue), color: seriesColor(g.key),
+    secondary: variant === 'compact' ? undefined : pct(g.successRate), title: `Open merchant health for ${g.key}`,
+    onClick: () => goIntent('merchant_health', `How is ${g.key} doing?`),
+  }))} />;
+};
+
+/** Short axis labels; the tooltip carries the code and its full description. */
+const CODE_LABEL: Record<string, string> = {
+  ISSUER_TIMEOUT: 'Issuer timeout', INSUFFICIENT_FUNDS: 'Low funds', INVALID_CVV: 'Invalid CVV', BANK_DECLINED: 'Bank declined',
+  UPI_PIN_INCORRECT: 'Wrong UPI PIN', NETWORK_ERROR: 'Network', RISK_BLOCKED: 'Risk blocked', TLS_HANDSHAKE_FAILED: 'TLS handshake',
 };
 
 const errorCodes: W = ({ db, scope, variant }) => {
   const failed = useScoped(db, scope).filter((t) => t.status === 'failed');
   const groups = groupBy(failed, (t) => t.errorCode ?? 'UNKNOWN').sort((a, b) => b.count - a.count);
   if (!groups.length) return <Empty>No failures in this window.</Empty>;
-  return <BarList text={variant === 'text'} items={groups.map((g) => ({ label: g.key, value: g.count, display: `${g.count} · ${pct(g.count / failed.length, 0)}`, tone: 'bad', note: variant === 'full' ? ERROR_CODES[g.key] : undefined }))} />;
+  // Six bars at most; the long tail folds into "Other" so labels never collide.
+  const top = groups.slice(0, groups.length > 7 ? 6 : 7), rest = groups.slice(top.length);
+  const bars = top.length + (rest.length ? 1 : 0);
+  const rows = (count: number, lost: number): TipRow[] => [
+    { label: 'Failures', value: count.toLocaleString('en-IN') },
+    { label: 'Share of failures', value: pct(count / failed.length) },
+    { label: 'Value lost', value: inrExact(lost) },
+  ];
+  const items = top.map((g, i) => ({
+    key: g.key, label: CODE_LABEL[g.key] ?? g.key, head: g.key, note: ERROR_CODES[g.key] ?? 'Unclassified error', value: g.count,
+    display: g.count.toLocaleString('en-IN'), color: severityColor(i, bars), rows: rows(g.count, g.volume),
+  }));
+  if (rest.length) {
+    const n = rest.reduce((a, g) => a + g.count, 0);
+    items.push({ key: 'OTHER', label: 'Other', head: `Other (${rest.length} codes)`, note: rest.map((g) => g.key).join(', '), value: n,
+      display: n.toLocaleString('en-IN'), color: OTHER, rows: rows(n, rest.reduce((a, g) => a + g.volume, 0)) });
+  }
+  return <VerticalBarChart title="Error codes" text={variant === 'text'} valueHeader="Failures" height={variant === 'compact' ? 136 : 172} items={items} />;
 };
 
 const recentTx: W = ({ db, scope, variant }) => {
@@ -218,7 +255,7 @@ const recentTx: W = ({ db, scope, variant }) => {
   const cols = variant === 'compact' ? ['Time', 'Amount', 'Status'] : ['Time', 'ID', 'Merchant', 'Method', 'Amount', 'Status'];
   return <DataTable maxRows={variant === 'compact' ? 5 : 8} columns={cols} rows={tx.map((t) => variant === 'compact'
     ? [timeOf(t.ts), inr(t.amount), <StatusPill s={t.status} />]
-    : [timeOf(t.ts), <code>{t.id}</code>, t.merchant, t.method, inr(t.amount), <StatusPill s={t.status} />])} />;
+    : [timeOf(t.ts), <code>{t.id}</code>, <BrandName name={t.merchant} />, <BrandName name={t.method} />, inr(t.amount), <StatusPill s={t.status} />])} />;
 };
 
 const EVENT_FOCUS: Partial<Record<IntentId, RegExp>> = {
@@ -244,24 +281,24 @@ const alertsFeed: W = ({ db, intent, scope }) => {
 
 const settlementsTable: W = ({ db, scope, variant }) => {
   const rows = db.settlements.filter((s) => !scope.gateways?.length || scope.gateways.includes(s.gateway)).slice().sort((a, b) => b.date - a.date);
-  return <DataTable maxRows={variant === 'compact' ? 6 : 12} columns={variant === 'compact' ? ['Batch', 'Diff', 'Status'] : ['Batch', 'Date', 'Gateway', 'Expected', 'Settled', 'Diff', 'Status']}
+  return <DataTable maxRows={variant === 'compact' ? 6 : 8} columns={variant === 'compact' ? ['Batch', 'Diff', 'Status'] : ['Batch', 'Date', 'Gateway', 'Expected', 'Settled', 'Diff', 'Status']}
     rows={rows.map((s) => variant === 'compact'
       ? [s.id, inr(s.expected - s.settled), <StatusPill s={s.status} />]
-      : [s.id, dateOf(s.date), s.gateway, inr(s.expected), inr(s.settled), s.expected - s.settled ? <span className="tone-bad">{inr(s.expected - s.settled)}</span> : '—', <StatusPill s={s.status} />])} />;
+      : [s.id, dateOf(s.date), <BrandName name={s.gateway} />, inr(s.expected), inr(s.settled), s.expected - s.settled ? <span className="tone-bad">{inr(s.expected - s.settled)}</span> : '—', <StatusPill s={s.status} />])} />;
 };
 
 const refundsQueue: W = ({ db, scope, variant }) => {
   const rows = db.refunds.filter((r) => (!scope.merchants?.length || scope.merchants.includes(r.merchant))).sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending') || a.requestedTs - b.requestedTs);
   return <DataTable maxRows={variant === 'compact' ? 5 : 8} columns={variant === 'compact' ? ['Refund', 'Amount', 'Status'] : ['Refund', 'Merchant', 'Amount', 'Reason', 'Requested', 'Status']}
     rows={rows.map((r) => variant === 'compact' ? [r.id, inr(r.amount), <StatusPill s={r.status} />]
-      : [<>{r.id}{r.flagged && r.status === 'pending' && <> <Pill tone="warn">flagged</Pill></>}</>, r.merchant, inr(r.amount), r.reason, ago(r.requestedTs, db.now), <StatusPill s={r.status} />])} />;
+      : [<>{r.id}{r.flagged && r.status === 'pending' && <> <Pill tone="warn">flagged</Pill></>}</>, <BrandName name={r.merchant} />, inr(r.amount), r.reason, ago(r.requestedTs, db.now), <StatusPill s={r.status} />])} />;
 };
 
 const disputesTable: W = ({ db, scope, variant }) => {
   const rows = db.disputes.filter((d) => (!scope.merchants?.length || scope.merchants.includes(d.merchant))).sort((a, b) => a.dueTs - b.dueTs);
   return <DataTable maxRows={variant === 'compact' ? 5 : 8} columns={variant === 'compact' ? ['Dispute', 'Due', 'Status'] : ['Dispute', 'Merchant', 'Amount', 'Reason', 'Due', 'Status']}
     rows={rows.map((d) => variant === 'compact' ? [d.id, dateOf(d.dueTs), <StatusPill s={d.status} />]
-      : [d.id, d.merchant, inr(d.amount), d.reason, dateOf(d.dueTs), <StatusPill s={d.status} />])} />;
+      : [d.id, <BrandName name={d.merchant} />, inr(d.amount), d.reason, dateOf(d.dueTs), <StatusPill s={d.status} />])} />;
 };
 
 // ---------- Investigate failures workflow ----------
@@ -298,7 +335,7 @@ const failedTx: W = ({ db, scope, variant }) => {
       <DataTable maxRows={variant === 'compact' ? 5 : 8}
         columns={variant === 'compact' ? ['Time', 'Amount', 'Error'] : ['Time', 'ID', 'Merchant', 'Method', 'Gateway', 'Bank', 'Amount', 'Error']}
         rows={list.map((t) => variant === 'compact' ? [timeOf(t.ts), inr(t.amount), <code>{t.errorCode}</code>]
-          : [timeOf(t.ts), <code>{t.id}</code>, t.merchant, t.method, t.gateway, t.bank, inr(t.amount), <code title={ERROR_CODES[t.errorCode ?? '']}>{t.errorCode}{t.retried ? <Icon name="retry" size={12} className="inline-icon" label="retried" /> : null}</code>])} />
+          : [timeOf(t.ts), <code>{t.id}</code>, <BrandName name={t.merchant} />, <BrandName name={t.method} />, <BrandName name={t.gateway} />, t.bank, inr(t.amount), <code title={ERROR_CODES[t.errorCode ?? '']}>{t.errorCode}{t.retried ? <Icon name="retry" size={12} className="inline-icon" label="retried" /> : null}</code>])} />
     </div>
   );
 };
@@ -445,13 +482,22 @@ const revenueBreakdown: W = ({ db, scope, variant }) => {
   const [dim, setDim] = useState<'method' | 'region' | 'merchant' | 'gateway'>('method');
   const tx = useScoped(db, scope);
   const total = summarize(tx).revenue || 1;
-  const groups = groupBy(tx, (t) => t[dim]).sort((a, b) => b.revenue - a.revenue).slice(0, 8);
+  const all = groupBy(tx, (t) => t[dim]).sort((a, b) => b.revenue - a.revenue);
+  // Merchants: the top seven keep their brand colour, the long tail folds into a grey "Other".
+  const top = dim === 'merchant' ? all.slice(0, 7) : all, rest = all.slice(top.length);
+  const brand = dim === 'merchant' || dim === 'gateway';
+  const slices: DonutSlice[] = top.map((g) => ({ key: g.key, label: g.key, value: g.revenue, color: seriesColor(g.key), brand, rows: segRows(g, g.revenue / total, 'revenue') }));
+  if (rest.length) {
+    const o = summarize(rest.flatMap((g) => g.list));
+    slices.push({ key: 'Other', label: `Other (${rest.length})`, value: o.revenue, color: OTHER, note: rest.map((g) => g.key).join(', '), rows: segRows(o, o.revenue / total, 'revenue') });
+  }
   return (
     <div className="stack">
       <div className="chips" role="tablist" aria-label="Break down by">
         {(['method', 'region', 'merchant', 'gateway'] as const).map((d) => <button key={d} role="tab" aria-selected={dim === d} className={`chip ${dim === d ? 'on' : ''}`} onClick={() => setDim(d)}>{d}</button>)}
       </div>
-      <BarList text={variant === 'text'} items={groups.map((g) => ({ label: g.key, value: g.revenue, display: `${inr(g.revenue)} · ${pct(g.revenue / total, 0)}` }))} />
+      <DonutChart key={dim} title={`Revenue by ${dim}`} text={variant === 'text'} slices={slices} format={inr} labelHeader={dim} valueHeader="Net revenue" extra={['Payments', 'Success rate']}
+        centerValue={inr(summarize(tx).revenue)} centerLabel="net revenue" size={variant === 'compact' ? 150 : 196} />
     </div>
   );
 };
@@ -608,7 +654,7 @@ const merchantProfile: W = ({ db, scope, refine }) => {
   const health = s.successRate > 0.96 && disputes < 3 ? 'healthy' : s.successRate > 0.92 ? 'degraded' : 'down';
   return (
     <div className="stack">
-      <div className="row gap"><h3 className="merchant-name">{m}</h3><StatusPill s={health} /></div>
+      <div className="row gap"><BrandMark name={m} size={30} /><h3 className="merchant-name">{m}</h3><StatusPill s={health} /></div>
       <KpiRow>
         <Kpi label="Revenue" value={inr(s.revenue)} />
         <Kpi label="Success rate" value={pct(s.successRate)} tone={s.successRate < 0.95 ? 'bad' : 'good'} />
@@ -624,7 +670,7 @@ const routingControl: W = ({ db, completeStage }) => (
     <div className="routing">
       {db.gateways.map((g) => (
         <div key={g.name} className="routing-row">
-          <span className="routing-name">{g.name} <StatusPill s={g.status} /></span>
+          <span className="routing-name"><BrandName name={g.name} /> <StatusPill s={g.status} /></span>
           <div className="bar grow"><div className={`bar-fill tone-${statusTone[g.status]}`} style={{ width: `${g.routingShare * 100}%` }} /></div>
           <span className="mono">{pct(g.routingShare, 0)}</span>
         </div>
@@ -651,9 +697,19 @@ const comparison: W = ({ db, scope, entities, variant }) => {
   const mark = (v: string, w: string) => (v === w ? <Icon name="star" size={12} className="inline-icon tone-accent" label="best" /> : null);
   return (
     <div className="stack">
+      {variant !== 'text' && (
+        <div className="compare-gauges">
+          {rows.map(({ v, s }) => (
+            <div key={v} className="compare-gauge">
+              <RadialGauge value={s.successRate} size={96} thickness={9} display={pct(s.successRate)} label="success" />
+              <span className="compare-gauge-name"><BrandName name={v} size={16} />{v === bestSR && <Icon name="star" size={12} className="tone-accent" label="best success rate" />}</span>
+              <span className="muted small num">{s.count.toLocaleString('en-IN')} payments</span>
+            </div>
+          ))}
+        </div>
+      )}
       <DataTable columns={['', 'Payments', 'Volume', 'Success rate', 'Avg latency', 'Avg ticket']}
-        rows={rows.map(({ v, s }) => [<strong>{v}</strong>, s.count.toLocaleString(), <>{inr(s.volume)}{mark(v, bestVol)}</>, <>{pct(s.successRate)}{mark(v, bestSR)}</>, <>{Math.round(s.avgLatency)} ms{mark(v, bestLat)}</>, inr(s.volume / Math.max(1, s.count))])} />
-      {variant !== 'text' && <BarList items={rows.map(({ v, s }) => ({ label: `${v} success rate`, value: s.successRate, display: pct(s.successRate), tone: v === bestSR ? 'good' : 'accent' }))} max={1} />}
+        rows={rows.map(({ v, s }) => [<strong><BrandName name={v} /></strong>, s.count.toLocaleString(), <>{inr(s.volume)}{mark(v, bestVol)}</>, <>{pct(s.successRate)}{mark(v, bestSR)}</>, <>{Math.round(s.avgLatency)} ms{mark(v, bestLat)}</>, inr(s.volume / Math.max(1, s.count))])} />
       {insight && <p className="summary-text">{insight}</p>}
     </div>
   );

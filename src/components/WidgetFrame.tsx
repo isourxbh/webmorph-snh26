@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { PlannedWidget } from '../engine/planner';
 import { WIDGETS, type WidgetProps } from '../widgets/registry';
+import { META } from '../engine/catalog';
 import { Icon } from './Icons';
 
 export interface FrameHandlers {
@@ -10,31 +11,36 @@ export interface FrameHandlers {
   onRate: (id: string, delta: number) => void;
 }
 
-export function WidgetFrame({ w, props, handlers, rated }: { w: PlannedWidget; props: WidgetProps; handlers: FrameHandlers; rated?: number }) {
+export function WidgetFrame({ w, span, props, handlers, rated }: { w: PlannedWidget; span: number; props: WidgetProps; handlers: FrameHandlers; rated?: number }) {
   const [why, setWhy] = useState(false);
   const Body = WIDGETS[w.id];
   const top = [...w.reasons].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).slice(0, 5);
+  const sub = META[w.id]?.sub;
+  const timed = META[w.id]?.timed && props.scope.timeLabel;
   return (
     <section
-      className={`widget kind-${w.kind} ${w.primary ? 'primary' : ''} ${w.pinned ? 'pinned' : ''}`}
-      style={{ gridColumn: `span ${w.span}`, viewTransitionName: `w-${w.id}` } as React.CSSProperties}
+      className={`widget kind-${w.kind} ${w.kind === 'kpi' && w.id !== 'impact_summary' && w.id !== 'merchant_profile' ? 'lift' : ''} ${w.primary ? 'primary' : ''} ${w.pinned ? 'pinned' : ''} ${w.half ? 'half' : ''}`}
+      style={{ gridColumn: `span ${span}`, viewTransitionName: `w-${w.id}` } as React.CSSProperties}
       aria-labelledby={`h-${w.id}`}
       // Passive signal for implicit-intent suggestions only; it does not affect this widget's priority.
       onPointerDownCapture={() => handlers.onInteract(w.id)}
     >
       <header className="widget-head">
-        <h3 id={`h-${w.id}`}>{w.title}</h3>
+        <div className="widget-titles">
+          <h3 id={`h-${w.id}`}>{w.title}</h3>
+          {sub && props.variant !== 'compact' && <div className="widget-sub">{sub}{timed ? ` · ${timed}` : ''}</div>}
+        </div>
         <div className="widget-tools" role="toolbar" aria-label={`${w.title} options`}>
           <button className={`tool ${why ? 'on' : ''}`} onClick={() => setWhy(!why)} aria-expanded={why} title="Why is this here?" aria-label="Why is this here?"><Icon name="help" /></button>
           <button className={`tool ${rated && rated > 0 ? 'on' : ''}`} onClick={() => handlers.onRate(w.id, 1)} title="More useful for this task" aria-label="Rate useful"><Icon name="thumbUp" /></button>
           <button className={`tool ${rated && rated < 0 ? 'on' : ''}`} onClick={() => handlers.onRate(w.id, -1)} title="Less useful for this task" aria-label="Rate not useful"><Icon name="thumbDown" /></button>
           <button className={`tool ${w.pinned ? 'on' : ''}`} onClick={() => handlers.onPin(w.id)} title={w.pinned ? 'Unpin' : 'Always show for this task'} aria-pressed={w.pinned} aria-label="Pin"><Icon name="pin" /></button>
-          <button className="tool" onClick={() => handlers.onHide(w.id)} title="Hide for this task (moves to tray)" aria-label="Hide"><Icon name="x" /></button>
+          <button className="tool" onClick={() => handlers.onHide(w.id)} title="Hide for this task (moves to Hidden)" aria-label="Hide"><Icon name="x" /></button>
         </div>
       </header>
       {why && (
         <div className="why">
-          <div className="small"><strong>Relevance score {w.score.toFixed(1)}</strong>{w.primary ? ' · primary in this step' : ''} · span {w.span} · {w.variant} view</div>
+          <div className="small"><strong>Relevance score {w.score.toFixed(1)}</strong>{w.primary ? ' · primary in this step' : ''} · {w.half ? 'paired, half row' : `span ${w.span}`} · {w.variant} view</div>
           <ul>{top.map((r) => <li key={r.label} className="small"><span className={r.delta >= 0 ? 'tone-good' : 'tone-bad'}>{r.delta >= 0 ? '+' : ''}{r.delta}</span> {r.label}</li>)}</ul>
         </div>
       )}

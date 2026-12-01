@@ -18,6 +18,11 @@ export interface PlannedWidget {
   reasons: { label: string; delta: number }[];
   pinned: boolean;
   primary: boolean;
+  /** Paired side by side with a neighbouring chart: takes half of the row. */
+  half?: boolean;
+  /** Only for widgets in the Hidden tray: who hid it, and why. */
+  hiddenBy?: 'user' | 'auto';
+  hiddenWhy?: string;
 }
 
 export interface PlannedStage {
@@ -71,7 +76,10 @@ const ENTITY_TAGS = (e: Entities): string[] => {
 /** Resolve the data window: explicit time from the request, else the task's sensible default. */
 export function resolveScope(intent: IntentId, e: Entities, now: number): { scope: Scope; defaulted: boolean } {
   const scope = { ...e.scope };
-  if (scope.live) scope.to = now;
+  if (scope.live) {
+    if (scope.rolling && scope.from !== undefined && scope.to !== undefined) scope.from = now - (scope.to - scope.from);
+    scope.to = now;
+  }
   const def = INTENTS[intent].defaultWindow;
   if (!e.timeExplicit && def) {
     if (def === 'today') { const w = todayWindow(now); Object.assign(scope, { from: w.from, to: w.to, timeLabel: w.label, live: true }); }
@@ -129,6 +137,31 @@ export function scoreWidget(id: string, intent: IntentId, e: Entities, ctx: UICo
 
 const plan1 = (w: PlannedWidget, cols: number) => (w.kind === 'kpi' ? 1 : cols);
 
+/** Charts that read well at half width. */
+const PAIRABLE = new Set(['method_mix', 'region_breakdown', 'error_codes', 'top_merchants', 'volume_trend', 'failure_trend', 'revenue_breakdown']);
+
+/**
+ * Bento pairing: consecutive full-width charts in a stage sit side by side instead of stacking
+ * into wide, mostly empty rows. In an odd run the lead chart keeps the full row.
+ */
+export function pairCharts(ws: PlannedWidget[], cols: number): { widgets: PlannedWidget[]; pairs: number } {
+  if (cols < 3) return { widgets: ws, pairs: 0 };
+  const out = ws.map((w) => ({ ...w }));
+  let pairs = 0;
+  for (let i = 0; i < out.length;) {
+    let j = i;
+    while (j < out.length && out[j].span === cols && PAIRABLE.has(out[j].id) && out[j].variant !== 'text') j++;
+    if (j - i >= 2) {
+      for (let k = (j - i) % 2 ? i + 1 : i; k + 1 < j; k += 2) { out[k].half = out[k + 1].half = true; pairs++; }
+      i = j;
+    } else i++;
+  }
+  return { widgets: out, pairs };
+}
+
+const auto = (w: PlannedWidget, why: string): PlannedWidget => ({ ...w, hiddenBy: 'auto', hiddenWhy: why });
+const byUser = (w: PlannedWidget): PlannedWidget => ({ ...w, hiddenBy: 'user', hiddenWhy: 'You hid this for this task' });
+
 /** Packs widgets into rows and widens the last widget of each row so no row leaves a gap. */
 export function fillRows(ws: PlannedWidget[], cols: number): PlannedWidget[] {
   const out = ws.map((w) => ({ ...w, span: Math.min(w.span, cols) }));
@@ -175,7 +208,7 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
     scored.sort((a, b) => Number(b.pinned) - Number(a.pinned) || Number(b.kind === 'kpi') - Number(a.kind === 'kpi') || b.score - a.score);
     if (urgency === 2) {
       const keep = scored.filter((w) => w.kind === 'kpi' || w.kind === 'status' || META[w.id].tags.includes('health') || ['alerts_feed', 'gateway_status', 'failure_trend'].includes(w.id));
-      scored.filter((w) => !keep.includes(w)).forEach((w) => tray.push(w));
+      scored.filter((w) => !keep.includes(w)).forEach((w) => tray.push(auto(w, 'Trimmed: urgent request shows health-critical widgets only')));
       stages = [{ id: 'all', label: 'Now', hint: '', actionable: false, widgets: fillRows(keep, cols) }];
       decisions.push(`Urgent: trimmed the dashboard to ${keep.length} health-critical widgets`);
     } else {
@@ -185,7 +218,7 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
   } else {
     stages = def.stages.map((st) => {
       const visible = st.widgets.filter((id) => !hidden.has(id) || st.widgets.length === 1);
-      st.widgets.filter((id) => !visible.includes(id)).forEach((id) => tray.push(make(id, false, false)));
+      st.widgets.filter((id) => !visible.includes(id)).forEach((id) => tray.push(byUser(make(id, false, false))));
       // Keep authored order, but strong feedback can reorder within a stage.
       const ordered = visible
         .map((id, i) => ({ id, k: 100 - i * 5 + (learned.widgetWeights[intent]?.[id] ?? 0) * 6 }))
@@ -204,7 +237,7 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
     if (urgency === 2) {
       const act = stages.filter((s) => s.actionable);
       const rest = stages.filter((s) => !s.actionable).map((s) => {
-        s.widgets.slice(1).forEach((w) => tray.push(w));
+        s.widgets.slice(1).forEach((w) => tray.push(auto(w, 'Trimmed: urgent request keeps one key widget per step')));
         return { ...s, widgets: fillRows(s.widgets.slice(0, 1).map((w) => ({ ...w, span: plan1(w, cols) })), cols) };
       });
       stages = [...act.map((s) => ({ ...s, label: `Act now · ${s.label}` })), ...rest];
@@ -223,12 +256,22 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
     if (urgency === 2) cap = 0; else if (urgency === 1) cap = Math.min(cap, 2);
     const pinnedSupport = candidates.filter((w) => w.pinned);
     supporting = [...pinnedSupport, ...candidates.filter((w) => !w.pinned && w.score > 8).slice(0, Math.max(0, cap - pinnedSupport.length))];
-    candidates.filter((w) => !supporting.includes(w)).forEach((w) => tray.push(w));
+    const why = cap === 0
+      ? (ctx.device === 'mobile' ? 'No side panel on a small screen' : urgency === 2 ? 'Side panel removed for an urgent request' : 'Side panel turned off by your feedback')
+      : `Not needed by any step; ranked below the ${supporting.length} supporting widgets`;
+    candidates.filter((w) => !supporting.includes(w)).forEach((w) => tray.push(auto(w, why)));
     decisions.push(supporting.length
       ? `Kept ${supporting.length} supporting widgets ranked by relevance; ${tray.length} others moved to the tray`
       : `No supporting widgets (${ctx.device === 'mobile' ? 'small screen' : urgency ? 'urgent request' : 'your preference'}); ${tray.length} widgets in the tray`);
   }
-  for (const id of hidden) if (!tray.some((t) => t.id === id) && META[id]) tray.push(make(id, false, false));
+  for (const id of hidden) if (!tray.some((t) => t.id === id) && META[id]) tray.push(byUser(make(id, false, false)));
+
+  // Bento pairing for workflow stages on wide layouts.
+  if (mode === 'workflow') {
+    let pairs = 0;
+    stages = stages.map((st) => { const r = pairCharts(st.widgets, cols); pairs += r.pairs; return { ...st, widgets: r.widgets }; });
+    if (pairs) decisions.push(`Paired ${pairs === 1 ? 'two charts' : `${pairs} pairs of charts`} side by side so no row is left half-empty`);
+  }
 
   let density: Density = def.density;
   if (urgency === 2 || ctx.a11y.largeText) density = 'spacious';
@@ -237,8 +280,10 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
   if (density !== def.density) decisions.push(`Density set to ${density}${ctx.densityOverride ? ' (your choice)' : urgency === 2 ? ' for faster scanning under pressure' : ctx.a11y.largeText ? ' for large text' : ' for touch'}`);
 
   const navigation: LayoutPlan['navigation'] = mode === 'dashboard' ? 'none' : ctx.device === 'mobile' ? 'stepper-bottom' : 'stepper-top';
-  const oneStageAtATime = mode === 'workflow' && ctx.device === 'mobile';
-  if (oneStageAtATime) decisions.push('Small screen: one step at a time with thumb-reachable navigation');
+  const oneStageAtATime = mode === 'workflow' && (ctx.device === 'mobile' || (ctx.stepView ?? 'step') === 'step');
+  if (oneStageAtATime) decisions.push(ctx.device === 'mobile'
+    ? 'Small screen: one step at a time with thumb-reachable navigation'
+    : 'Step view: one step at a time with Previous / Next (switch to “All steps” to scroll everything)');
   if (ctx.a11y.screenReader) decisions.push('Screen-reader mode: charts rendered as accessible data tables');
   if (ctx.a11y.largeText) decisions.push(`Large text: reduced to ${cols} column${cols > 1 ? 's' : ''}`);
   const pinnedCount = (learned.pinned[intent] ?? []).length;

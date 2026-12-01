@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { detectIntent, type IntentResult } from '../engine/detect';
 import { INTENTS, INTENT_LIST, type IntentId } from '../engine/intents';
 import type { Learned } from '../engine/adaptation';
@@ -147,5 +147,38 @@ export function CommandBar({ learned, current, onSubmit, onLiveApply, liveMorph,
         </div>
       )}
     </div>
+  );
+}
+
+/** Quick-start cards under the command bar: one per task, each runs a real example request. */
+const QUICK: { id: IntentId; example: string; color: string }[] = [
+  { id: 'investigate_failures', example: "Investigate today's failed transactions", color: 'var(--c-rose)' },
+  { id: 'analyze_revenue', example: 'Show revenue trends for last week', color: 'var(--c-emerald)' },
+  { id: 'reconcile_settlements', example: "Reconcile yesterday's settlements", color: 'var(--c-cyan)' },
+  { id: 'compare', example: 'Compare UPI vs card success rate', color: 'var(--c-indigo)' },
+  { id: 'review_fraud', example: 'Any suspicious card testing today?', color: 'var(--c-amber)' },
+  { id: 'manage_disputes', example: 'Review open chargebacks', color: 'var(--c-violet)' },
+  { id: 'gateway_health', example: 'Is the Kestrel gateway healthy?', color: 'var(--c-cyan)' },
+  { id: 'process_refunds', example: 'Process pending refunds', color: 'var(--c-emerald)' },
+  { id: 'merchant_health', example: 'How is Saffron Kitchen doing?', color: 'var(--c-amber)' },
+];
+
+export function IntentStrip({ onPick }: { onPick: (q: string) => void }) {
+  return (
+    <nav className="intent-strip" aria-label="Quick start">
+      <ul>
+        {QUICK.map((c) => (
+          <li key={c.id}>
+            <button type="button" className="intent-card lift" style={{ '--ic': c.color } as CSSProperties} onClick={() => onPick(c.example)}>
+              <span className="intent-card-icon" aria-hidden><Icon name={INTENTS[c.id].icon} /></span>
+              <span className="intent-card-text">
+                <strong>{INTENTS[c.id].label}</strong>
+                <span>“{c.example}”</span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </nav>
   );
 }
