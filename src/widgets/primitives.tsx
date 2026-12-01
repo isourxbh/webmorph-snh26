@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 
 export type Tone = 'neutral' | 'good' | 'bad' | 'warn' | 'accent';
 
@@ -89,7 +89,10 @@ export function LineChart({ values, labels, format = (v) => v.toFixed(0), marker
 export function DataTable({ columns, rows, maxRows, caption, onRow }: {
   columns: string[]; rows: ReactNode[][]; maxRows?: number; caption?: string; onRow?: (i: number) => void;
 }) {
-  const shown = maxRows ? rows.slice(0, maxRows) : rows;
+  const [expanded, setExpanded] = useState(false);
+  const collapsible = !!maxRows && rows.length > maxRows;
+  const shown = collapsible && !expanded ? rows.slice(0, maxRows) : rows;
+  const hidden = collapsible ? rows.length - maxRows! : 0;
   return (
     <div className="table-wrap">
       <table>
@@ -104,7 +107,11 @@ export function DataTable({ columns, rows, maxRows, caption, onRow }: {
           {!rows.length && <tr><td colSpan={columns.length} className="muted">Nothing here — all clear.</td></tr>}
         </tbody>
       </table>
-      {maxRows && rows.length > maxRows && <div className="muted small table-more">+{rows.length - maxRows} more</div>}
+      {collapsible && (
+        <button type="button" className="table-more linkish small" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? 'Show less' : `Show all (+${hidden} more)`}
+        </button>
+      )}
     </div>
   );
 }

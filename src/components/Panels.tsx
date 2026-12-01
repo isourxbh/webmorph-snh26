@@ -122,7 +122,7 @@ export function SimulatorPanel({ sim, setSim, env, onResetLearning, onResetData,
 
 export function TrayPanel({ plan, onRestore, onClose }: { plan: LayoutPlan; onRestore: (id: string) => void; onClose: () => void }) {
   return (
-    <Drawer title={`Tray · ${plan.tray.length} widgets`} onClose={onClose}>
+    <Drawer title={`Tray · ${plan.tray.length} widget${plan.tray.length === 1 ? '' : 's'}`} onClose={onClose}>
       <p className="small muted">Deprioritised for “{plan.label}”, not deleted. Bring one back and WebMorph will remember it for this task.</p>
       <ul className="tray-list">
         {[...plan.tray].sort((a, b) => b.score - a.score).map((w) => (

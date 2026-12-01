@@ -30,7 +30,7 @@ widgets that are irrelevant to the job at hand.
 |---|---|
 | **Intent detection** | An explainable classifier for 10 tasks. It uses typo-tolerant keyword roots, phrases, entity evidence and vocabulary it learns from you, and reports a confidence score. When confidence is low it asks you instead of guessing. It also infers intent **implicitly** from what you click. |
 | **Dynamic UI generation** | A layout planner turns *intent + entities + context* into a `LayoutPlan`: workflow stages, which widgets go where, how wide each one is, which variant it uses (full, compact or text), density, column count and navigation. |
-| **Component prioritisation** | Every widget gets a relevance score made of explicit, visible reasons: task topics, what you mentioned, your usage, your 👍/👎, urgency, device and accessibility. Low scorers go to a **tray**, so nothing is lost. |
+| **Component prioritisation** | Every widget gets a relevance score made of explicit, visible reasons: task topics, what you mentioned, your 👍/👎 and pins, urgency, device and accessibility. Low scorers go to a **tray**, so nothing is lost. Merely clicking inside a widget never reshuffles the layout. |
 | **Task-specific navigation** | The generic menu is replaced by the task's own workflow, e.g. **Failed Transactions → Root Cause → Related Events → Resolution**. On desktop this is a sticky stepper. On a phone you get one step at a time with bottom navigation. |
 | **Real-time interface transformation** | A live intent preview updates as you type, with optional *live morph*. Layout changes animate with the View Transitions API (skipped when reduced motion is on). Removing a filter chip re-plans the page instantly. |
 | **User feedback & adaptation** | You can pin, hide or 👍/👎 any widget for a given task. Layout feedback ("too cluttered" or "something's missing") changes how many widgets are shown. Correcting a misread intent teaches WebMorph the words you used. Everything persists in `localStorage`. |
@@ -40,7 +40,7 @@ widgets that are irrelevant to the job at hand.
 - **Task:** each intent has its own stages, widgets, default time window and density.
 - **Device and screen space:** 4, 3, 2 or 1 columns; side rail or tray; compact variants on phones; bottom nav for thumbs. A context simulator renders the app inside a phone or tablet frame.
 - **Urgency:** words like *"URGENT"*, *"down"* or *"!!"* move the action step first ("Act now · Resolution"), strip each other step to its key widget, remove supporting widgets and switch to spacious density with larger controls.
-- **Interaction history:** widgets you use for a task rank higher next time. Clicking failure-related widgets on the overview prompts *"Looks like you're investigating failures — reorganise?"*.
+- **Interaction history:** clicks are a passive signal used only for implicit-intent suggestions. Clicking failure-related widgets on the overview prompts *"Looks like you're investigating failures — reorganise?"*. They never move widgets; only explicit controls (👍 👎 📌 ✕, Bring back) change priority, so the layout stays stable while you work.
 - **Accessibility:** large text reduces columns; high contrast; reduced motion turns off animation; screen-reader mode renders charts as data tables. The app also has ARIA landmarks, an `aria-live` announcement of each change, a skip link and full keyboard use (Ctrl/Cmd+K).
 
 ## 4. Key features (try these)
@@ -86,7 +86,7 @@ widgets that are irrelevant to the job at hand.
 ```
 
 - **Intent confidence** = `(1 − e^(−top/3)) × (0.55 + 0.45 × margin)`, where *margin* is how far the top score is ahead of the runner-up. Below 0.38, WebMorph asks you to clarify.
-- **Widget score** = baseline + task-topic overlap + entity overlap + recency-weighted usage (3-day half-life) + feedback weight + urgency, device and accessibility adjustments + pin. Every term is stored as a reason, which is what the explain panel shows.
+- **Widget score** = baseline + task-topic overlap + entity overlap + explicit feedback weight (👍/👎) + urgency, device and accessibility adjustments + pin. Passive clicks are deliberately excluded. Every term is stored as a reason, which is what the explain panel shows.
 - **Root cause**: scans 1-, 2- and 3-dimension segments (gateway, bank, method, region, merchant) and ranks them by `share of failures × log2(1 + lift)`, with a small bonus for specificity. Redundant generalisations are removed.
 - **Onset**: a binomial change-point that maximises the log-likelihood gain of a two-rate model, then takes the latest boundary within a 2-nat interval. This makes it robust to low-traffic noise.
 - **Pure, tested core**: the engine has no React dependency and is covered by 27 unit tests.

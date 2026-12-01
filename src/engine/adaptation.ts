@@ -15,6 +15,10 @@ export interface Learned {
   hidden: Partial<Record<IntentId, string[]>>;
   /** How many supporting widgets the user tolerates per intent (lowered by "too cluttered"). */
   supportCap: Partial<Record<IntentId, number>>;
+  /**
+   * Passive interaction history. Used ONLY to suggest an intent (implicitIntent); it never
+   * changes widget scores or layout order — only explicit controls (👍 👎 📌 ✕, Bring back) do.
+   */
   interactions: { w: string; i: IntentId; ts: number }[];
   ratings: { i: IntentId; v: 1 | -1; ts: number; reason?: string }[];
 }
@@ -70,14 +74,6 @@ export function rateLayout(l: Learned, intent: IntentId, v: 1 | -1, reason?: 'cl
   if (reason === 'cluttered') supportCap = { ...supportCap, [intent]: Math.max(0, cap - 2) };
   if (reason === 'missing') supportCap = { ...supportCap, [intent]: Math.min(8, cap + 2) };
   return { ...l, supportCap, ratings: [...l.ratings, { i: intent, v, ts: Date.now(), reason }].slice(-100) };
-}
-
-/** Recency-weighted usage of a widget while pursuing an intent (half-life 3 days). */
-export function usageScore(l: Learned, intent: IntentId, widget: string, now = Date.now()): number {
-  const halfLife = 3 * 24 * 3_600_000;
-  let s = 0;
-  for (const x of l.interactions) if (x.w === widget && x.i === intent) s += Math.pow(0.5, (now - x.ts) / halfLife);
-  return s;
 }
 
 /**

@@ -4,7 +4,7 @@ import { CATALOG, DASHBOARD_WIDGETS, META, type WidgetKind } from './catalog';
 import { INTENTS, type IntentId } from './intents';
 import type { Entities, Urgency } from './entities';
 import type { Density, UIContext } from './context';
-import { usageScore, type Learned } from './adaptation';
+import type { Learned } from './adaptation';
 
 export type Variant = 'full' | 'compact' | 'text';
 
@@ -104,7 +104,7 @@ function variantFor(kind: WidgetKind, ctx: UIContext): Variant {
 }
 
 /** Explainable relevance score for a widget given the full situation. */
-export function scoreWidget(id: string, intent: IntentId, e: Entities, ctx: UIContext, learned: Learned, urgency: Urgency, now: number) {
+export function scoreWidget(id: string, intent: IntentId, e: Entities, ctx: UIContext, learned: Learned, urgency: Urgency) {
   const m = META[id];
   const reasons: PlannedWidget['reasons'] = [];
   const add = (label: string, delta: number) => { if (delta) reasons.push({ label, delta: Math.round(delta * 10) / 10 }); };
@@ -115,8 +115,6 @@ export function scoreWidget(id: string, intent: IntentId, e: Entities, ctx: UICo
   add(`matches task topics (${overlap})`, Math.min(18, overlap * 6));
   const etags = ENTITY_TAGS(e).filter((t) => m.tags.includes(t));
   add(`matches what you mentioned (${etags.join(', ')})`, etags.length * 5);
-  const use = usageScore(learned, intent, id, now);
-  add('you use this often for this task', Math.min(12, use * 4));
   const fb = learned.widgetWeights[intent]?.[id] ?? 0;
   add(fb > 0 ? 'you rated this helpful' : 'you rated this unhelpful', fb * 6);
   if (urgency && m.kind === 'action') add('urgent: actions first', 8 * urgency);
@@ -156,7 +154,7 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
 
   const make = (id: string, primary: boolean, alone: boolean): PlannedWidget => {
     const m = META[id];
-    const s = scoreWidget(id, intent, entities, ctx, learned, urgency, now);
+    const s = scoreWidget(id, intent, entities, ctx, learned, urgency);
     return { id, title: m.title, kind: m.kind, span: spanFor(m.kind, id, primary, cols, alone), variant: variantFor(m.kind, ctx), primary, ...s };
   };
 
@@ -181,7 +179,7 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
       decisions.push(`Urgent: trimmed the dashboard to ${keep.length} health-critical widgets`);
     } else {
       stages = [{ id: 'all', label: 'Dashboard', hint: '', actionable: false, widgets: fillRows(scored, cols) }];
-      decisions.push(`Showing the standard ${scored.length}-widget dashboard, ordered by your usage`);
+      decisions.push(`Showing the standard ${scored.length}-widget dashboard, ordered by relevance and your explicit feedback`);
     }
   } else {
     stages = def.stages.map((st) => {

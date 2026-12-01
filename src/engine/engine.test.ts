@@ -3,7 +3,7 @@ import { detectIntent } from './detect';
 import { extractEntities, parseTime } from './entities';
 import { planLayout } from './planner';
 import { DEFAULT_CONTEXT, type UIContext } from './context';
-import { emptyLearned, implicitIntent, learnCorrection, rateLayout, recordInteraction, setHidden, togglePin } from './adaptation';
+import { emptyLearned, implicitIntent, learnCorrection, rateLayout, rateWidget, recordInteraction, setHidden, togglePin } from './adaptation';
 import { matchRoot } from './text';
 import { generateDatabase, startOfDay } from '../data/generate';
 import { applyScope } from '../data/query';
@@ -145,6 +145,27 @@ describe('layout planner', () => {
   it('every placed widget carries an explanation', () => {
     const p = plan('compare UPI vs card');
     for (const w of [...p.stages.flatMap((s) => s.widgets), ...p.supporting]) expect(w.reasons.length).toBeGreaterThan(0);
+  });
+});
+
+describe('passive interactions never change priority', () => {
+  it('clicking widgets leaves scores and order untouched (dashboard and workflow)', () => {
+    for (const q of ['overview', "Investigate today's failed transactions"]) {
+      const before = plan(q);
+      let l = emptyLearned();
+      for (let i = 0; i < 25; i++) for (const w of ['recent_tx', 'disputes_table', 'error_codes', 'alerts_feed']) l = recordInteraction(l, w, before.intent, NOW);
+      const after = plan(q, {}, l);
+      const flat = (p: typeof before) => [...p.stages.flatMap((s) => s.widgets), ...p.supporting].map((w) => `${w.id}:${w.score}:${w.span}`);
+      expect(flat(after)).toEqual(flat(before));
+      expect(after.tray.map((w) => w.id)).toEqual(before.tray.map((w) => w.id));
+    }
+  });
+
+  it('explicit 👍 does change priority', () => {
+    const before = plan('overview');
+    const after = plan('overview', {}, rateWidget(emptyLearned(), 'overview', 'disputes_table', 2));
+    const score = (p: typeof before) => p.stages[0].widgets.find((w) => w.id === 'disputes_table')!.score;
+    expect(score(after)).toBeGreaterThan(score(before));
   });
 });
 

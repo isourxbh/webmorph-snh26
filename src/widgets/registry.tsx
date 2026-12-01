@@ -194,9 +194,10 @@ const errorCodes: W = ({ db, scope, variant }) => {
 };
 
 const recentTx: W = ({ db, scope, variant }) => {
-  const tx = applyScope(db.transactions, scope).slice(0, variant === 'compact' ? 5 : 8);
+  // Latest 50 in scope; the table shows 5–8 and expands on demand.
+  const tx = applyScope(db.transactions, scope).slice(0, 50);
   const cols = variant === 'compact' ? ['Time', 'Amount', 'Status'] : ['Time', 'ID', 'Merchant', 'Method', 'Amount', 'Status'];
-  return <DataTable columns={cols} rows={tx.map((t) => variant === 'compact'
+  return <DataTable maxRows={variant === 'compact' ? 5 : 8} columns={cols} rows={tx.map((t) => variant === 'compact'
     ? [timeOf(t.ts), inr(t.amount), <StatusPill s={t.status} />]
     : [timeOf(t.ts), <code>{t.id}</code>, t.merchant, t.method, inr(t.amount), <StatusPill s={t.status} />])} />;
 };

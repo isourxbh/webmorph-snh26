@@ -18,6 +18,7 @@ export function WidgetFrame({ w, props, handlers, rated }: { w: PlannedWidget; p
       className={`widget kind-${w.kind} ${w.primary ? 'primary' : ''} ${w.pinned ? 'pinned' : ''}`}
       style={{ gridColumn: `span ${w.span}`, viewTransitionName: `w-${w.id}` } as React.CSSProperties}
       aria-labelledby={`h-${w.id}`}
+      // Passive signal for implicit-intent suggestions only; it does not affect this widget's priority.
       onPointerDownCapture={() => handlers.onInteract(w.id)}
     >
       <header className="widget-head">

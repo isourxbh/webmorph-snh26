@@ -237,7 +237,7 @@ td { padding: 7px 8px; border-bottom: 1px solid var(--line); white-space: nowrap
 .density-compact td { padding: 5px 8px; }
 .density-spacious td { padding: 10px 8px; }
 tr.clickable { cursor: pointer; } tr.clickable:hover { background: var(--surface-2); }
-.table-more { padding: 6px 8px 0; }
+.table-more { margin: 6px 8px 0; padding: 2px 0; font-weight: 600; }
 .toolbar { display: flex; justify-content: space-between; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 /* timeline */
