@@ -48,8 +48,11 @@ export function TrendPill({ delta, invert = false }: { delta: number; invert?: b
   );
 }
 
-export function Kpi({ label, value, sub, delta, tone = 'neutral', invert = false }: {
-  label: string; value: string; sub?: string; delta?: number; tone?: Tone; invert?: boolean;
+/** A KPI's hatched progress bar: fill 0..1, an optional marker (target or previous period) and a caption. */
+export interface KpiProgress { value: number; marker?: number; caption: string; warn?: boolean; label: string }
+
+export function Kpi({ label, value, sub, delta, tone = 'neutral', invert = false, progress }: {
+  label: string; value: string; sub?: string; delta?: number; tone?: Tone; invert?: boolean; progress?: KpiProgress;
 }) {
   return (
     <div className={`kpi tone-${tone}`}>
@@ -58,26 +61,25 @@ export function Kpi({ label, value, sub, delta, tone = 'neutral', invert = false
         <div className="kpi-value num">{value}</div>
         {delta !== undefined && <TrendPill delta={delta} invert={invert} />}
       </div>
-      {(sub || delta !== undefined) && (
+      {progress && <HatchBar {...progress} />}
+      {(sub || delta !== undefined || progress) && (
         <div className="kpi-sub">
+          {progress && <span className="num">{progress.caption}</span>}
           {sub && <span className="num">{sub}</span>}
-          {delta !== undefined && <span className="vs">vs previous period</span>}
+          {delta !== undefined && !progress && <span className="vs">vs previous period</span>}
         </div>
       )}
     </div>
   );
 }
 
-/** KPI with a semicircle health gauge in place of the big number. */
-export function GaugeKpi({ value, delta, sub, label }: { value: number; delta?: number; sub?: string; label: string }) {
+/** Diagonal-hatched progress bar (texture without noise) with an optional target / previous marker. */
+export function HatchBar({ value, marker, warn, label }: KpiProgress) {
+  const v = Math.max(0, Math.min(1, value));
   return (
-    <div className="kpi kpi-gauge">
-      <RadialGauge value={value} sweep={180} size={118} thickness={10} display={pctText(value)} label={label} />
-      <div className="kpi-gauge-side">
-        {delta !== undefined && <TrendPill delta={delta} />}
-        {sub && <span className="kpi-sub num">{sub}</span>}
-        {delta !== undefined && <span className="vs small">vs previous period</span>}
-      </div>
+    <div className="hatch" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(v * 100)}>
+      <div className="hatch-track"><div className={`hatch-fill ${warn ? 'warn' : ''}`} style={{ width: `${(v * 100).toFixed(1)}%` }} /></div>
+      {marker !== undefined && <span className="hatch-marker" style={{ left: `${(Math.max(0, Math.min(1, marker)) * 100).toFixed(1)}%` }} aria-hidden />}
     </div>
   );
 }
@@ -143,7 +145,7 @@ export function RowFills({ items, header }: { items: RowFillItem[]; header?: [st
  * SVG area chart with gridlines, gradient fill and a hover / keyboard crosshair tooltip
  * (exact bucket time + value). `text` renders an accessible table instead.
  */
-export function LineChart({ values, labels, tips, format = (v) => v.toFixed(0), marker, color = 'var(--c-indigo)', height = 120, text, title }: {
+export function LineChart({ values, labels, tips, format = (v) => v.toFixed(0), marker, color = 'var(--accent-fill)', height = 120, text, title }: {
   values: number[]; labels: string[]; tips?: string[]; format?: (v: number) => string; marker?: { index: number; label: string };
   color?: string; height?: number; text?: boolean; title: string;
 }) {
@@ -182,7 +184,7 @@ export function LineChart({ values, labels, tips, format = (v) => v.toFixed(0), 
         <span className="small">now <strong className="num">{format(last)}</strong></span>
       </div>
       <div
-        ref={ref} className="chart-plot" style={{ minHeight: H }} tabIndex={0}
+        ref={ref} className="chart-plot" style={{ height: H }} tabIndex={0}
         role="img" aria-label={`${title}: latest ${format(last)}, peak ${format(peak)}. Use arrow keys to inspect points.`}
         onPointerMove={pick} onPointerDown={pick} onPointerLeave={() => setHover(null)} onKeyDown={onKey} onBlur={() => setHover(null)}
       >
@@ -240,7 +242,7 @@ function sector(r0: number, r1: number, a0: number, a1: number) {
  * Interactive donut: hovering, focusing or clicking a slice (or its legend row) pops it outward
  * with an accent ring, dims the rest, swaps the centre metric and shows an exact tooltip.
  */
-export function DonutChart({ slices, title, centerValue, centerLabel, format = (v) => v.toLocaleString('en-IN'), labelHeader = 'Segment', valueHeader = 'Value', extra = [], text, size = 184 }: {
+export function DonutChart({ slices, title, centerValue, centerLabel, format = (v) => v.toLocaleString('en-IN'), labelHeader = 'Segment', valueHeader = 'Value', extra = [], text, size = 196 }: {
   slices: DonutSlice[]; title: string; centerValue: string; centerLabel: string; format?: (v: number) => string;
   labelHeader?: string; valueHeader?: string; /** Tooltip rows also shown as legend columns when the card is wide. */ extra?: string[];
   text?: boolean; size?: number;
@@ -329,7 +331,7 @@ export function DonutChart({ slices, title, centerValue, centerLabel, format = (
 export interface ColumnItem { key: string; label: string; value: number; display: string; color: string; head?: string; note?: string; brand?: boolean; rows: TipRow[] }
 
 /** Thick rounded-top columns with value labels on the caps and a rich hover / focus tooltip. */
-export function VerticalBarChart({ items, title, valueHeader = 'Value', text, height = 176 }: {
+export function VerticalBarChart({ items, title, valueHeader = 'Value', text, height = 220 }: {
   items: ColumnItem[]; title: string; valueHeader?: string; text?: boolean; height?: number;
 }) {
   const [hover, setHover] = useState<{ key: string; x: number; y: number; w: number } | null>(null);
@@ -345,7 +347,7 @@ export function VerticalBarChart({ items, title, valueHeader = 'Value', text, he
   const plotW = plotRef.current?.clientWidth ?? 0;
   return (
     <figure className="vbar viz" aria-label={`${title}: ${items.map((i) => `${i.label} ${i.display}`).join(', ')}`}>
-      <div ref={plotRef} className="vbar-plot" style={{ minHeight: height }} onPointerLeave={() => setHover(null)}>
+      <div ref={plotRef} className="vbar-plot" style={{ height }} onPointerLeave={() => setHover(null)}>
         <div className="vbar-grid" aria-hidden><span /><span /><span /><span /></div>
         {items.map((i) => {
           const h = Math.max(1.5, (i.value / max) * 100);
@@ -359,7 +361,7 @@ export function VerticalBarChart({ items, title, valueHeader = 'Value', text, he
         })}
         {item && hover && (
           <VizTip head={<><span className="viz-swatch" style={{ background: item.color }} />{item.head ?? item.label}</>} note={item.note} rows={item.rows}
-            style={columnTip(hover, plotW, plotRef.current?.clientHeight ?? height)} />
+            style={columnTip(hover, plotW, height)} />
         )}
       </div>
       <div className="vbar-labels" aria-hidden>

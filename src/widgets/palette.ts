@@ -1,27 +1,30 @@
-import { brandColor } from '../components/Icons';
-
 /**
- * Categorical colours follow the entity, never its rank, so "Card" is the same indigo
- * in every chart. The CSS variables are tuned per theme in global.css (amber and cyan
- * step down slightly on dark surfaces) and were run through a CVD/contrast validator.
+ * One accent, many tones. Charts use tonal shades of the active accent (Amber by default,
+ * switchable to Emerald or Indigo in Context), defined per theme in global.css as --t1…--t6.
+ * Adjacent shades alternate light/deep so neighbouring slices and columns stay distinct,
+ * and every chart also carries a legend or direct labels, so identity is never colour alone.
+ * Emerald (--good) and rose (--bad) are reserved for status: healthy vs failing.
  */
-export const SERIES: Record<string, string> = {
-  UPI: 'var(--c-emerald)', Card: 'var(--c-indigo)', NetBanking: 'var(--c-amber)', Wallet: 'var(--c-violet)',
-  North: 'var(--c-indigo)', South: 'var(--c-emerald)', West: 'var(--c-amber)', East: 'var(--c-cyan)',
+const TONES = ['var(--t1)', 'var(--t2)', 'var(--t3)', 'var(--t4)', 'var(--t5)', 'var(--t6)'];
+export const tone = (i: number) => TONES[((i % TONES.length) + TONES.length) % TONES.length];
+
+/** Fixed entity → tone, so "Card" or "South" keep their shade in every chart. */
+const ORDER: Record<string, number> = {
+  UPI: 0, Card: 1, NetBanking: 2, Wallet: 3,
+  North: 0, South: 1, West: 2, East: 3,
+  Kestrel: 0, Nimbus: 1, Aurora: 2,
 };
 
 export const OTHER = 'var(--c-slate)';
 
-/** Series colour for any segment: method/region palette first, then brand colours (merchants, gateways). */
-export const seriesColor = (key: string) => SERIES[key] ?? brandColor(key) ?? OTHER;
+/** Tone for a segment: fixed for methods / regions / gateways, by rank otherwise (merchants). */
+export const seriesColor = (key: string, rank = 0) => tone(ORDER[key] ?? rank);
 
 /** Health colour for a success rate: emerald ≥ 95 %, amber 85–94.9 %, rose below. */
-export const healthColor = (rate: number) => (rate >= 0.95 ? 'var(--c-emerald)' : rate >= 0.85 ? 'var(--c-amber)' : 'var(--c-rose)');
+export const healthColor = (rate: number) => (rate >= 0.95 ? 'var(--good)' : rate >= 0.85 ? 'var(--warn)' : 'var(--bad)');
 
-/** Warm severity ramp for ranked error codes: rose → coral → amber (mixed in OKLCH so mid-steps stay vivid). */
+/** Error codes are failures, so they stay in rose: strongest for the most frequent, fading down the ranking. */
 export const severityColor = (rank: number, count: number) => {
   const t = count <= 1 ? 0 : rank / (count - 1);
-  return t <= 0.5
-    ? `color-mix(in oklch, var(--c-rose) ${Math.round((1 - t * 2) * 100)}%, var(--c-coral))`
-    : `color-mix(in oklch, var(--c-coral) ${Math.round((2 - t * 2) * 100)}%, var(--c-amber))`;
+  return `color-mix(in oklch, var(--c-rose) ${Math.round(100 - t * 52)}%, var(--surface))`;
 };

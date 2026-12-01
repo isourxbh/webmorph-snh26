@@ -11,7 +11,8 @@ export interface FrameHandlers {
   onRate: (id: string, delta: number) => void;
 }
 
-export function WidgetFrame({ w, span, props, handlers, rated }: { w: PlannedWidget; span: number; props: WidgetProps; handlers: FrameHandlers; rated?: number }) {
+/** `stretch`: KPI cards in a row of KPIs keep equal heights; every other card keeps its own height. */
+export function WidgetFrame({ w, span, stretch, props, handlers, rated }: { w: PlannedWidget; span: number; stretch?: boolean; props: WidgetProps; handlers: FrameHandlers; rated?: number }) {
   const [why, setWhy] = useState(false);
   const Body = WIDGETS[w.id];
   const top = [...w.reasons].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).slice(0, 5);
@@ -19,7 +20,7 @@ export function WidgetFrame({ w, span, props, handlers, rated }: { w: PlannedWid
   const timed = META[w.id]?.timed && props.scope.timeLabel;
   return (
     <section
-      className={`widget kind-${w.kind} ${w.kind === 'kpi' && w.id !== 'impact_summary' && w.id !== 'merchant_profile' ? 'lift' : ''} ${w.primary ? 'primary' : ''} ${w.pinned ? 'pinned' : ''} ${w.half ? 'half' : ''}`}
+      className={`widget kind-${w.kind} ${w.kind === 'kpi' && w.id !== 'impact_summary' && w.id !== 'merchant_profile' ? 'lift' : ''} ${w.primary ? 'primary' : ''} ${w.pinned ? 'pinned' : ''} ${w.half ? 'half' : ''} ${stretch ? 'stretch' : ''}`}
       style={{ gridColumn: `span ${span}`, viewTransitionName: `w-${w.id}` } as React.CSSProperties}
       aria-labelledby={`h-${w.id}`}
       // Passive signal for implicit-intent suggestions only; it does not affect this widget's priority.

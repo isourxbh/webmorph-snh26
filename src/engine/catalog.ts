@@ -65,7 +65,47 @@ export const CATALOG: WidgetMeta[] = [
   W('merchant_profile', 'Merchant profile', 'kpi', ['merchants'], 0.4),
   W('routing_control', 'Traffic routing', 'action', ['gateway', 'action', 'routing'], 0.4),
   W('comparison', 'Side-by-side comparison', 'chart', ['compare', 'analysis'], 0.4, { sub: 'Success rate, volume and latency head to head', timed: true }),
+  // ---- step summaries: four metrics in one strip instead of a lone, stretched number ----
+  W('dispute_summary', 'Dispute summary', 'kpi', ['disputes'], 0.4),
+  W('refund_summary', 'Refund summary', 'kpi', ['refunds'], 0.4),
+  W('risk_summary', 'Risk summary', 'kpi', ['fraud', 'risk'], 0.4),
+  W('revenue_summary', 'Revenue summary', 'kpi', ['revenue', 'volume'], 0.4),
+  W('merchant_activity', 'Latest activity', 'table', ['merchants', 'transactions'], 0.4, { sub: 'Most recent payments for this merchant' }),
 ];
 
 export const META: Record<string, WidgetMeta> = Object.fromEntries(CATALOG.map((w) => [w.id, w]));
 export const DASHBOARD_WIDGETS = CATALOG.filter((w) => w.dashboard).map((w) => w.id);
+
+/** Step summaries render as a full-width strip of four metrics. */
+export const SUMMARY_WIDGETS = new Set(['dispute_summary', 'refund_summary', 'risk_summary', 'revenue_summary']);
+/** Single KPIs a summary strip already shows, so they are never repeated beside it. */
+export const SUBSUMES: Record<string, string[]> = {
+  dispute_summary: ['kpi_disputes'], refund_summary: ['kpi_refunds'], risk_summary: ['kpi_risk'],
+  revenue_summary: ['kpi_revenue', 'kpi_volume'], impact_summary: ['kpi_failed'],
+};
+
+/**
+ * Topic lexicon for free-form requests. Each area names the widgets that answer it directly;
+ * its `family` matches intent tags so the detector can tell whether one workflow already covers a request.
+ * Areas with `counts: false` add widgets but never on their own make a request "multi-topic".
+ */
+export interface Area { id: string; label: string; family: string; roots: string[]; widgets: string[]; counts?: false }
+
+export const AREAS: Area[] = [
+  { id: 'latency', label: 'Latency', family: 'gateway', roots: ['latenc', 'slow'], widgets: ['kpi_latency', 'gateway_status'] },
+  { id: 'gateways', label: 'Gateway health', family: 'gateway', roots: ['gateway', 'uptime', 'routing'], widgets: ['gateway_status', 'kpi_latency'] },
+  { id: 'errors', label: 'Error codes', family: 'failures', roots: ['error', 'declin'], widgets: ['error_codes', 'kpi_failed'] },
+  { id: 'failures', label: 'Failures', family: 'failures', roots: ['fail', 'unsuccess'], widgets: ['kpi_failed', 'failure_trend'] },
+  { id: 'success', label: 'Success rate', family: 'failures', roots: ['success'], widgets: ['kpi_success', 'failure_trend'] },
+  { id: 'refunds', label: 'Refunds', family: 'refunds', roots: ['refund'], widgets: ['refunds_queue', 'kpi_refunds'] },
+  { id: 'disputes', label: 'Disputes', family: 'disputes', roots: ['disput', 'chargeback'], widgets: ['disputes_table', 'kpi_disputes'] },
+  { id: 'revenue', label: 'Revenue', family: 'revenue', roots: ['revenue', 'sales', 'gmv', 'earn', 'volume'], widgets: ['kpi_revenue', 'volume_trend', 'kpi_volume'] },
+  { id: 'merchants', label: 'Top merchants', family: 'merchants', roots: ['merchant', 'seller'], widgets: ['top_merchants'] },
+  { id: 'regions', label: 'Regions', family: 'regions', roots: ['region'], widgets: ['region_breakdown'] },
+  { id: 'methods', label: 'Payment methods', family: 'methods', roots: ['method'], widgets: ['method_mix'] },
+  { id: 'settlements', label: 'Settlements', family: 'settlements', roots: ['settl', 'payout', 'reconcil'], widgets: ['settlements_table'] },
+  { id: 'risk', label: 'Risk', family: 'risk', roots: ['fraud', 'risk', 'suspicious'], widgets: ['kpi_risk'] },
+  { id: 'events', label: 'Ops events', family: 'events', roots: ['event', 'alert', 'incident'], widgets: ['alerts_feed'] },
+  { id: 'transactions', label: 'Recent transactions', family: 'transactions', roots: ['transaction', 'recent'], widgets: ['recent_tx'], counts: false },
+];
+export const AREA_BY_ID: Record<string, Area> = Object.fromEntries(AREAS.map((a) => [a.id, a]));

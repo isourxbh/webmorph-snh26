@@ -71,14 +71,17 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
     if (top < 0) window.scrollTo({ top: window.scrollY + top - 72, behavior });
   }, [activeStage, plan.oneStageAtATime, reducedMotion]);
 
-  // Two grid tracks per planner column, so paired charts can each take exactly half a row.
+  // A 12-track grid: 1–4 planner columns, paired halves and KPI cards sharing a row evenly all land on whole tracks.
+  const tracks = (w: LayoutPlan['supporting'][number], cols: number) =>
+    w.share ? Math.round(12 * w.share) : w.half ? 6 : (Math.min(w.span, cols) * 12) / cols;
   const grid = (ws: LayoutPlan['supporting'], cols: number) => (
-    <div className="grid" style={{ gridTemplateColumns: `repeat(${cols * 2}, minmax(0, 1fr))` }}>
-      {ws.map((w) => <WidgetFrame key={w.id} w={w} span={w.half ? cols : Math.min(w.span, cols) * 2} props={{ ...widgetProps, variant: w.variant }} handlers={handlers} rated={ratings[w.id]} />)}
+    <div className="grid">
+      {ws.map((w) => <WidgetFrame key={w.id} w={w} span={tracks(w, cols)} stretch={w.kind === 'kpi' && (plan.mode === 'dashboard' || !!w.share)}
+        props={{ ...widgetProps, variant: w.variant }} handlers={handlers} rated={ratings[w.id]} />)}
     </div>
   );
 
-  if (plan.mode === 'dashboard') {
+  if (plan.mode !== 'workflow') {
     return <main id="main" className="canvas">{grid(plan.stages[0].widgets, plan.columns)}</main>;
   }
 

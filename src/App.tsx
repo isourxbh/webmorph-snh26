@@ -4,7 +4,7 @@ import { store, useDb } from './data/store';
 import type { Scope } from './data/query';
 import { useEnvironment } from './hooks/useEnvironment';
 import { detectIntent, type IntentResult } from './engine/detect';
-import { extractEntities, type Entities } from './engine/entities';
+import { entitySignature, extractEntities, type Entities } from './engine/entities';
 import { INTENTS, type IntentId } from './engine/intents';
 import { planLayout } from './engine/planner';
 import type { UIContext } from './engine/context';
@@ -14,8 +14,8 @@ import {
 } from './engine/adaptation';
 import { CommandBar, IntentStrip } from './components/CommandBar';
 import { Canvas, WorkflowNav, type StepView } from './components/Canvas';
-import { ClarifyCard, ContextBar, ExplainPanel, SimulatorPanel, TrayPanel, type SimState, type Theme } from './components/Panels';
-import { Icon } from './components/Icons';
+import { ClarifyCard, ContextBar, ExplainPanel, SimulatorPanel, TrayPanel, type Accent, type SimState, type Theme } from './components/Panels';
+import { Icon, LogoMark } from './components/Icons';
 import { META } from './engine/catalog';
 
 const THEME_KEY = 'webmorph.theme';
@@ -25,6 +25,11 @@ function initialTheme(): Theme {
   if (saved === 'dark' || saved === 'light') return saved;
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
+const ACCENT_KEY = 'webmorph.accent';
+const initialAccent = (): Accent => {
+  const a = typeof localStorage !== 'undefined' ? localStorage.getItem(ACCENT_KEY) : null;
+  return a === 'emerald' || a === 'indigo' ? a : 'amber';
+};
 const LIVE_MS = 4000;
 const STEP_KEY = 'webmorph.stepview';
 const initialStepView = (): StepView => (localStorage.getItem(STEP_KEY) === 'all' ? 'all' : 'step');
@@ -66,6 +71,10 @@ export default function App() {
   const [live, setLive] = useState(true);
   const [undo, setUndo] = useState<{ id: string; intent: IntentId } | null>(null);
   const [stepView, setStepViewState] = useState<StepView>(initialStepView);
+  const [accent, setAccentState] = useState<Accent>(initialAccent);
+  /** Text pushed into the command bar from outside (navigation clears or fills it, so live morph never snaps back). */
+  const [cmdSync, setCmdSync] = useState({ text: '', n: 0 });
+  const syncCommand = useCallback((text: string) => setCmdSync((c) => ({ text, n: c.n + 1 })), []);
   const lastInteract = useRef<{ id: string; ts: number }>({ id: '', ts: 0 });
 
   useEffect(() => saveLearned(learned), [learned]);
@@ -90,6 +99,10 @@ export default function App() {
   }, [undo]);
   useEffect(() => { try { localStorage.setItem(SESSION_KEY, JSON.stringify(session)); } catch { /* ignore */ } }, [session]);
   useEffect(() => { try { localStorage.setItem(STEP_KEY, stepView); } catch { /* ignore */ } }, [stepView]);
+  useEffect(() => {
+    document.documentElement.dataset.accent = accent;
+    try { localStorage.setItem(ACCENT_KEY, accent); } catch { /* ignore */ }
+  }, [accent]);
 
   // ---- effective context = live environment + simulator overrides ----
   const ctx: UIContext = useMemo(() => {
@@ -119,6 +132,7 @@ export default function App() {
 
   const setTheme = (t: Theme) => morph(() => setThemeState(t));
   const setStepView = (v: StepView) => morph(() => setStepViewState(v));
+  const setAccent = (a: Accent) => morph(() => setAccentState(a));
   // Moving between steps morphs too (one step swaps for the next in step view).
   const goStage = (i: number) => morph(() => setSession((s) => ({ ...s, stage: i })));
 
@@ -138,9 +152,12 @@ export default function App() {
     apply(r.intent, r.entities, q, r);
   }, [learned, apply]);
 
+  /** Navigation that bypasses the command bar (← Overview, banners, quick-start cards) also resets its text. */
   const goIntent = useCallback((intent: IntentId, query: string) => {
+    syncCommand(query);
     apply(intent, extractEntities(query, Date.now()), query, detectIntent(query, learned));
-  }, [apply, learned]);
+  }, [apply, learned, syncCommand]);
+  const runQuery = useCallback((q: string) => { syncCommand(q); submit(q); }, [syncCommand, submit]);
 
   const pickClarified = (intent: IntentId) => {
     if (!clarify) return;
@@ -154,8 +171,10 @@ export default function App() {
     const m = session.entities.mentions[i];
     const scope: Scope = { ...session.entities.scope };
     let { urgency, timeExplicit, compare } = session.entities;
+    let focus = session.entities.focus;
     if (m.key === 'timeLabel') { delete scope.from; delete scope.to; delete scope.timeLabel; timeExplicit = false; }
     else if (m.key === 'urgency') urgency = 0;
+    else if (m.key === 'focus') focus = focus && { ...focus, areas: focus.areas.filter((a) => a !== m.value) };
     else if (m.key === 'minAmount' || m.key === 'maxAmount') delete scope[m.key];
     else {
       const arr = (scope[m.key] as string[] | undefined)?.filter((v) => v !== m.value);
@@ -163,7 +182,7 @@ export default function App() {
       if (compare) { const values = compare.values.filter((v) => v !== m.value); compare = values.length >= 2 ? { ...compare, values } : undefined; }
     }
     const mentions = session.entities.mentions.filter((_, j) => j !== i);
-    morph(() => setSession({ ...session, entities: { ...session.entities, scope, urgency, timeExplicit, compare, mentions } }));
+    morph(() => setSession({ ...session, entities: { ...session.entities, scope, urgency, timeExplicit, compare, mentions, focus } }));
   };
 
   const refine = useCallback((patch: Partial<Scope>) => {
@@ -224,8 +243,9 @@ export default function App() {
       <a href="#main" className="skip">Skip to content</a>
       <header className="topbar">
         <button className="brand" onClick={() => goIntent('overview', '')} aria-label="WebMorph home">
-          <span className="brand-mark" aria-hidden><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinejoin="round" strokeLinecap="round"><path d="M2.5 12V4.5l3 4 2.5-4 2.5 4 3-4V12" /></svg></span>
-          <span><strong>WebMorph</strong><span className="brand-sub hide-sm"> · PayOps console</span></span>
+          <LogoMark size={26} />
+          <span className="wordmark">webmorph</span>
+          <span className="brand-sub hide-sm">payops console</span>
         </button>
         <div className="topbar-actions">
           <button className={`live-toggle ${live ? 'on' : ''}`} onClick={() => setLive(!live)} aria-pressed={live} title={live ? 'Pause live data' : 'Resume live data'}>
@@ -239,10 +259,11 @@ export default function App() {
         </div>
       </header>
 
-      <CommandBar learned={learned} current={session.intent} onSubmit={submit} liveMorph={liveMorph} setLiveMorph={setLiveMorph}
+      <CommandBar learned={learned} current={session.intent} currentKey={entitySignature(session.entities)} sync={cmdSync}
+        onSubmit={submit} liveMorph={liveMorph} setLiveMorph={setLiveMorph}
         onLiveApply={(r) => r.intent && apply(r.intent, r.entities, r.query, r)} />
 
-      {session.intent === 'overview' && <IntentStrip onPick={submit} />}
+      {session.intent === 'overview' && <IntentStrip onPick={runQuery} />}
 
       {clarify && <ClarifyCard query={clarify.query} result={clarify.result} reason={clarify.reason} onPick={pickClarified} onDismiss={() => setClarify(null)} />}
 
@@ -287,7 +308,7 @@ export default function App() {
       <div className="sr-only" aria-live="polite">{announce}</div>
 
       {panel === 'explain' && <ExplainPanel result={session.result} plan={plan} ctx={ctx} onClose={() => setPanel('none')} />}
-      {panel === 'context' && <SimulatorPanel sim={sim} setSim={(s) => morph(() => setSim(s))} env={env} theme={theme} setTheme={setTheme} onClose={() => setPanel('none')}
+      {panel === 'context' && <SimulatorPanel sim={sim} setSim={(s) => morph(() => setSim(s))} env={env} theme={theme} setTheme={setTheme} accent={accent} setAccent={setAccent} onClose={() => setPanel('none')}
         onResetLearning={() => { setLearned(emptyLearned()); setPanel('none'); }} onResetData={() => { store.reset(); setPanel('none'); }} />}
       {panel === 'tray' && <TrayPanel plan={plan} onClose={() => setPanel('none')} onRestore={(id) => morph(() => setLearned((l) => {
         const unhidden = setHidden(l, session.intent, id, false);

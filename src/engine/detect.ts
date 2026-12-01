@@ -1,4 +1,5 @@
-import { INTENT_LIST, type IntentId } from './intents';
+import { INTENTS, INTENT_LIST, type IntentId } from './intents';
+import { AREA_BY_ID } from './catalog';
 import { extractEntities, type Entities } from './entities';
 import { matchRoot, normalise, tokenize } from './text';
 import type { Learned } from './adaptation';
@@ -35,6 +36,8 @@ const WEAK_FUZZY = 2.5;
  *  4. vocabulary learned from the user's own corrections.
  * Scores are turned into a confidence from absolute strength × margin over the runner-up.
  * It asks for clarification when confidence is under 55 %, or when the only evidence is a weak typo-match.
+ * A request that lists topics from two or more areas no single workflow covers (e.g. "latency, error codes
+ * and refunds") becomes a custom workspace instead of being forced into one of the ten tasks.
  */
 export function detectIntent(query: string, learned?: Learned, now = Date.now()): IntentResult {
   const tokens = tokenize(query);
@@ -74,6 +77,23 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
   ranked.sort((a, b) => b.score - a.score);
 
   const [top, second] = ranked;
+
+  // ---- free-form, multi-topic requests → custom workspace ----
+  const areas = (entities.focus?.areas ?? []).map((id) => AREA_BY_ID[id]).filter(Boolean);
+  const families = new Set(areas.filter((a) => a.counts !== false).map((a) => a.family));
+  const listing = /,|\band\b|&|\+|\bplus\b|\balong with\b|\bas well as\b/.test(norm);
+  const covered = top.score > 0 && [...families].every((f) => INTENTS[top.intent].tags.includes(f));
+  const competing = !!second && second.score >= 3;
+  if (families.size >= 2 && (listing || families.size >= 3) && !entities.compare && (!covered || competing)) {
+    const evidence = areas.map((a) => ({ term: a.label.toLowerCase(), weight: a.counts === false ? 1 : 3 }));
+    const custom: RankedIntent = { intent: 'custom_view', score: evidence.reduce((x, e) => x + e.weight, 0), evidence };
+    const mentions = [...entities.mentions, ...areas.map((a) => ({ key: 'focus' as const, label: a.label, value: a.id }))];
+    return {
+      query, intent: 'custom_view', confidence: Math.min(0.94, 0.62 + 0.08 * families.size),
+      ranked: [custom, ...ranked.filter((r) => r.score > 0)], entities: { ...entities, mentions }, needsClarification: false,
+    };
+  }
+
   const strength = 1 - Math.exp(-top.score / 3);
   const margin = top.score > 0 ? (top.score - Math.max(0, second.score)) / top.score : 0;
   const confidence = top.score > 0 ? strength * (0.55 + 0.45 * margin) : 0;

@@ -55,34 +55,32 @@ const PATHS: Record<string, string> = {
 export type IconName = keyof typeof PATHS;
 
 /**
- * Bespoke brand marks for the fictional merchants, payment methods and gateways:
- * a coloured tile with a white 16-grid emblem. Colours follow the entity everywhere
- * (badges, donut slices, row fills) and were checked for adjacent-pair separation.
+ * Bespoke brand marks for the fictional merchants, payment methods and gateways: a 16-grid
+ * emblem on a tonal tile in the active accent. Identity comes from the emblem's shape and the
+ * name beside it, so the badges stay calm (no rainbow) and follow the accent switcher.
  */
-export const BRANDS: Record<string, { color: string; path: string }> = {
+export const BRANDS: Record<string, { path: string }> = {
   // merchants (ordered by typical revenue rank so neighbours stay distinct)
-  'Saffron Kitchen': { color: '#ea580c', path: 'M8 14a3.75 3.75 0 0 1-3.75-3.75c0-2.6 2.4-3.9 2.9-7.25 1.7 1.15 2.6 2.75 2.6 4.25.55-.35.95-.95 1.1-1.75 1.15 1.15 1.9 2.85 1.9 4.75A3.75 3.75 0 0 1 8 14z' },
-  'Lumen Books': { color: '#4f46e5', path: 'M8 4.5C6.8 3.6 5 3.25 2.5 3.5v8.75c2.5-.25 4.3.1 5.5 1 1.2-.9 3-1.25 5.5-1V3.5C11 3.25 9.2 3.6 8 4.5zM8 4.5v8.75' },
-  'Orbit Electronics': { color: '#0891b2', path: 'M1.75 8a6.25 2.5 0 0 1 12.5 0 6.25 2.5 0 0 1-12.5 0zM8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM12 3.5h.01' },
-  'Peak Fitness': { color: '#65a30d', path: 'M1.75 13 6.25 5l2.5 4.25L10.75 6.5 14.25 13z' },
-  'Monsoon Travels': { color: '#7c3aed', path: 'M4.75 9.75a2.75 2.75 0 0 1-.2-5.49A3.75 3.75 0 0 1 11.7 5.1a2.35 2.35 0 0 1-.2 4.65zM5.5 12l-.75 1.5M8.5 12l-.75 1.5M11.5 12l-.75 1.5' },
-  'Quill Stationery': { color: '#ca8a04', path: 'M13.5 2.5C8 3 4.5 6.5 4 12l-1.5 1.5M4 12c3.5 0 6.5-1.75 7.75-5.25M5.5 9c2.25-.25 4.5-1.25 6-3' },
-  'Verde Grocers': { color: '#059669', path: 'M3 13c0-6.25 3.5-9.75 10.25-10.25C12.75 9.5 9.25 13 3 13zM3 13l5.5-5.5' },
-  'Nova Pharmacy': { color: '#e11d48', path: 'M6.5 2.75h3v3.75h3.75v3h-3.75v3.75h-3v-3.75H2.75v-3H6.5z' },
-  'Cobalt Gaming': { color: '#2563eb', path: 'M5.25 5h5.5a3.25 3.25 0 0 1 3.25 3.25v1.1a1.9 1.9 0 0 1-3.4 1.15L9.75 9.5h-3.5l-.85 1A1.9 1.9 0 0 1 2 9.35v-1.1A3.25 3.25 0 0 1 5.25 5zM5.25 6.75v2M4.25 7.75h2M10.75 7.25h.01M11.5 8.5h.01' },
-  'Tara Fashion': { color: '#c026d3', path: 'M8 1.75l1.3 3.8a1 1 0 0 0 .63.63L13.75 7.5l-3.82 1.32a1 1 0 0 0-.63.62L8 13.25l-1.3-3.81a1 1 0 0 0-.63-.62L2.25 7.5l3.82-1.32a1 1 0 0 0 .63-.63z' },
+  'Saffron Kitchen': { path: 'M8 14a3.75 3.75 0 0 1-3.75-3.75c0-2.6 2.4-3.9 2.9-7.25 1.7 1.15 2.6 2.75 2.6 4.25.55-.35.95-.95 1.1-1.75 1.15 1.15 1.9 2.85 1.9 4.75A3.75 3.75 0 0 1 8 14z' },
+  'Lumen Books': { path: 'M8 4.5C6.8 3.6 5 3.25 2.5 3.5v8.75c2.5-.25 4.3.1 5.5 1 1.2-.9 3-1.25 5.5-1V3.5C11 3.25 9.2 3.6 8 4.5zM8 4.5v8.75' },
+  'Orbit Electronics': { path: 'M1.75 8a6.25 2.5 0 0 1 12.5 0 6.25 2.5 0 0 1-12.5 0zM8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM12 3.5h.01' },
+  'Peak Fitness': { path: 'M1.75 13 6.25 5l2.5 4.25L10.75 6.5 14.25 13z' },
+  'Monsoon Travels': { path: 'M4.75 9.75a2.75 2.75 0 0 1-.2-5.49A3.75 3.75 0 0 1 11.7 5.1a2.35 2.35 0 0 1-.2 4.65zM5.5 12l-.75 1.5M8.5 12l-.75 1.5M11.5 12l-.75 1.5' },
+  'Quill Stationery': { path: 'M13.5 2.5C8 3 4.5 6.5 4 12l-1.5 1.5M4 12c3.5 0 6.5-1.75 7.75-5.25M5.5 9c2.25-.25 4.5-1.25 6-3' },
+  'Verde Grocers': { path: 'M3 13c0-6.25 3.5-9.75 10.25-10.25C12.75 9.5 9.25 13 3 13zM3 13l5.5-5.5' },
+  'Nova Pharmacy': { path: 'M6.5 2.75h3v3.75h3.75v3h-3.75v3.75h-3v-3.75H2.75v-3H6.5z' },
+  'Cobalt Gaming': { path: 'M5.25 5h5.5a3.25 3.25 0 0 1 3.25 3.25v1.1a1.9 1.9 0 0 1-3.4 1.15L9.75 9.5h-3.5l-.85 1A1.9 1.9 0 0 1 2 9.35v-1.1A3.25 3.25 0 0 1 5.25 5zM5.25 6.75v2M4.25 7.75h2M10.75 7.25h.01M11.5 8.5h.01' },
+  'Tara Fashion': { path: 'M8 1.75l1.3 3.8a1 1 0 0 0 .63.63L13.75 7.5l-3.82 1.32a1 1 0 0 0-.63.62L8 13.25l-1.3-3.81a1 1 0 0 0-.63-.62L2.25 7.5l3.82-1.32a1 1 0 0 0 .63-.63z' },
   // payment methods
-  UPI: { color: '#059669', path: 'M4 3.5 8.5 8 4 12.5M8 3.5 12.5 8 8 12.5' },
-  Card: { color: '#4f46e5', path: 'M2.75 4h10.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM1.75 6.75h12.5M4.25 9.5h2.5' },
-  NetBanking: { color: '#d97706', path: 'M2 6.25 8 3l6 3.25zM3.75 7.5v4.25M6.5 7.5v4.25M9.5 7.5v4.25M12.25 7.5v4.25M2 13.25h12' },
-  Wallet: { color: '#7c3aed', path: 'M12.5 5.5V4.25a1 1 0 0 0-1-1H3.25a1.25 1.25 0 0 0 0 2.5h9.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3.25A1.25 1.25 0 0 1 2 12.5V4.5M11 9.5h.01' },
+  UPI: { path: 'M4 3.5 8.5 8 4 12.5M8 3.5 12.5 8 8 12.5' },
+  Card: { path: 'M2.75 4h10.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM1.75 6.75h12.5M4.25 9.5h2.5' },
+  NetBanking: { path: 'M2 6.25 8 3l6 3.25zM3.75 7.5v4.25M6.5 7.5v4.25M9.5 7.5v4.25M12.25 7.5v4.25M2 13.25h12' },
+  Wallet: { path: 'M12.5 5.5V4.25a1 1 0 0 0-1-1H3.25a1.25 1.25 0 0 0 0 2.5h9.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3.25A1.25 1.25 0 0 1 2 12.5V4.5M11 9.5h.01' },
   // gateways
-  Kestrel: { color: '#c2410c', path: 'M1.5 6.5C4 6 6.5 6.75 8 9c1.5-2.25 4-3 6.5-2.5M8 9l-1.25 3.5M8 9l1.25 3.5' },
-  Nimbus: { color: '#0891b2', path: 'M4.75 12.25a3 3 0 0 1-.35-5.98 4 4 0 0 1 7.75-.52 3.25 3.25 0 0 1-.4 6.5z' },
-  Aurora: { color: '#7e22ce', path: 'M2 12a6 6 0 0 1 12 0M5 12a3 3 0 0 1 6 0M8 12h.01' },
+  Kestrel: { path: 'M1.5 6.5C4 6 6.5 6.75 8 9c1.5-2.25 4-3 6.5-2.5M8 9l-1.25 3.5M8 9l1.25 3.5' },
+  Nimbus: { path: 'M4.75 12.25a3 3 0 0 1-.35-5.98 4 4 0 0 1 7.75-.52 3.25 3.25 0 0 1-.4 6.5z' },
+  Aurora: { path: 'M2 12a6 6 0 0 1 12 0M5 12a3 3 0 0 1 6 0M8 12h.01' },
 };
-
-export const brandColor = (name: string) => BRANDS[name]?.color;
 
 /** A small brand tile (decorative — the name always sits beside it). */
 export function BrandMark({ name, size = 18 }: { name: string; size?: number }) {
@@ -90,8 +88,8 @@ export function BrandMark({ name, size = 18 }: { name: string; size?: number }) 
   if (!b) return null;
   const glyph = Math.round(size * 0.68);
   return (
-    <span className="brand-badge" style={{ '--b': b.color, width: size, height: size, borderRadius: Math.max(4, size * 0.28) } as CSSProperties} aria-hidden>
-      <svg width={glyph} height={glyph} viewBox="0 0 16 16" fill="none" stroke="#fff" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" focusable="false">
+    <span className="brand-badge" style={{ width: size, height: size, borderRadius: Math.max(4, size * 0.28) }} aria-hidden>
+      <svg width={glyph} height={glyph} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" focusable="false">
         <path d={b.path} />
       </svg>
     </span>
@@ -111,6 +109,19 @@ export function Icon({ name, size = 16, className, style, label }: { name: IconN
       role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true} focusable="false"
     >
       <path d={PATHS[name] ?? PATHS.circle} />
+    </svg>
+  );
+}
+
+/**
+ * WebMorph mark: a solid hexagon in the active accent with a morphing zig-zag cut out of it.
+ * The cut-out is drawn in the page background colour so it reads as negative space in both themes.
+ */
+export function LogoMark({ size = 24 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden focusable="false" className="logo-mark">
+      <path d="M12 1.6 21.2 6.8v10.4L12 22.4 2.8 17.2V6.8z" fill="var(--accent-fill)" />
+      <path d="M6.9 9.1l2.3 5.9 2.8-4.6 2.8 4.6 2.3-5.9" fill="none" stroke="var(--bg)" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

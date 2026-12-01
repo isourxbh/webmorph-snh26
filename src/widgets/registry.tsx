@@ -7,7 +7,7 @@ import { correlateEvents, describeCluster, detectOnset, findRootCauses, type Clu
 import type { IntentId } from '../engine/intents';
 import type { Entities } from '../engine/entities';
 import type { Variant } from '../engine/planner';
-import { BarList, DataTable, DonutChart, Empty, GaugeKpi, Kpi, KpiRow, LineChart, Pill, RadialGauge, RowFills, VerticalBarChart, type DonutSlice, type TipRow, type Tone } from './primitives';
+import { BarList, DataTable, DonutChart, Empty, HatchBar, Kpi, KpiRow, LineChart, Pill, RadialGauge, RowFills, VerticalBarChart, type DonutSlice, type TipRow, type Tone } from './primitives';
 import { BrandMark, BrandName, Icon } from '../components/Icons';
 import { OTHER, seriesColor, severityColor } from './palette';
 
@@ -112,16 +112,28 @@ function downloadCsv(name: string, rows: (string | number)[][]) {
 
 type W = (p: WidgetProps) => ReactNode;
 
+/** Hatched bar against the previous period: fills to cur/prev, with a marker where the previous period ended. */
+const vsPrevious = (cur: number, prev: number | undefined, fmt: (n: number) => string, label: string) => {
+  if (!prev) return undefined;
+  const top = Math.max(cur, prev);
+  return { value: cur / top, marker: prev / top, caption: `Previous ${fmt(prev)}`, label: `${label}: ${fmt(cur)} against ${fmt(prev)} in the previous period` };
+};
+const SUCCESS_TARGET = 0.95;
+const LATENCY_SLO = 1500;
+
 const kpiVolume: W = ({ db, scope }) => {
   const cur = summarize(useScoped(db, scope));
   const prev = previousWindow(db, scope);
-  return <Kpi label="Payment volume" value={inr(cur.volume)} sub={`${cur.count.toLocaleString()} payments`} delta={change(cur.volume, prev && summarize(prev).volume)} />;
+  const p = prev && summarize(prev).volume;
+  return <Kpi label="Payment volume" value={inr(cur.volume)} sub={`${cur.count.toLocaleString('en-IN')} payments`} delta={change(cur.volume, p)}
+    progress={vsPrevious(cur.volume, p, inr, 'Payment volume')} />;
 };
 const kpiSuccess: W = ({ db, scope }) => {
   const cur = summarize(useScoped(db, scope));
   const prev = previousWindow(db, scope);
-  return <GaugeKpi label="success" value={cur.successRate} delta={change(cur.successRate, prev && summarize(prev).successRate)}
-    sub={`${cur.failed.toLocaleString('en-IN')} failed of ${cur.count.toLocaleString('en-IN')}`} />;
+  return <Kpi label="Success rate" value={pct(cur.successRate)} tone={cur.successRate < SUCCESS_TARGET ? 'bad' : 'good'}
+    delta={change(cur.successRate, prev && summarize(prev).successRate)} sub={`${cur.failed.toLocaleString('en-IN')} failed`}
+    progress={{ value: cur.successRate, marker: SUCCESS_TARGET, caption: `Target ${pct(SUCCESS_TARGET, 0)}`, label: `Success rate ${pct(cur.successRate)} against a ${pct(SUCCESS_TARGET, 0)} target` }} />;
 };
 const kpiFailed: W = ({ db, scope }) => {
   const cur = summarize(useScoped(db, scope));
@@ -131,12 +143,15 @@ const kpiFailed: W = ({ db, scope }) => {
 const kpiRevenue: W = ({ db, scope }) => {
   const cur = summarize(useScoped(db, scope));
   const prev = previousWindow(db, scope);
-  return <Kpi label="Net revenue" value={inr(cur.revenue)} delta={change(cur.revenue, prev && summarize(prev).revenue)} />;
+  const p = prev && summarize(prev).revenue;
+  return <Kpi label="Net revenue" value={inr(cur.revenue)} delta={change(cur.revenue, p)} sub={`${(cur.count - cur.failed).toLocaleString('en-IN')} paid`} progress={vsPrevious(cur.revenue, p, inr, 'Net revenue')} />;
 };
 const kpiLatency: W = ({ db, scope }) => {
   const cur = summarize(useScoped(db, scope));
   const prev = previousWindow(db, scope);
-  return <Kpi label="Avg auth latency" value={`${Math.round(cur.avgLatency)} ms`} tone={cur.avgLatency > 900 ? 'warn' : 'neutral'} delta={change(cur.avgLatency, prev && summarize(prev).avgLatency)} invert />;
+  const used = cur.avgLatency / LATENCY_SLO;
+  return <Kpi label="Avg auth latency" value={`${Math.round(cur.avgLatency)} ms`} tone={cur.avgLatency > 900 ? 'warn' : 'neutral'} delta={change(cur.avgLatency, prev && summarize(prev).avgLatency)} invert
+    progress={{ value: used, warn: used > 0.8, caption: `${pct(used, 0)} of ${LATENCY_SLO / 1000} s SLO`, label: `Average latency uses ${pct(used, 0)} of the ${LATENCY_SLO} ms budget` }} />;
 };
 const kpiRefunds: W = ({ db, scope }) => {
   const list = db.refunds.filter((r) => r.status === 'pending' && (!scope.merchants?.length || scope.merchants.includes(r.merchant)));
@@ -155,7 +170,7 @@ const kpiRisk: W = ({ db, scope }) => {
 const volumeTrend: W = ({ db, scope, variant }) => {
   const tx = useScoped(db, scope);
   const { s, labels, tips } = windowSeries(tx, scope, db.now);
-  return <LineChart title="Volume" values={s.map((b) => b.volume)} labels={labels} tips={tips} format={inr} color="var(--c-indigo)" text={variant === 'text'} height={variant === 'compact' ? 90 : 130} />;
+  return <LineChart title="Volume" values={s.map((b) => b.volume)} labels={labels} tips={tips} format={inr} color="var(--accent-fill)" text={variant === 'text'} height={variant === 'compact' ? 90 : 150} />;
 };
 
 const failureTrend: W = ({ db, scope, variant }) => {
@@ -163,14 +178,14 @@ const failureTrend: W = ({ db, scope, variant }) => {
   const { s, labels, tips } = windowSeries(tx, scope, db.now);
   const { onset } = useRootCause(db, scope);
   const idx = onset ? s.findIndex((b, i) => onset >= b.t && (i === s.length - 1 || onset < s[i + 1].t)) : -1;
-  return <LineChart title="Failure rate" values={s.map((b) => b.failRate)} labels={labels} tips={tips} format={(v) => pct(v)} color="var(--c-rose)" text={variant === 'text'}
-    height={variant === 'compact' ? 90 : 130} marker={idx >= 0 ? { index: idx, label: `spike began ${timeOf(onset!)}` } : undefined} />;
+  return <LineChart title="Failure rate" values={s.map((b) => b.failRate)} labels={labels} tips={tips} format={(v) => pct(v)} color="var(--bad)" text={variant === 'text'}
+    height={variant === 'compact' ? 90 : 150} marker={idx >= 0 ? { index: idx, label: `spike began ${timeOf(onset!)}` } : undefined} />;
 };
 
 const methodMix: W = ({ db, scope, variant }) => {
   const tx = useScoped(db, scope);
   const groups = groupBy(tx, (t) => t.method).sort((a, b) => b.count - a.count);
-  return <DonutChart title="Payment method mix" text={variant === 'text'} size={variant === 'compact' ? 150 : 184}
+  return <DonutChart title="Payment method mix" text={variant === 'text'} size={variant === 'compact' ? 150 : 196}
     centerValue={tx.length.toLocaleString('en-IN')} centerLabel="payments" labelHeader="Method" valueHeader="Payments" extra={['Volume', 'Success rate']}
     slices={groups.map((g) => ({ key: g.key, label: g.key, value: g.count, color: seriesColor(g.key), rows: segRows(g, g.count / Math.max(1, tx.length)) }))} />;
 };
@@ -179,7 +194,7 @@ const regionBreakdown: W = ({ db, scope, variant }) => {
   const tx = useScoped(db, scope);
   const total = summarize(tx).volume || 1;
   const groups = groupBy(tx, (t) => t.region).sort((a, b) => b.volume - a.volume);
-  return <VerticalBarChart title="Volume by region" text={variant === 'text'} valueHeader="Volume" height={variant === 'compact' ? 136 : 172}
+  return <VerticalBarChart title="Volume by region" text={variant === 'text'} valueHeader="Volume" height={variant === 'compact' ? 160 : 220}
     items={groups.map((g) => ({ key: g.key, label: g.key, value: g.volume, display: inr(g.volume), color: seriesColor(g.key), rows: segRows(g, g.volume / total) }))} />;
 };
 
@@ -213,7 +228,7 @@ const topMerchants: W = ({ db, scope, variant, goIntent }) => {
   const groups = groupBy(useScoped(db, { ...scope, merchants: undefined }), (t) => t.merchant).sort((a, b) => b.revenue - a.revenue).slice(0, 6);
   if (variant === 'text') return <DataTable columns={['Merchant', 'Revenue', 'Success']} rows={groups.map((g) => [g.key, inr(g.revenue), pct(g.successRate)])} />;
   return <RowFills header={['Merchant', variant === 'compact' ? 'Revenue' : 'Success · Net revenue']} items={groups.map((g) => ({
-    key: g.key, label: <BrandName name={g.key} size={20} />, value: g.revenue, display: inr(g.revenue), color: seriesColor(g.key),
+    key: g.key, label: <BrandName name={g.key} size={20} />, value: g.revenue, display: inr(g.revenue), color: 'var(--accent-fill)',
     secondary: variant === 'compact' ? undefined : pct(g.successRate), title: `Open merchant health for ${g.key}`,
     onClick: () => goIntent('merchant_health', `How is ${g.key} doing?`),
   }))} />;
@@ -246,7 +261,7 @@ const errorCodes: W = ({ db, scope, variant }) => {
     items.push({ key: 'OTHER', label: 'Other', head: `Other (${rest.length} codes)`, note: rest.map((g) => g.key).join(', '), value: n,
       display: n.toLocaleString('en-IN'), color: OTHER, rows: rows(n, rest.reduce((a, g) => a + g.volume, 0)) });
   }
-  return <VerticalBarChart title="Error codes" text={variant === 'text'} valueHeader="Failures" height={variant === 'compact' ? 136 : 172} items={items} />;
+  return <VerticalBarChart title="Error codes" text={variant === 'text'} valueHeader="Failures" height={variant === 'compact' ? 160 : 220} items={items} />;
 };
 
 const recentTx: W = ({ db, scope, variant }) => {
@@ -262,10 +277,10 @@ const EVENT_FOCUS: Partial<Record<IntentId, RegExp>> = {
   reconcile_settlements: /settle|nimbus|ledger/i,
   review_fraud: /risk|velocity|fraud|block|CUS-/i,
 };
-const alertsFeed: W = ({ db, intent, scope }) => {
+const alertsFeed: W = ({ db, intent, scope, variant }) => {
   const from = Math.min(scope.from ?? db.now - DAY, db.now - DAY);
   const focus = EVENT_FOCUS[intent];
-  const list = db.events.filter((e) => (focus ? focus.test(`${e.title} ${e.detail} ${e.source}`) : e.ts >= from)).slice(0, 7);
+  const list = db.events.filter((e) => (focus ? focus.test(`${e.title} ${e.detail} ${e.source}`) : e.ts >= from)).slice(0, variant === 'compact' ? 4 : 7);
   return (
     <ol className="timeline">
       {list.map((e) => (
@@ -483,10 +498,10 @@ const revenueBreakdown: W = ({ db, scope, variant }) => {
   const tx = useScoped(db, scope);
   const total = summarize(tx).revenue || 1;
   const all = groupBy(tx, (t) => t[dim]).sort((a, b) => b.revenue - a.revenue);
-  // Merchants: the top seven keep their brand colour, the long tail folds into a grey "Other".
-  const top = dim === 'merchant' ? all.slice(0, 7) : all, rest = all.slice(top.length);
+  // Merchants: the top six get one tone each, the long tail folds into a grey "Other".
+  const top = dim === 'merchant' ? all.slice(0, 6) : all, rest = all.slice(top.length);
   const brand = dim === 'merchant' || dim === 'gateway';
-  const slices: DonutSlice[] = top.map((g) => ({ key: g.key, label: g.key, value: g.revenue, color: seriesColor(g.key), brand, rows: segRows(g, g.revenue / total, 'revenue') }));
+  const slices: DonutSlice[] = top.map((g, i) => ({ key: g.key, label: g.key, value: g.revenue, color: seriesColor(g.key, i), brand, rows: segRows(g, g.revenue / total, 'revenue') }));
   if (rest.length) {
     const o = summarize(rest.flatMap((g) => g.list));
     slices.push({ key: 'Other', label: `Other (${rest.length})`, value: o.revenue, color: OTHER, note: rest.map((g) => g.key).join(', '), rows: segRows(o, o.revenue / total, 'revenue') });
@@ -652,6 +667,9 @@ const merchantProfile: W = ({ db, scope, refine }) => {
   const disputes = db.disputes.filter((d) => d.merchant === m && (d.status === 'open' || d.status === 'evidence')).length;
   const refunds = db.refunds.filter((r) => r.merchant === m && r.status === 'pending').length;
   const health = s.successRate > 0.96 && disputes < 3 ? 'healthy' : s.successRate > 0.92 ? 'degraded' : 'down';
+  const platform = summarize(applyScope(db.transactions, { ...scope, merchants: undefined }, { ignoreStatus: true })).revenue || 1;
+  const rank = groupBy(applyScope(db.transactions, { ...scope, merchants: undefined }, { ignoreStatus: true }), (t) => t.merchant)
+    .sort((a, b) => b.revenue - a.revenue).findIndex((g) => g.key === m) + 1;
   return (
     <div className="stack">
       <div className="row gap"><BrandMark name={m} size={30} /><h3 className="merchant-name">{m}</h3><StatusPill s={health} /></div>
@@ -661,6 +679,10 @@ const merchantProfile: W = ({ db, scope, refine }) => {
         <Kpi label="Open disputes" value={String(disputes)} tone={disputes ? 'warn' : 'neutral'} />
         <Kpi label="Pending refunds" value={String(refunds)} />
       </KpiRow>
+      <div>
+        <HatchBar value={s.revenue / platform} label={`${m} earns ${pct(s.revenue / platform)} of platform revenue`} caption="" />
+        <div className="kpi-sub"><span className="num">{pct(s.revenue / platform)} of platform revenue</span><span className="num">rank #{rank} of {db.merchants.length}</span></div>
+      </div>
     </div>
   );
 };
@@ -715,6 +737,82 @@ const comparison: W = ({ db, scope, entities, variant }) => {
   );
 };
 
+// ---------- step summaries (four metrics in a strip) ----------
+
+const disputeSummary: W = ({ db, scope }) => {
+  const mine = db.disputes.filter((d) => !scope.merchants?.length || scope.merchants.includes(d.merchant));
+  const open = mine.filter((d) => d.status === 'open' || d.status === 'evidence');
+  const soon = open.filter((d) => d.dueTs - db.now < 3 * DAY).length;
+  const won = mine.filter((d) => d.status === 'won').length, lost = mine.filter((d) => d.status === 'lost').length;
+  return (
+    <KpiRow>
+      <Kpi label="Open disputes" value={String(open.length)} tone={open.length ? 'warn' : 'good'} />
+      <Kpi label="Due within 3 days" value={String(soon)} tone={soon ? 'bad' : 'neutral'} />
+      <Kpi label="Amount at risk" value={inr(open.reduce((a, d) => a + d.amount, 0))} />
+      <Kpi label="Win rate" value={won + lost ? pct(won / (won + lost), 0) : '—'} sub={`${won} won · ${lost} lost`} />
+    </KpiRow>
+  );
+};
+
+const refundSummary: W = ({ db, scope }) => {
+  const pending = db.refunds.filter((r) => r.status === 'pending' && (!scope.merchants?.length || scope.merchants.includes(r.merchant)));
+  const oldest = pending.reduce((a, r) => Math.min(a, r.requestedTs), db.now);
+  return (
+    <KpiRow>
+      <Kpi label="Pending refunds" value={String(pending.length)} tone={pending.length > 10 ? 'warn' : 'neutral'} />
+      <Kpi label="Amount pending" value={inr(pending.reduce((a, r) => a + r.amount, 0))} />
+      <Kpi label="Flagged for review" value={String(pending.filter((r) => r.flagged).length)} tone={pending.some((r) => r.flagged) ? 'warn' : 'good'} />
+      <Kpi label="Oldest request" value={pending.length ? ago(oldest, db.now) : '—'} />
+    </KpiRow>
+  );
+};
+
+const riskSummary: W = ({ db, scope }) => {
+  const risky = useScoped(db, scope).filter((t) => t.riskScore >= 80);
+  const open = risky.filter((t) => !db.blockedCustomers.includes(t.customerId));
+  return (
+    <KpiRow>
+      <Kpi label="High-risk payments" value={String(open.length)} tone={open.length ? 'warn' : 'good'} />
+      <Kpi label="Customers involved" value={String(new Set(open.map((t) => t.customerId)).size)} />
+      <Kpi label="Blocked customers" value={String(db.blockedCustomers.length)} />
+      <Kpi label="Avg risk score" value={risky.length ? String(Math.round(risky.reduce((a, t) => a + t.riskScore, 0) / risky.length)) : '—'} />
+    </KpiRow>
+  );
+};
+
+const revenueSummary: W = ({ db, scope }) => {
+  const cur = summarize(useScoped(db, scope));
+  const prev = previousWindow(db, scope);
+  const p = prev && summarize(prev);
+  const paid = cur.count - cur.failed;
+  return (
+    <KpiRow>
+      <Kpi label="Net revenue" value={inr(cur.revenue)} delta={change(cur.revenue, p?.revenue)} />
+      <Kpi label="Payment volume" value={inr(cur.volume)} delta={change(cur.volume, p?.volume)} />
+      <Kpi label="Payments" value={cur.count.toLocaleString('en-IN')} delta={change(cur.count, p?.count)} />
+      <Kpi label="Avg ticket" value={inr(paid ? cur.revenue / paid : 0)} />
+    </KpiRow>
+  );
+};
+
+/** Merchant health · Profile: what just happened for this merchant. */
+const merchantActivity: W = ({ db, scope, variant }) => {
+  const m = scope.merchants?.[0];
+  if (!m) return <Empty>Choose a merchant to see its latest payments.</Empty>;
+  const list = db.transactions.filter((t) => t.merchant === m).slice(0, 40);
+  const hour = list.filter((t) => db.now - t.ts < 3_600_000);
+  return (
+    <div className="stack">
+      <div className="activity-head small muted">
+        <span><strong className="num">{hour.length}</strong> payments in the last hour</span>
+        <span><strong className="num">{hour.filter((t) => t.status === 'failed').length}</strong> failed</span>
+      </div>
+      <DataTable maxRows={variant === 'compact' ? 4 : 5} columns={['Time', 'Method', 'Amount', 'Status']}
+        rows={list.map((t) => [timeOf(t.ts), <BrandName name={t.method} />, inr(t.amount), <StatusPill s={t.status} />])} />
+    </div>
+  );
+};
+
 export const WIDGETS: Record<string, W> = {
   kpi_volume: kpiVolume, kpi_success: kpiSuccess, kpi_failed: kpiFailed, kpi_revenue: kpiRevenue, kpi_latency: kpiLatency,
   kpi_refunds: kpiRefunds, kpi_disputes: kpiDisputes, kpi_risk: kpiRisk,
@@ -725,4 +823,6 @@ export const WIDGETS: Record<string, W> = {
   settlement_mismatches: settlementMismatches, closeout, revenue_breakdown: revenueBreakdown, report_export: reportExport,
   dispute_deadlines: disputeDeadlines, dispute_workbench: disputeWorkbench, refund_review: refundReview, refund_bulk: refundBulk,
   risk_clusters: riskClusters, fraud_actions: fraudActions, merchant_profile: merchantProfile, routing_control: routingControl, comparison,
+  dispute_summary: disputeSummary, refund_summary: refundSummary, risk_summary: riskSummary, revenue_summary: revenueSummary,
+  merchant_activity: merchantActivity,
 };

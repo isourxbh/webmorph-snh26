@@ -1,6 +1,6 @@
 import type { Scope } from '../data/query';
 import { startOfDay, todayWindow } from '../data/generate';
-import { CATALOG, DASHBOARD_WIDGETS, META, type WidgetKind } from './catalog';
+import { AREA_BY_ID, CATALOG, DASHBOARD_WIDGETS, META, SUBSUMES, SUMMARY_WIDGETS, type WidgetKind } from './catalog';
 import { INTENTS, type IntentId } from './intents';
 import type { Entities, Urgency } from './entities';
 import type { Density, UIContext } from './context';
@@ -20,6 +20,8 @@ export interface PlannedWidget {
   primary: boolean;
   /** Paired side by side with a neighbouring chart: takes half of the row. */
   half?: boolean;
+  /** KPI cards that share a row evenly (e.g. three cards in a four-column row): fraction of the row. */
+  share?: number;
   /** Only for widgets in the Hidden tray: who hid it, and why. */
   hiddenBy?: 'user' | 'auto';
   hiddenWhy?: string;
@@ -38,7 +40,7 @@ export interface LayoutPlan {
   label: string;
   verb: string;
   icon: string;
-  mode: 'dashboard' | 'workflow';
+  mode: 'dashboard' | 'workflow' | 'custom';
   stages: PlannedStage[];
   supporting: PlannedWidget[];
   tray: PlannedWidget[];
@@ -60,7 +62,7 @@ export interface PlanInput {
   now: number;
 }
 
-const GROUP_WIDGETS = new Set(['impact_summary', 'merchant_profile']);
+const GROUP_WIDGETS = new Set(['impact_summary', 'merchant_profile', ...SUMMARY_WIDGETS]);
 
 const ENTITY_TAGS = (e: Entities): string[] => {
   const s = e.scope, tags: string[] = [];
@@ -90,7 +92,7 @@ export function resolveScope(intent: IntentId, e: Entities, now: number): { scop
 }
 
 function columnsFor(ctx: UIContext, mode: LayoutPlan['mode']): number {
-  let c = ctx.device === 'mobile' ? 1 : ctx.device === 'tablet' ? 2 : mode === 'dashboard' ? 4 : 3;
+  let c = ctx.device === 'mobile' ? 1 : ctx.device === 'tablet' ? 2 : mode === 'workflow' ? 3 : 4;
   if (ctx.a11y.largeText) c = Math.max(1, c - 1);
   return c;
 }
@@ -138,7 +140,7 @@ export function scoreWidget(id: string, intent: IntentId, e: Entities, ctx: UICo
 const plan1 = (w: PlannedWidget, cols: number) => (w.kind === 'kpi' ? 1 : cols);
 
 /** Charts that read well at half width. */
-const PAIRABLE = new Set(['method_mix', 'region_breakdown', 'error_codes', 'top_merchants', 'volume_trend', 'failure_trend', 'revenue_breakdown']);
+const PAIRABLE = new Set(['method_mix', 'region_breakdown', 'error_codes', 'top_merchants', 'volume_trend', 'failure_trend', 'revenue_breakdown', 'merchant_profile', 'merchant_activity']);
 
 /**
  * Bento pairing: consecutive full-width charts in a stage sit side by side instead of stacking
@@ -162,24 +164,38 @@ export function pairCharts(ws: PlannedWidget[], cols: number): { widgets: Planne
 const auto = (w: PlannedWidget, why: string): PlannedWidget => ({ ...w, hiddenBy: 'auto', hiddenWhy: why });
 const byUser = (w: PlannedWidget): PlannedWidget => ({ ...w, hiddenBy: 'user', hiddenWhy: 'You hid this for this task' });
 
-/** Packs widgets into rows and widens the last widget of each row so no row leaves a gap. */
+/**
+ * Packs widgets into rows with no gaps. A single-number KPI is never stretched across a row:
+ * KPI-only rows share the row evenly, a lone KPI lets the next card join its row, and any
+ * leftover space goes to the last non-KPI card in the row.
+ */
 export function fillRows(ws: PlannedWidget[], cols: number): PlannedWidget[] {
-  const out = ws.map((w) => ({ ...w, span: Math.min(w.span, cols) }));
-  let used = 0, rowStart = 0;
-  out.forEach((w, i) => {
-    if (used + w.span > cols) {
-      out[i - 1].span += cols - used;
-      used = 0; rowStart = i;
+  const out = ws.map((w) => ({ ...w, span: Math.min(w.span, cols), share: undefined as number | undefined }));
+  const rows: PlannedWidget[][] = [];
+  let row: PlannedWidget[] = [], used = 0;
+  for (const w of out) {
+    if (row.length && used + w.span > cols) {
+      const left = cols - used;
+      if (row.length === 1 && row[0].kind === 'kpi' && w.kind !== 'kpi' && left >= 2) w.span = left;
+      else { rows.push(row); row = []; used = 0; }
     }
+    row.push(w);
     used += w.span;
-  });
-  if (out.length && used < cols && !(out.slice(rowStart).every((w) => w.kind === 'kpi') && out.length > rowStart + 1)) out[out.length - 1].span += cols - used;
+  }
+  if (row.length) rows.push(row);
+  for (const r of rows) {
+    const left = cols - r.reduce((x, w) => x + w.span, 0);
+    if (left <= 0) continue;
+    if (r.every((w) => w.kind === 'kpi')) { if (r.length > 1) r.forEach((w) => { w.share = 1 / r.length; }); }
+    else [...r].reverse().find((w) => w.kind !== 'kpi')!.span += left;
+  }
   return out;
 }
 
 export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): LayoutPlan {
   const def = INTENTS[intent];
-  const mode: LayoutPlan['mode'] = def.stages.length ? 'workflow' : 'dashboard';
+  const mode: LayoutPlan['mode'] = intent === 'custom_view' ? 'custom' : def.stages.length ? 'workflow' : 'dashboard';
+  const stepView = mode === 'workflow' && (ctx.device === 'mobile' || (ctx.stepView ?? 'step') === 'step');
   const urgency: Urgency = ctx.urgencyOverride ?? entities.urgency;
   const cols = columnsFor(ctx, mode);
   const hidden = new Set(learned.hidden[intent] ?? []);
@@ -201,7 +217,9 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
   let supporting: PlannedWidget[] = [];
   const tray: PlannedWidget[] = [];
 
-  if (mode === 'dashboard') {
+  if (mode === 'custom') {
+    stages = planCustom(entities, cols, hidden, make, tray, decisions);
+  } else if (mode === 'dashboard') {
     const ids = DASHBOARD_WIDGETS.filter((id) => !hidden.has(id));
     const scored = ids.map((id) => make(id, false, false));
     // Pinned first, KPI strip next, then everything else by learned relevance.
@@ -244,13 +262,15 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
       decisions.push('Urgent: moved the action step first and kept only the key widget of each other step');
     }
 
-    const inStages = new Set(stages.flatMap((s) => s.widgets.map((w) => w.id)));
+    const inStages = new Set(stages.flatMap((s) => s.widgets.flatMap((w) => [w.id, ...(SUBSUMES[w.id] ?? [])])));
     const candidates = CATALOG.filter((w) => !inStages.has(w.id) && !tray.some((t) => t.id === w.id) && !def.stages.some((s) => s.widgets.includes(w.id)))
       .map((w) => make(w.id, false, false))
       .filter((w) => !hidden.has(w.id))
       .sort((a, b) => b.score - a.score);
     const deviceCap = ctx.device === 'desktop' ? 5 : ctx.device === 'tablet' ? 3 : 0;
     let cap = learned.supportCap[intent] ?? deviceCap;
+    // Step view shows one short step at a time, so the rail stays short too.
+    if (stepView) cap = Math.min(cap, 3);
     if (ctx.device === 'mobile') cap = 0;
     if (ctx.a11y.largeText) cap = Math.max(0, cap - 1);
     if (urgency === 2) cap = 0; else if (urgency === 1) cap = Math.min(cap, 2);
@@ -260,6 +280,9 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
       ? (ctx.device === 'mobile' ? 'No side panel on a small screen' : urgency === 2 ? 'Side panel removed for an urgent request' : 'Side panel turned off by your feedback')
       : `Not needed by any step; ranked below the ${supporting.length} supporting widgets`;
     candidates.filter((w) => !supporting.includes(w)).forEach((w) => tray.push(auto(w, why)));
+    stages.flatMap((st) => st.widgets.flatMap((w) => SUBSUMES[w.id] ?? []))
+      .filter((id) => META[id] && !tray.some((t) => t.id === id) && !stages.some((st) => st.widgets.some((w) => w.id === id)))
+      .forEach((id) => tray.push(auto(make(id, false, false), 'Already shown in this step’s summary strip')));
     decisions.push(supporting.length
       ? `Kept ${supporting.length} supporting widgets ranked by relevance; ${tray.length} others moved to the tray`
       : `No supporting widgets (${ctx.device === 'mobile' ? 'small screen' : urgency ? 'urgent request' : 'your preference'}); ${tray.length} widgets in the tray`);
@@ -279,11 +302,11 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
   if (ctx.densityOverride) density = ctx.densityOverride;
   if (density !== def.density) decisions.push(`Density set to ${density}${ctx.densityOverride ? ' (your choice)' : urgency === 2 ? ' for faster scanning under pressure' : ctx.a11y.largeText ? ' for large text' : ' for touch'}`);
 
-  const navigation: LayoutPlan['navigation'] = mode === 'dashboard' ? 'none' : ctx.device === 'mobile' ? 'stepper-bottom' : 'stepper-top';
-  const oneStageAtATime = mode === 'workflow' && (ctx.device === 'mobile' || (ctx.stepView ?? 'step') === 'step');
+  const navigation: LayoutPlan['navigation'] = mode !== 'workflow' ? 'none' : ctx.device === 'mobile' ? 'stepper-bottom' : 'stepper-top';
+  const oneStageAtATime = stepView;
   if (oneStageAtATime) decisions.push(ctx.device === 'mobile'
     ? 'Small screen: one step at a time with thumb-reachable navigation'
-    : 'Step view: one step at a time with Previous / Next (switch to “All steps” to scroll everything)');
+    : 'Step view: one step at a time with Previous / Next and at most 3 side cards (switch to “All steps” to scroll everything)');
   if (ctx.a11y.screenReader) decisions.push('Screen-reader mode: charts rendered as accessible data tables');
   if (ctx.a11y.largeText) decisions.push(`Large text: reduced to ${cols} column${cols > 1 ? 's' : ''}`);
   const pinnedCount = (learned.pinned[intent] ?? []).length;
@@ -296,4 +319,48 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
     intent, label: def.label, verb: def.verb, icon: def.icon, mode, stages, supporting, tray,
     columns: cols, density, urgency, navigation, oneStageAtATime, scope, headline, decisions,
   };
+}
+
+/**
+ * Custom workspace: scores every widget in the catalog against the topics and words in the request
+ * (plus the usual entity/feedback terms), keeps the 4–8 best and packs them into a bento grid.
+ */
+function planCustom(entities: Entities, cols: number, hidden: Set<string>, make: (id: string, primary: boolean, alone: boolean) => PlannedWidget,
+  tray: PlannedWidget[], decisions: string[]): PlannedStage[] {
+  const focus = entities.focus ?? { areas: [], terms: [] };
+  const areas = focus.areas.map((id) => AREA_BY_ID[id]).filter(Boolean);
+  const asked = new Map<string, { label: string; primary: boolean }>();
+  areas.forEach((a) => a.widgets.forEach((id, i) => { if (!asked.has(id)) asked.set(id, { label: a.label, primary: i === 0 }); }));
+  const families = new Set(areas.map((a) => a.family));
+
+  const pool = CATALOG.filter((m) => (m.dashboard || asked.has(m.id)) && !SUMMARY_WIDGETS.has(m.id) && !hidden.has(m.id));
+  const scored = pool.map((m) => {
+    const w = make(m.id, false, false);
+    const extra: PlannedWidget['reasons'] = [];
+    const a = asked.get(m.id);
+    if (a) extra.push({ label: `you asked for “${a.label.toLowerCase()}”`, delta: a.primary ? 30 : 18 });
+    const words = m.title.toLowerCase().split(/[^a-z]+/).filter((x) => x.length >= 4);
+    const hits = focus.terms.filter((t) => words.some((x) => x.startsWith(t) || t.startsWith(x))).length;
+    if (hits) extra.push({ label: `title matches your words (${hits})`, delta: hits * 6 });
+    const related = m.tags.filter((t) => families.has(t)).length;
+    if (related && !a) extra.push({ label: 'related to what you asked', delta: related * 3 });
+    return { ...w, score: w.score + extra.reduce((x, r) => x + r.delta, 0), reasons: [...extra, ...w.reasons] };
+  }).sort((x, y) => y.score - x.score);
+
+  const pick: PlannedWidget[] = [];
+  for (const w of scored) if (asked.get(w.id)?.primary) pick.push(w);
+  for (const w of scored) if (!pick.includes(w) && asked.has(w.id) && pick.length < 8) pick.push(w);
+  for (const w of scored) if (!pick.includes(w) && pick.length < 4) pick.push(w);
+
+  const kpis = pick.filter((w) => w.kind === 'kpi');
+  const others = pick.filter((w) => w.kind !== 'kpi')
+    .sort((x, y) => Number(!!asked.get(y.id)?.primary) - Number(!!asked.get(x.id)?.primary) || y.score - x.score);
+  const ordered = [...kpis, ...others].map((w) => ({ ...w, span: w.kind === 'kpi' ? 1 : Math.min(2, cols) }));
+  scored.filter((w) => !pick.includes(w)).forEach((w) => tray.push(auto(w, 'Not part of the workspace you asked for')));
+
+  decisions.push(areas.length
+    ? `Built a custom workspace from what you asked for: ${areas.map((a) => a.label).join(', ')}`
+    : 'Built a custom workspace from the best-matching widgets');
+  decisions.push(`Scored all ${CATALOG.length} widgets against your words and filters; kept the ${pick.length} best and packed them into a bento grid`);
+  return [{ id: 'custom', label: 'Workspace', hint: '', actionable: false, widgets: fillRows(ordered, cols) }];
 }

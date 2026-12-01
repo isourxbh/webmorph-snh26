@@ -8,7 +8,8 @@ export type IntentId =
   | 'review_fraud'
   | 'merchant_health'
   | 'gateway_health'
-  | 'compare';
+  | 'compare'
+  | 'custom_view';
 
 export interface Stage {
   id: string;
@@ -79,7 +80,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     phrases: { 'how much': 1.5, 'how are we doing': 2 },
     tags: ['revenue', 'volume', 'trend', 'merchants', 'methods', 'regions'],
     stages: [
-      { id: 'trend', label: 'Trend', hint: 'Where revenue is heading', widgets: ['kpi_revenue', 'kpi_volume', 'volume_trend'] },
+      { id: 'trend', label: 'Trend', hint: 'Where revenue is heading', widgets: ['revenue_summary', 'volume_trend'] },
       { id: 'breakdown', label: 'Breakdown', hint: 'What it is made of', widgets: ['revenue_breakdown', 'method_mix', 'region_breakdown'] },
       { id: 'merchants', label: 'Top Merchants', hint: 'Who drives it', widgets: ['top_merchants'] },
       { id: 'report', label: 'Report', hint: 'Package and share', widgets: ['report_export'], actionable: true },
@@ -92,7 +93,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     keywords: { disput: 4, chargeback: 4, evidence: 3, claim: 1.5, contest: 2, representment: 3, deadline: 1.5 },
     tags: ['disputes'],
     stages: [
-      { id: 'open', label: 'Open Disputes', hint: 'Everything awaiting a response', widgets: ['kpi_disputes', 'disputes_table'] },
+      { id: 'open', label: 'Open Disputes', hint: 'Everything awaiting a response', widgets: ['dispute_summary', 'disputes_table'] },
       { id: 'deadlines', label: 'Deadlines', hint: 'What expires first', widgets: ['dispute_deadlines'] },
       { id: 'respond', label: 'Evidence & Respond', hint: 'Attach proof and submit', widgets: ['dispute_workbench'], actionable: true },
     ],
@@ -105,7 +106,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     phrases: { 'money back': 3, 'pay back': 2 },
     tags: ['refunds'],
     stages: [
-      { id: 'queue', label: 'Refund Queue', hint: 'Pending requests', widgets: ['kpi_refunds', 'refunds_queue'] },
+      { id: 'queue', label: 'Refund Queue', hint: 'Pending requests', widgets: ['refund_summary', 'refunds_queue'] },
       { id: 'verify', label: 'Verify', hint: 'Check flagged, high-value requests', widgets: ['refund_review'] },
       { id: 'process', label: 'Process', hint: 'Approve the rest in bulk', widgets: ['refund_bulk'], actionable: true },
     ],
@@ -118,7 +119,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     phrases: { 'card testing': 4 },
     tags: ['fraud', 'risk', 'alerts'],
     stages: [
-      { id: 'signals', label: 'Risk Signals', hint: 'Unusual patterns right now', widgets: ['kpi_risk', 'risk_clusters'] },
+      { id: 'signals', label: 'Risk Signals', hint: 'Unusual patterns right now', widgets: ['risk_summary', 'risk_clusters'] },
       { id: 'context', label: 'Context', hint: 'Alerts raised by the risk engine', widgets: ['alerts_feed'] },
       { id: 'decide', label: 'Decide', hint: 'Block or allow', widgets: ['fraud_actions'], actionable: true },
     ],
@@ -131,7 +132,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     phrases: { 'how is': 1.5 },
     tags: ['merchants', 'failures', 'disputes', 'refunds'],
     stages: [
-      { id: 'profile', label: 'Profile', hint: 'At-a-glance health', widgets: ['merchant_profile'] },
+      { id: 'profile', label: 'Profile', hint: 'At-a-glance health and what just happened', widgets: ['merchant_profile', 'merchant_activity'] },
       { id: 'performance', label: 'Performance', hint: 'Volume and failures over time', widgets: ['volume_trend', 'failure_trend'] },
       { id: 'issues', label: 'Issues', hint: 'Failures, disputes and refunds', widgets: ['failed_tx', 'disputes_table', 'refunds_queue'] },
     ],
@@ -162,6 +163,13 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     defaultWindow: 24 * 7, density: 'compact',
     examples: ['Compare UPI vs Card success rate'],
   },
+  // Not keyword-detected: the detector builds it when a request names topics from several areas.
+  custom_view: {
+    id: 'custom_view', label: 'Custom workspace', verb: 'Your custom workspace', icon: 'sparkle',
+    keywords: {}, tags: [], stages: [], defaultWindow: 'today', density: 'compact',
+    examples: ['Show latency, error codes and refunds for Meridian Bank'],
+  },
 };
 
-export const INTENT_LIST = Object.values(INTENTS);
+/** The ten predefined tasks (the custom workspace is assembled on demand, never offered as a choice). */
+export const INTENT_LIST = Object.values(INTENTS).filter((d) => d.id !== 'custom_view');

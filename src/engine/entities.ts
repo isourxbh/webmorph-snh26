@@ -1,7 +1,8 @@
 import type { PaymentMethod, Region, TxStatus } from '../data/types';
 import type { Scope } from '../data/query';
 import { BANKS, GATEWAYS, MERCHANTS, startOfDay, todayWindow } from '../data/generate';
-import { levenshtein, normalise } from './text';
+import { levenshtein, matchRoot, normalise, tokenize } from './text';
+import { AREAS } from './catalog';
 
 export type Urgency = 0 | 1 | 2;
 export type CompareDim = 'method' | 'gateway' | 'region' | 'bank';
@@ -12,8 +13,12 @@ export interface Entities {
   urgencyTerms: string[];
   compare?: { dim: CompareDim; values: string[] };
   /** Human-readable chips ("Today", "Card", "Kestrel"…). */
-  mentions: { key: keyof Scope | 'urgency'; label: string; value?: string }[];
+  mentions: { key: keyof Scope | 'urgency' | 'focus'; label: string; value?: string }[];
   timeExplicit: boolean;
+  /** Things the user asked to filter by that WebMorph cannot (e.g. cash): shown, never silently dropped. */
+  ignored?: { term: string; note: string }[];
+  /** Topic areas and words named in the request; the custom workspace is built from these. */
+  focus?: { areas: string[]; terms: string[] };
 }
 
 const HOUR = 3_600_000;
@@ -33,6 +38,11 @@ const STATUS_WORDS: [RegExp, TxStatus][] = [
   [/\b(pending|stuck|processing)\b/, 'pending'],
   [/\brefunded\b/, 'refunded'],
   [/\b(successful|succeeded|completed)\b/, 'success'],
+];
+/** Payment methods this console does not track: mentioned → explained, not silently ignored. */
+const UNSUPPORTED_METHODS: RegExp[] = [
+  /\bcash[- ]on[- ]delivery\b|\bcod\b/, /\bcash\b/, /\bcheques?\b/, /\b(crypto\w*|bitcoin|btc|ethereum)\b/,
+  /\b(bnpl|buy now pay later|pay ?later)\b/, /\bdemand drafts?\b/,
 ];
 const URGENT_STRONG = /\b(urgent(ly)?|asap|emergency|critical|p0|sev ?1|immediately|right now)\b/g;
 const URGENT_WEAK = /\b(quick(ly)?|fast|now|down|outage|losing|complain\w*|spik\w*|burning)\b|!{1,}/g;
@@ -125,6 +135,15 @@ export function extractEntities(text: string, now: number): Entities {
   const methods = METHOD_WORDS.filter(([re]) => re.test(t)).map(([, m]) => m);
   if (methods.length) { scope.methods = methods; methods.forEach((m) => mentions.push({ key: 'methods', label: m, value: m })); }
 
+  const ignored: NonNullable<Entities['ignored']> = [];
+  let rest = t;
+  for (const re of UNSUPPORTED_METHODS) {
+    const m = rest.match(re);
+    if (!m) continue;
+    rest = rest.replace(re, ' '); // "cash on delivery" is reported once, not again as "cash"
+    ignored.push({ term: m[0], note: `“${m[0]}” isn't a tracked digital method — showing ${methods.length ? `${methods.join(' and ')} only` : 'all methods'}` });
+  }
+
   const regions = REGION_WORDS.filter(([re]) => re.test(t)).map(([, r]) => r);
   if (regions.length) { scope.regions = regions; regions.forEach((r) => mentions.push({ key: 'regions', label: `${r} region`, value: r })); }
 
@@ -155,5 +174,17 @@ export function extractEntities(text: string, now: number): Entities {
   const best = candidates.find(([, v]) => v.length >= 2);
   if (best) compare = { dim: best[0], values: best[1] };
 
-  return { scope, urgency, urgencyTerms: [...strong, ...weak], compare, mentions, timeExplicit: !!time };
+  const tokens = tokenize(text);
+  const areas = AREAS.filter((a) => tokens.some((tok) => a.roots.some((r) => matchRoot(tok, r) > 0))).map((a) => a.id);
+  const focus = { areas, terms: [...new Set(tokens.filter((tok) => tok.length >= 4))] };
+
+  return { scope, urgency, urgencyTerms: [...strong, ...weak], compare, mentions, timeExplicit: !!time, ...(ignored.length ? { ignored } : {}), focus };
+}
+
+/**
+ * A stable fingerprint of what a request filters by (chips, urgency, comparison, topics) — free of
+ * timestamps, so "last week" → "last month" or "card" → "upi" is a change, but re-typing the same text is not.
+ */
+export function entitySignature(e: Entities): string {
+  return JSON.stringify([e.mentions.map((m) => `${m.key}:${m.value ?? m.label}`).sort(), e.urgency, e.compare?.values ?? [], e.focus?.areas ?? []]);
 }

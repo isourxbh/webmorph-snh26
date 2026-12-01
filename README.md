@@ -11,6 +11,7 @@ navigate. This is a different structure for each task, not the same page resized
 |---|---|
 | ![Investigate workflow, dark](docs/screenshots/investigate-dark.png) | ![Investigate workflow, light](docs/screenshots/investigate-light.png) |
 | ![Compare workflow, step 2, dark](docs/screenshots/compare-dark.png) | ![Compare workflow, step 2, light](docs/screenshots/compare-light.png) |
+| ![Custom workspace, dark](docs/screenshots/custom-dark.png) | ![Custom workspace, light](docs/screenshots/custom-light.png) |
 
 ---
 
@@ -31,11 +32,11 @@ widgets that are irrelevant to the job at hand.
 
 | Rubric item (SNH-WD-02) | How WebMorph does it |
 |---|---|
-| **Intent detection** | An explainable classifier for 10 tasks. It uses typo-tolerant keyword roots, phrases, entity evidence and vocabulary it learns from you, and reports a confidence score. Below 55 % confidence, or when the only evidence is a weak typo-match, it asks you instead of guessing and says why. It also infers intent **implicitly** from what you click. |
-| **Dynamic UI generation** | A layout planner turns *intent + entities + context* into a `LayoutPlan`: workflow stages, which widgets go where, how wide each one is, which variant it uses (full, compact or text), density, column count and navigation. |
+| **Intent detection** | An explainable classifier for 10 tasks. It uses typo-tolerant keyword roots, phrases, entity evidence and vocabulary it learns from you, and reports a confidence score. Below 55 % confidence, or when the only evidence is a weak typo-match, it asks you instead of guessing and says why. A request that mixes topics from several areas ("latency, error codes and refunds for Meridian Bank") becomes a **custom workspace** instead of being forced into one of the ten tasks. It also infers intent **implicitly** from what you click. |
+| **Dynamic UI generation** | A layout planner turns *intent + entities + context* into a `LayoutPlan`: workflow stages, which widgets go where, how wide each one is, which variant it uses (full, compact or text), density, column count and navigation. For free-form requests it scores all 42 widgets against your words and filters and packs the best 4–8 into a bento grid. |
 | **Component prioritisation** | Every widget gets a relevance score made of explicit, visible reasons: task topics, what you mentioned, your 👍/👎 and pins, urgency, device and accessibility. Low scorers go to the **Hidden** drawer, grouped into *Hidden by you* and *Auto-hidden for this task* with the reason for each, so nothing is lost. Merely clicking inside a widget never reshuffles the layout. |
 | **Task-specific navigation** | The generic menu is replaced by the task's own workflow, e.g. **Failed Transactions → Root Cause → Related Events → Resolution**. On desktop, a sticky stepper with clickable step pills shows **one step at a time** with **← Previous step / Next step →**; a **Step view / All steps** toggle switches to one scrolling page. On a phone you get one step at a time with bottom navigation. |
-| **Real-time interface transformation** | A live intent preview updates as you type, with optional *live morph*. Layout changes animate with the View Transitions API (skipped when reduced motion is on). Removing a filter chip re-plans the page instantly. |
+| **Real-time interface transformation** | A live intent preview updates as you type, with optional *live morph*, which re-plans when the task **or any filter or time window** changes ("last week" → "last month", "card" → "upi"). Layout changes animate with the View Transitions API (skipped when reduced motion is on). Removing a filter chip re-plans the page instantly. |
 | **User feedback & adaptation** | You can pin, hide or 👍/👎 any widget for a given task. Layout feedback ("too cluttered" or "something's missing") changes how many widgets are shown. Correcting a misread intent teaches WebMorph the words you used. Everything persists in `localStorage`. |
 
 ### Context signals that change the interface
@@ -53,8 +54,17 @@ widgets that are irrelevant to the job at hand.
 3. `reconcle the setlements` (with typos): reconciliation workflow.
 4. `Compare UPI vs card success rate last week`: comparison layout.
 5. `show me the leaky bucket`: a clarification card appears. Pick *Investigate failures*, then type `leaky bucket` again and it is understood. Out-of-scope requests such as `schedule the tpending taks` also ask rather than morphing into the wrong workflow.
-6. **⚙ Context → Phone**, **Critical**, or **Screen-reader friendly**: watch the plan change.
-7. **Why this layout?** explains the detected intent, its evidence, the context signals, every planner decision and each widget's score breakdown.
+6. `show latency, error codes and refunds for Meridian Bank` or `top merchants and open disputes in South`: a custom workspace with topic chips you can remove. `failed cash payments today` explains that cash isn't tracked instead of silently ignoring it.
+7. **Context → Phone**, **Critical**, or **Screen-reader friendly**: watch the plan change.
+8. **Why this layout?** explains the detected intent, its evidence, the context signals, every planner decision and each widget's score breakdown.
+
+| Merchant health · Profile | Handle disputes · Open disputes | Unsupported filter | Show all never stretches neighbours |
+|---|---|---|---|
+| ![](docs/screenshots/merchant-dark.png) ![](docs/screenshots/merchant-light.png) | ![](docs/screenshots/disputes-dark.png) ![](docs/screenshots/disputes-light.png) | ![](docs/screenshots/unsupported-filter-light.png) ![](docs/screenshots/unsupported-filter-dark.png) | ![](docs/screenshots/overview-expanded-dark.png) |
+
+| Accent: Emerald (dark) | Accent: Indigo (light) | Accent switcher |
+|---|---|---|
+| ![](docs/screenshots/accent-emerald-dark.png) | ![](docs/screenshots/accent-indigo-light.png) | ![](docs/screenshots/accent-indigo-light-drawer.png) |
 
 | Overview (20 widgets) | Analyse revenue · Breakdown | Urgent mode | Phone |
 |---|---|---|---|
@@ -67,10 +77,12 @@ widgets that are irrelevant to the job at hand.
 ### Design
 
 - **Dark and light themes.** The dark theme uses Zinc/Obsidian tones and the light theme is a crisp off-white. The first visit follows your OS setting. **Context → Theme** switches themes, and your choice is remembered. An inline script applies the theme before first paint, so there is no flash.
-- **A multi-colour data palette.** Emerald, indigo, amber, violet, cyan and rose. Colour follows the entity, never its rank: UPI is always emerald and Card always indigo, North indigo and South emerald, in every chart. The palette was run through a colour-vision-deficiency and contrast validator for both surfaces; amber and cyan step down slightly in dark mode to stay in the readable band. Every chart also has a legend or direct labels, so identity is never colour alone. UI chrome stays neutral, with one blue accent for actions and focus.
-- **Charts, hand-built in SVG and HTML.** An interactive **donut** (method mix, revenue breakdown): hovering or clicking a slice pops it outward with an accent ring, dims the rest, updates the centre metric and shows exact ₹ volume, count, share and success rate. Thick, rounded **columns** with value labels (regions; error codes on a rose → coral → amber severity ramp, long tail folded into *Other*). **Radial gauges** coloured by health (emerald ≥ 95 %, amber 85–94.9 %, rose below) for gateway cards, the success-rate KPI and compare. Area charts have a crosshair tooltip. Charts stretch to fill their row, so no card leaves a blank band.
-- **Brand marks.** Every fictional merchant, payment method and gateway has its own coloured emblem tile, shown in tables, gateway cards, Top merchants (Plausible-style rows with a translucent proportional fill) and the merchant profile.
-- **Tactile cards.** KPI cards (with top-right trend pills), gateway cards and the quick-start strip of task cards under the command bar lift slightly on hover, except under reduced motion.
+- **One accent, many tones.** Charts, highlights and the logo use tonal shades of a single accent: warm **Amber-Orange** by default, or **Emerald** / **Indigo** from **Context → Accent** (remembered, applied before first paint). Neighbouring slices and columns alternate light and deep shades, and every chart has a legend or direct labels, so identity never depends on colour alone. **Emerald is reserved for healthy/success and rose for failures/errors/critical**; amber-yellow marks warnings.
+- **Charts, hand-built in SVG and HTML.** An interactive **donut** (method mix, revenue breakdown): hovering or clicking a slice pops it outward with an accent ring, dims the rest, updates the centre metric and shows exact ₹ volume, count, share and success rate; wide cards add legend columns. Thick, rounded **columns** with value labels (regions; error codes in fading rose, long tail folded into *Other*). **Radial gauges** coloured by health for gateway cards and compare. Area charts have a crosshair tooltip. Charts have fixed heights and cards keep their own height, so expanding a table never stretches its neighbours.
+- **KPI cards** have top-right trend pills and, on the key four (success rate, volume, revenue, latency), a diagonal-hatched progress bar against a target, the previous period or the latency SLO.
+- **Brand.** A hexagon mark with a morphing cut-out in the active accent and an all-lowercase `webmorph` wordmark. Merchants, payment methods and gateways have their own emblem tiles in calm, tonal colours.
+- **Pills.** Primary actions (Morph, Investigate now, Next step) are solid invert pills (white on dark, black on light); secondary actions (Context, Hidden, Why this layout?, Overview, Previous step) are outlined pills that invert on hover.
+- **Tactile cards.** KPI cards, gateway cards and the quick-start strip of task cards under the command bar lift slightly on hover, except under reduced motion.
 - **High contrast** works on top of either theme, with stronger borders, brighter text and more saturated status colours.
 - **One icon set.** All icons are 16px inline SVGs with a 1.5px stroke in `currentColor`, so they follow the theme. There are no emoji.
 - **Data typography.** Every amount, percentage, count and latency uses `tabular-nums`. Tooltips share one style: a heading, swatch rows and right-aligned exact values. They work with a mouse, by touch, or with the keyboard (arrow keys on area charts; Tab through columns and legend rows).
@@ -110,11 +122,13 @@ widgets that are irrelevant to the job at hand.
 ```
 
 - **Intent confidence** = `(1 − e^(−top/3)) × (0.55 + 0.45 × margin)`, where *margin* is how far the top score is ahead of the runner-up. Below 0.55, or when the winning evidence is only a weak typo-match (total < 2.5), WebMorph asks you to clarify. Typo tolerance is deliberately narrow: one edit, only on roots and tokens of 5+ letters, and only when the first two letters agree, so `tpending` is not read as `trend`.
+- **Custom workspace**: entity extraction also records which *topic areas* a request names (latency, error codes, refunds, disputes, revenue, merchants…). If two or more areas from different families are listed and no single workflow covers them (or two workflows compete), the detector returns `custom_view`. The planner then scores every widget: +30 for a widget that directly answers a named topic, +6 per word that matches its title, +3 per related tag, plus the usual entity, feedback and context terms. It keeps the 4–8 best and packs them; every reason shows in *Why this layout?*.
+- **Row packing**: a single-number KPI is never stretched across a row. KPI-only rows share the row evenly, a lone KPI lets the next card join its row, and leftover space goes to the last non-KPI card. Steps that used to open with one lonely number now open with a four-metric summary strip. The grid has 12 tracks, so thirds, halves and quarters are all exact.
 - **Bento pairing**: after row packing, consecutive full-width charts in a step are paired into half-width cells (in an odd run, the lead chart keeps the full row). The grid uses two tracks per planner column, so halves are exact.
 - **Widget score** = baseline + task-topic overlap + entity overlap + explicit feedback weight (👍/👎) + urgency, device and accessibility adjustments + pin. Passive clicks are deliberately excluded. Every term is stored as a reason, which is what the explain panel shows.
 - **Root cause**: scans 1-, 2- and 3-dimension segments (gateway, bank, method, region, merchant) and ranks them by `share of failures × log2(1 + lift)`, with a small bonus for specificity. Redundant generalisations are removed.
 - **Onset**: a binomial change-point that maximises the log-likelihood gain of a two-rate model, then takes the latest boundary within a 2-nat interval. This makes it robust to low-traffic noise.
-- **Pure, tested core**: the engine has no React dependency and is covered by 37 unit tests, including the live stream reacting to operator actions, the out-of-scope typo regression, step view, chart pairing and the Hidden-drawer grouping.
+- **Pure, tested core**: the engine has no React dependency and is covered by 44 unit tests, including the live stream reacting to operator actions, the out-of-scope typo regression, custom workspaces, unsupported filters, live-morph fingerprints, row packing, step view, chart pairing and the Hidden-drawer grouping.
 
 ### Project structure
 
@@ -124,7 +138,7 @@ src/
 ├── engine/      text.ts · entities.ts · intents.ts · catalog.ts · detect.ts · planner.ts
 │                adaptation.ts · analysis.ts · context.ts · engine.test.ts
 ├── widgets/     primitives.tsx (KPI + trend pill, area chart, donut, columns, radial gauge, row fills, table)
-│                palette.ts (entity → colour) · registry.tsx (37 widgets)
+│                palette.ts (accent tones, health colours) · registry.tsx (42 widgets)
 ├── components/  CommandBar (+ quick-start strip) · Canvas (+WorkflowNav, step view) · WidgetFrame
 │                Panels (explain, context, Hidden drawer, clarify) · Icons (icon set + brand marks)
 ├── hooks/       useEnvironment.ts (viewport, pointer, prefers-* media queries)
@@ -144,7 +158,7 @@ src/
 ```bash
 npm install
 npm run dev      # http://localhost:5173
-npm test         # 37 unit tests
+npm test         # 44 unit tests
 npm run build    # type-check + production build to dist/
 ```
 

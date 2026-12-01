@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { detectIntent } from './detect';
-import { extractEntities, parseTime } from './entities';
-import { planLayout } from './planner';
+import { entitySignature, extractEntities, parseTime } from './entities';
+import { fillRows, planLayout, type PlannedWidget } from './planner';
 import { DEFAULT_CONTEXT, type UIContext } from './context';
 import { emptyLearned, implicitIntent, learnCorrection, rateLayout, rateWidget, recordInteraction, setHidden, togglePin } from './adaptation';
 import { matchRoot } from './text';
@@ -104,8 +104,60 @@ describe('entity extraction', () => {
     expect(e.compare).toEqual({ dim: 'method', values: ['UPI', 'Card'] });
   });
 
+  it('explains filters it cannot apply instead of silently dropping them', () => {
+    const e = extractEntities('failed cash payments today', NOW);
+    expect(e.scope.methods).toBeUndefined();
+    expect(e.ignored?.[0]).toMatchObject({ term: 'cash', note: expect.stringMatching(/isn't a tracked digital method — showing all methods/) });
+    expect(extractEntities('upi and cheque refunds', NOW).ignored?.[0].note).toMatch(/showing UPI only/);
+    expect(extractEntities('cash on delivery orders', NOW).ignored).toHaveLength(1);
+    expect(extractEntities('show error codes', NOW).ignored).toBeUndefined(); // "codes" is not "cod"
+  });
+
+  it('fingerprints filters so live morph reacts to time / filter changes, not to timestamps', () => {
+    const sig = (q: string, now = NOW) => entitySignature(extractEntities(q, now));
+    expect(sig('revenue last week')).not.toBe(sig('revenue last month'));
+    expect(sig('failed card payments')).not.toBe(sig('failed upi payments'));
+    expect(sig('revenue last week')).toBe(sig('revenue last week', NOW + 60_000));
+  });
+
   it('does not treat "failover" as a failed status', () => {
     expect(extractEntities('set up failover', NOW).scope.statuses).toBeUndefined();
+  });
+});
+
+describe('custom workspace (free-form requests)', () => {
+  it('builds a bento of the widgets a multi-topic request names, scoped to its entities', () => {
+    const r = detectIntent('show latency, error codes and refunds for Meridian Bank', undefined, NOW);
+    expect(r).toMatchObject({ intent: 'custom_view', needsClarification: false });
+    expect(r.entities.scope.banks).toEqual(['Meridian Bank']);
+    expect(r.entities.mentions.filter((m) => m.key === 'focus').map((m) => m.label)).toEqual(['Latency', 'Error codes', 'Refunds']);
+    const p = plan('show latency, error codes and refunds for Meridian Bank');
+    const ids = p.stages[0].widgets.map((w) => w.id);
+    expect(p.mode).toBe('custom');
+    expect(ids.length).toBeGreaterThanOrEqual(4);
+    expect(ids.length).toBeLessThanOrEqual(8);
+    expect(ids).toEqual(expect.arrayContaining(['kpi_latency', 'error_codes', 'refunds_queue']));
+    expect(p.stages[0].widgets.every((w) => w.reasons.length > 0)).toBe(true);
+    expect(p.decisions.join(' ')).toMatch(/custom workspace.*Latency, Error codes, Refunds/);
+  });
+
+  it('handles a second free-form mix (merchants + disputes in a region)', () => {
+    const r = detectIntent('top merchants and open disputes in South', undefined, NOW);
+    expect(r.intent).toBe('custom_view');
+    expect(r.entities.scope.regions).toEqual(['South']);
+    const ids = plan('top merchants and open disputes in South').stages[0].widgets.map((w) => w.id);
+    expect(ids).toEqual(expect.arrayContaining(['top_merchants', 'disputes_table', 'kpi_disputes']));
+  });
+
+  it('leaves single-topic and workflow requests alone, and still asks on out-of-scope ones', () => {
+    for (const [q, intent] of [
+      ["Investigate today's failed transactions", 'investigate_failures'], ['show revenue by region and method', 'analyze_revenue'],
+      ['gateway latency and error codes', 'gateway_health'], ['compare UPI vs card success rate', 'compare'],
+      ['failed payments and error codes', 'investigate_failures'],
+    ] as const) expect(detectIntent(q, undefined, NOW).intent).toBe(intent);
+    const vague = detectIntent('schedule the tpending taks', undefined, NOW);
+    expect(vague.needsClarification).toBe(true);
+    expect(vague.intent).not.toBe('custom_view');
   });
 });
 
@@ -185,6 +237,26 @@ describe('layout planner', () => {
     const autos = p.tray.filter((w) => w.id !== 'error_codes');
     expect(autos.length).toBeGreaterThan(10);
     expect(autos.every((w) => w.hiddenBy === 'auto' && !!w.hiddenWhy)).toBe(true);
+  });
+
+  it('never stretches a single-number KPI across a row', () => {
+    const w = (id: string, kind: PlannedWidget['kind'], span: number) => ({ id, title: id, kind, span, variant: 'full', score: 1, reasons: [], pinned: false, primary: false }) as PlannedWidget;
+    const lone = fillRows([w('k', 'kpi', 1), w('t', 'table', 3)], 3);
+    expect(lone.map((x) => x.span)).toEqual([1, 2]);
+    const three = fillRows([w('a', 'kpi', 1), w('b', 'kpi', 1), w('c', 'kpi', 1)], 4);
+    expect(three.every((x) => x.span === 1 && x.share === 1 / 3)).toBe(true);
+    for (const q of ['review open chargebacks', 'process pending refunds', 'any suspicious card testing', 'show revenue trends']) {
+      const first = plan(q).stages[0].widgets[0];
+      expect(first.kind === 'kpi' && first.span > 1 && !/summary/.test(first.id)).toBe(false);
+    }
+    expect(plan('review open chargebacks').stages[0].widgets[0].id).toBe('dispute_summary');
+  });
+
+  it('balances sparse steps: merchant profile pairs with latest activity; step view caps the rail at 3', () => {
+    const profile = plan('How is Saffron Kitchen doing?').stages[0].widgets;
+    expect(profile.map((x) => [x.id, !!x.half])).toEqual([['merchant_profile', true], ['merchant_activity', true]]);
+    expect(plan("Investigate today's failed transactions").supporting.length).toBeLessThanOrEqual(3);
+    expect(plan("Investigate today's failed transactions", { stepView: 'all' }).supporting.length).toBeGreaterThan(3);
   });
 
   it('every placed widget carries an explanation', () => {

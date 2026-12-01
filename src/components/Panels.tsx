@@ -7,6 +7,8 @@ import type { Entities, Urgency } from '../engine/entities';
 import { Icon } from './Icons';
 
 export type Theme = 'dark' | 'light';
+export type Accent = 'amber' | 'emerald' | 'indigo';
+export const ACCENTS: [Accent, string][] = [['amber', 'Amber'], ['emerald', 'Emerald'], ['indigo', 'Indigo']];
 
 export function Drawer({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
@@ -64,7 +66,7 @@ export function ExplainPanel({ result, plan, ctx, onClose }: { result: IntentRes
           <tbody>
             {placed.map(([where, w]) => (
               <tr key={where + w.id} className={w.hiddenBy ? 'muted' : ''}>
-                <td>{w.title}</td><td>{w.half ? `${where} · ½ row` : where}</td><td className="mono">{w.score.toFixed(1)}</td>
+                <td>{w.title}</td><td>{w.half ? `${where} · ½ row` : w.share ? `${where} · shares row` : where}</td><td className="mono">{w.score.toFixed(1)}</td>
                 <td>{[...w.reasons].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).slice(0, 2).map((r) => `${r.delta > 0 ? '+' : ''}${r.delta} ${r.label}`).join('; ')}</td>
               </tr>
             ))}
@@ -82,11 +84,11 @@ export interface SimState {
   a11y: Partial<A11yPrefs>;
 }
 
-export function SimulatorPanel({ sim, setSim, env, theme, setTheme, onResetLearning, onResetData, onClose }: {
+export function SimulatorPanel({ sim, setSim, env, theme, setTheme, accent, setAccent, onResetLearning, onResetData, onClose }: {
   sim: SimState; setSim: (s: SimState) => void; env: UIContext; theme: Theme; setTheme: (t: Theme) => void;
-  onResetLearning: () => void; onResetData: () => void; onClose: () => void;
+  accent: Accent; setAccent: (a: Accent) => void; onResetLearning: () => void; onResetData: () => void; onClose: () => void;
 }) {
-  const seg = <T extends string | number>(label: string, value: T, options: [T, string][], on: (v: T) => void) => (
+  const seg = <T extends string | number>(label: string, value: T, options: [T, ReactNode][], on: (v: T) => void) => (
     <fieldset className="seg">
       <legend>{label}</legend>
       <div className="seg-opts">
@@ -104,6 +106,7 @@ export function SimulatorPanel({ sim, setSim, env, theme, setTheme, onResetLearn
     <Drawer title="Context" onClose={onClose}>
       <p className="small muted">WebMorph reads these signals from your browser automatically. Override them here to watch the interface re-plan itself.</p>
       {seg('Theme', theme, [['dark', 'Dark'], ['light', 'Light']], setTheme)}
+      {seg('Accent', accent, ACCENTS.map(([a, l]) => [a, <><span className={`accent-dot accent-${a}`} aria-hidden />{l}</>]), setAccent)}
       {seg('Device', sim.device, [['auto', `Auto (${env.device})`], ['desktop', 'Desktop'], ['tablet', 'Tablet'], ['mobile', 'Phone']], (device) => setSim({ ...sim, device }))}
       {seg('Urgency', sim.urgency, [['auto', 'From request'], [0, 'Calm'], [1, 'Elevated'], [2, 'Critical']], (urgency) => setSim({ ...sim, urgency }))}
       {seg('Density', sim.density, [['auto', 'Auto'], ['compact', 'Compact'], ['comfortable', 'Comfortable'], ['spacious', 'Spacious']], (density) => setSim({ ...sim, density }))}
@@ -194,12 +197,13 @@ export function ContextBar({ plan, entities, confidence, onRemoveMention, onExpl
         <div>
           <div className="ctx-headline">{plan.headline}</div>
           <div className="chips">
-            {plan.mode === 'workflow' && plan.scope.timeLabel && !entities.timeExplicit && <span className="chip static" title="Default window for this task">{plan.scope.timeLabel} (default)</span>}
+            {plan.mode !== 'dashboard' && plan.scope.timeLabel && !entities.timeExplicit && <span className="chip static" title="Default window for this task">{plan.scope.timeLabel} (default)</span>}
             {entities.mentions.map((m, i) => (
               <button key={i} className="chip removable" onClick={() => onRemoveMention(i)} aria-label={`Remove filter ${m.label}`}>{m.label} <Icon name="x" size={12} /></button>
             ))}
             {confidence !== null && <span className="small muted">{confidence < 0 ? 'task chosen by you' : `intent confidence ${(confidence * 100).toFixed(0)}%`}</span>}
           </div>
+          {entities.ignored?.map((n) => <div key={n.term} className="ctx-notice" role="note"><Icon name="info" size={14} /> {n.note}</div>)}
         </div>
       </div>
       <div className="ctx-actions">
