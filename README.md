@@ -7,7 +7,9 @@ WebMorph is a payments-operations console with no fixed layout. You type what yo
 information hierarchy, how components are arranged, how dense the page is, which controls appear and how you
 navigate. This is a different structure for each task, not the same page resized.
 
-![Investigate workflow](docs/screenshots/investigate-workflow.png)
+| Dark | Light |
+|---|---|
+| ![Investigate workflow, dark](docs/screenshots/investigate-dark.png) | ![Investigate workflow, light](docs/screenshots/investigate-light.png) |
 
 ---
 
@@ -55,7 +57,25 @@ widgets that are irrelevant to the job at hand.
 
 | Overview (20 widgets) | Urgent mode | Phone | Explainability |
 |---|---|---|---|
-| ![](docs/screenshots/overview.png) | ![](docs/screenshots/urgent-mode.png) | ![](docs/screenshots/mobile.png) | ![](docs/screenshots/explain-panel.png) |
+| ![](docs/screenshots/overview-dark.png) | ![](docs/screenshots/urgent-light.png) | ![](docs/screenshots/mobile-dark.png) | ![](docs/screenshots/explain-panel-dark.png) |
+
+| Chart crosshair tooltip | High contrast (dark / light) | Compare |
+|---|---|---|
+| ![](docs/screenshots/chart-tooltip-dark.png) ![](docs/screenshots/chart-tooltip-light.png) | ![](docs/screenshots/high-contrast-dark.png) ![](docs/screenshots/high-contrast-light.png) | ![](docs/screenshots/compare-light.png) |
+
+### Design
+
+- **Dark and light themes.** The dark theme uses Zinc/Obsidian tones and the light theme is a crisp off-white. The first visit follows your OS setting. The sun/moon button (or **Context → Theme**) switches themes, and your choice is remembered. An inline script applies the theme before first paint, so there is no flash.
+- **Colour only where it means something.** Red marks critical or degraded, green healthy or settled, and amber pending or warning. One blue accent is used for primary actions, focus and the main chart series. Everything else is neutral, with 1px hairline borders.
+- **High contrast** works on top of either theme, with stronger borders, brighter text and more saturated status colours.
+- **One icon set.** All icons are 16px inline SVGs with a 1.5px stroke in `currentColor`, so they follow the theme. There are no emoji.
+- **Data typography.** Every amount, percentage, count and latency uses `tabular-nums`. Charts have dashed gridlines, gradient fills, and a crosshair tooltip that shows the exact time span and value. The tooltip works with a mouse, by touch, or with the arrow keys.
+
+### Live operations
+
+- **Live data stream.** New payments arrive every 4 seconds (pause with **Live** in the header). Their outcome depends on the current gateway state, so after **Reroute** or **Rollback** you can watch the failure rate fall in real time. Windows that end "now", like *Today* or *Last 24h*, slide forward automatically.
+- **Undo.** Hiding a widget shows a toast with an **Undo** button.
+- **Recent commands.** Your last five requests appear in the command bar for one-click reuse.
 
 ## 5. Technical implementation
 
@@ -89,7 +109,7 @@ widgets that are irrelevant to the job at hand.
 - **Widget score** = baseline + task-topic overlap + entity overlap + explicit feedback weight (👍/👎) + urgency, device and accessibility adjustments + pin. Passive clicks are deliberately excluded. Every term is stored as a reason, which is what the explain panel shows.
 - **Root cause**: scans 1-, 2- and 3-dimension segments (gateway, bank, method, region, merchant) and ranks them by `share of failures × log2(1 + lift)`, with a small bonus for specificity. Redundant generalisations are removed.
 - **Onset**: a binomial change-point that maximises the log-likelihood gain of a two-rate model, then takes the latest boundary within a 2-nat interval. This makes it robust to low-traffic noise.
-- **Pure, tested core**: the engine has no React dependency and is covered by 27 unit tests.
+- **Pure, tested core**: the engine has no React dependency and is covered by 31 unit tests, including the live stream reacting to operator actions.
 
 ### Project structure
 
@@ -99,9 +119,9 @@ src/
 ├── engine/      text.ts · entities.ts · intents.ts · catalog.ts · detect.ts · planner.ts
 │                adaptation.ts · analysis.ts · context.ts · engine.test.ts
 ├── widgets/     primitives.tsx (KPI, SVG line chart, bars, table) · registry.tsx (37 widgets)
-├── components/  CommandBar · Canvas (+WorkflowNav) · WidgetFrame · Panels (explain, context, tray, clarify)
+├── components/  CommandBar · Canvas (+WorkflowNav) · WidgetFrame · Panels (explain, context, tray, clarify) · Icons
 ├── hooks/       useEnvironment.ts (viewport, pointer, prefers-* media queries)
-├── styles/      global.css (tokens, density modes, high contrast, dark mode, view transitions)
+├── styles/      global.css (dark/light tokens, density modes, high contrast, view transitions)
 └── App.tsx      state, morph orchestration, session persistence
 ```
 
@@ -110,14 +130,14 @@ src/
 - **React 18** + **TypeScript 5** + **Vite 5**
 - **Vitest** for unit tests
 - Native browser APIs: **View Transitions**, **Web Speech** (optional voice input), `matchMedia`, `localStorage`
-- No UI kit, chart or animation library. Charts are hand-built SVG.
+- No UI kit, icon, chart or animation library. Charts and icons are hand-built SVG.
 
 ## 7. Run it
 
 ```bash
 npm install
 npm run dev      # http://localhost:5173
-npm test         # 27 unit tests
+npm test         # 31 unit tests
 npm run build    # type-check + production build to dist/
 ```
 

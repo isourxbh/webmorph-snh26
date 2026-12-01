@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { PlannedWidget } from '../engine/planner';
 import { WIDGETS, type WidgetProps } from '../widgets/registry';
+import { Icon } from './Icons';
 
 export interface FrameHandlers {
   onInteract: (id: string) => void;
@@ -24,11 +25,11 @@ export function WidgetFrame({ w, props, handlers, rated }: { w: PlannedWidget; p
       <header className="widget-head">
         <h3 id={`h-${w.id}`}>{w.title}</h3>
         <div className="widget-tools" role="toolbar" aria-label={`${w.title} options`}>
-          <button className={`tool ${why ? 'on' : ''}`} onClick={() => setWhy(!why)} aria-expanded={why} title="Why is this here?">?</button>
-          <button className={`tool ${rated && rated > 0 ? 'on' : ''}`} onClick={() => handlers.onRate(w.id, 1)} title="More useful for this task" aria-label="Rate useful">👍</button>
-          <button className={`tool ${rated && rated < 0 ? 'on' : ''}`} onClick={() => handlers.onRate(w.id, -1)} title="Less useful for this task" aria-label="Rate not useful">👎</button>
-          <button className={`tool ${w.pinned ? 'on' : ''}`} onClick={() => handlers.onPin(w.id)} title={w.pinned ? 'Unpin' : 'Always show for this task'} aria-pressed={w.pinned} aria-label="Pin">📌</button>
-          <button className="tool" onClick={() => handlers.onHide(w.id)} title="Hide for this task (moves to tray)" aria-label="Hide">✕</button>
+          <button className={`tool ${why ? 'on' : ''}`} onClick={() => setWhy(!why)} aria-expanded={why} title="Why is this here?" aria-label="Why is this here?"><Icon name="help" /></button>
+          <button className={`tool ${rated && rated > 0 ? 'on' : ''}`} onClick={() => handlers.onRate(w.id, 1)} title="More useful for this task" aria-label="Rate useful"><Icon name="thumbUp" /></button>
+          <button className={`tool ${rated && rated < 0 ? 'on' : ''}`} onClick={() => handlers.onRate(w.id, -1)} title="Less useful for this task" aria-label="Rate not useful"><Icon name="thumbDown" /></button>
+          <button className={`tool ${w.pinned ? 'on' : ''}`} onClick={() => handlers.onPin(w.id)} title={w.pinned ? 'Unpin' : 'Always show for this task'} aria-pressed={w.pinned} aria-label="Pin"><Icon name="pin" /></button>
+          <button className="tool" onClick={() => handlers.onHide(w.id)} title="Hide for this task (moves to tray)" aria-label="Hide"><Icon name="x" /></button>
         </div>
       </header>
       {why && (

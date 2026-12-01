@@ -4,13 +4,16 @@ import { INTENTS, INTENT_LIST, type IntentId } from '../engine/intents';
 import type { LayoutPlan, PlannedWidget } from '../engine/planner';
 import type { A11yPrefs, Density, Device, UIContext } from '../engine/context';
 import type { Entities, Urgency } from '../engine/entities';
+import { Icon } from './Icons';
+
+export type Theme = 'dark' | 'light';
 
 export function Drawer({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
     <div className="drawer-backdrop" onClick={onClose}>
       <aside className="drawer" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.key === 'Escape' && onClose()}>
-        <header className="drawer-head"><h2>{title}</h2><button className="icon-btn" onClick={onClose} aria-label="Close" autoFocus>✕</button></header>
+        <header className="drawer-head"><h2>{title}</h2><button className="icon-btn" onClick={onClose} aria-label="Close" autoFocus><Icon name="x" /></button></header>
         <div className="drawer-body">{children}</div>
       </aside>
     </div>
@@ -34,7 +37,7 @@ export function ExplainPanel({ result, plan, ctx, onClose }: { result: IntentRes
           <ul className="explain-rank">
             {result.ranked.slice(0, 5).map((r) => (
               <li key={r.intent}>
-                <div className="row between small"><span>{INTENTS[r.intent].icon} {INTENTS[r.intent].label}</span><span className="mono">{r.score.toFixed(1)}</span></div>
+                <div className="row between small"><span className="row gap"><Icon name={INTENTS[r.intent].icon} size={14} /> {INTENTS[r.intent].label}</span><span className="mono">{r.score.toFixed(1)}</span></div>
                 <div className="bar"><div className={`bar-fill tone-${r.intent === plan.intent ? 'accent' : 'neutral'}`} style={{ width: `${(r.score / max) * 100}%` }} /></div>
                 <div className="muted small">{r.evidence.map((e) => `${e.term} (+${e.weight.toFixed(1)})`).join(' · ')}</div>
               </li>
@@ -79,8 +82,9 @@ export interface SimState {
   a11y: Partial<A11yPrefs>;
 }
 
-export function SimulatorPanel({ sim, setSim, env, onResetLearning, onResetData, onClose }: {
-  sim: SimState; setSim: (s: SimState) => void; env: UIContext; onResetLearning: () => void; onResetData: () => void; onClose: () => void;
+export function SimulatorPanel({ sim, setSim, env, theme, setTheme, onResetLearning, onResetData, onClose }: {
+  sim: SimState; setSim: (s: SimState) => void; env: UIContext; theme: Theme; setTheme: (t: Theme) => void;
+  onResetLearning: () => void; onResetData: () => void; onClose: () => void;
 }) {
   const seg = <T extends string | number>(label: string, value: T, options: [T, string][], on: (v: T) => void) => (
     <fieldset className="seg">
@@ -99,6 +103,7 @@ export function SimulatorPanel({ sim, setSim, env, onResetLearning, onResetData,
   return (
     <Drawer title="Context" onClose={onClose}>
       <p className="small muted">WebMorph reads these signals from your browser automatically. Override them here to watch the interface re-plan itself.</p>
+      {seg('Theme', theme, [['dark', 'Dark'], ['light', 'Light']], setTheme)}
       {seg('Device', sim.device, [['auto', `Auto (${env.device})`], ['desktop', 'Desktop'], ['tablet', 'Tablet'], ['mobile', 'Phone']], (device) => setSim({ ...sim, device }))}
       {seg('Urgency', sim.urgency, [['auto', 'From request'], [0, 'Calm'], [1, 'Elevated'], [2, 'Critical']], (urgency) => setSim({ ...sim, urgency }))}
       {seg('Density', sim.density, [['auto', 'Auto'], ['compact', 'Compact'], ['comfortable', 'Comfortable'], ['spacious', 'Spacious']], (density) => setSim({ ...sim, density }))}
@@ -148,11 +153,11 @@ export function ClarifyCard({ query, result, onPick, onDismiss, reason }: {
         <strong>{reason === 'wrong' ? 'Sorry — what were you trying to do?' : `I'm not sure what “${query}” means yet.`}</strong>
         <span className="muted small"> Pick one and I'll remember it for next time.</span>
         <div className="chips">
-          {ranked.slice(0, 3).map((i) => <button key={i} className="chip on" onClick={() => onPick(i)}>{INTENTS[i].icon} {INTENTS[i].label}</button>)}
-          {rest.map((i) => <button key={i} className="chip" onClick={() => onPick(i)}>{INTENTS[i].icon} {INTENTS[i].label}</button>)}
+          {ranked.slice(0, 3).map((i) => <button key={i} className="chip on" onClick={() => onPick(i)}><Icon name={INTENTS[i].icon} size={12} /> {INTENTS[i].label}</button>)}
+          {rest.map((i) => <button key={i} className="chip" onClick={() => onPick(i)}><Icon name={INTENTS[i].icon} size={12} /> {INTENTS[i].label}</button>)}
         </div>
       </div>
-      <button className="icon-btn" onClick={onDismiss} aria-label="Dismiss">✕</button>
+      <button className="icon-btn" onClick={onDismiss} aria-label="Dismiss"><Icon name="x" /></button>
     </div>
   );
 }
@@ -166,25 +171,25 @@ export function ContextBar({ plan, entities, confidence, onRemoveMention, onExpl
   return (
     <div className={`contextbar urgency-${plan.urgency}`}>
       <div className="ctx-main">
-        <span className="ctx-icon" aria-hidden>{plan.icon}</span>
+        <span className="ctx-icon" aria-hidden><Icon name={plan.icon} size={18} /></span>
         <div>
           <div className="ctx-headline">{plan.headline}</div>
           <div className="chips">
             {plan.mode === 'workflow' && plan.scope.timeLabel && !entities.timeExplicit && <span className="chip static" title="Default window for this task">{plan.scope.timeLabel} (default)</span>}
             {entities.mentions.map((m, i) => (
-              <button key={i} className="chip removable" onClick={() => onRemoveMention(i)} aria-label={`Remove filter ${m.label}`}>{m.label} ✕</button>
+              <button key={i} className="chip removable" onClick={() => onRemoveMention(i)} aria-label={`Remove filter ${m.label}`}>{m.label} <Icon name="x" size={12} /></button>
             ))}
             {confidence !== null && <span className="small muted">{confidence < 0 ? 'task chosen by you' : `intent confidence ${(confidence * 100).toFixed(0)}%`}</span>}
           </div>
         </div>
       </div>
       <div className="ctx-actions">
-        {plan.intent !== 'overview' && <button className="btn ghost sm" onClick={onHome}>← Overview</button>}
+        {plan.intent !== 'overview' && <button className="btn ghost sm" onClick={onHome}><Icon name="arrowLeft" size={14} /> Overview</button>}
         <button className="btn ghost sm" onClick={onExplain}>Why this layout?</button>
         <span className="rate" role="group" aria-label="Rate this layout">
           <span className="small muted hide-sm">Layout helpful?</span>
-          <button className={`tool ${rated === 1 ? 'on' : ''}`} onClick={() => { onRate(1); setAsking(false); }} aria-label="Layout helpful">👍</button>
-          <button className={`tool ${rated === -1 ? 'on' : ''}`} onClick={() => setAsking(!asking)} aria-expanded={asking} aria-label="Layout not helpful">👎</button>
+          <button className={`tool ${rated === 1 ? 'on' : ''}`} onClick={() => { onRate(1); setAsking(false); }} aria-label="Layout helpful"><Icon name="thumbUp" /></button>
+          <button className={`tool ${rated === -1 ? 'on' : ''}`} onClick={() => setAsking(!asking)} aria-expanded={asking} aria-label="Layout not helpful"><Icon name="thumbDown" /></button>
         </span>
         {asking && (
           <div className="popover" role="menu">

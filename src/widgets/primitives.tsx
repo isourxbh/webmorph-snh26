@@ -1,22 +1,26 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { Icon } from '../components/Icons';
 
 export type Tone = 'neutral' | 'good' | 'bad' | 'warn' | 'accent';
 
 export function Kpi({ label, value, sub, delta, tone = 'neutral', invert = false }: {
   label: string; value: string; sub?: string; delta?: number; tone?: Tone; invert?: boolean;
 }) {
-  const dTone = delta === undefined || Math.abs(delta) < 0.005 ? 'neutral' : (delta > 0) !== invert ? 'good' : 'bad';
+  const flat = delta === undefined || Math.abs(delta) < 0.005;
+  const dTone = flat ? 'neutral' : (delta! > 0) !== invert ? 'good' : 'bad';
   return (
     <div className={`kpi tone-${tone}`}>
       <div className="kpi-label">{label}</div>
-      <div className="kpi-value">{value}</div>
+      <div className="kpi-value num">{value}</div>
       <div className="kpi-sub">
         {delta !== undefined && (
           <span className={`delta tone-${dTone}`} aria-label={`${delta >= 0 ? 'up' : 'down'} ${Math.abs(delta * 100).toFixed(1)} percent vs previous period`}>
-            {delta >= 0 ? '▲' : '▼'} {Math.abs(delta * 100).toFixed(1)}%
+            <Icon name={delta >= 0 ? 'caretUp' : 'caretDown'} size={12} />
+            <span className="num">{Math.abs(delta * 100).toFixed(1)}%</span>
           </span>
         )}
-        {sub && <span>{sub}</span>}
+        {sub && <span className="num">{sub}</span>}
+        {delta !== undefined && <span className="vs">vs prev.</span>}
       </div>
     </div>
   );
@@ -35,8 +39,8 @@ export function BarList({ items, max, text }: { items: BarItem[]; max?: number; 
     <ul className="barlist">
       {items.map((i) => (
         <li key={i.label}>
-          <div className="barlist-head"><span>{i.label}</span><strong>{i.display ?? i.value}</strong></div>
-          <div className="bar" role="presentation"><div className={`bar-fill tone-${i.tone ?? 'accent'}`} style={{ width: `${(i.value / m) * 100}%` }} /></div>
+          <div className="barlist-head"><span className="barlist-label">{i.label}</span><strong className="num">{i.display ?? i.value}</strong></div>
+          <div className="bar" role="presentation"><div className={`bar-fill tone-${i.tone ?? 'accent'}`} style={{ width: `${Math.max(1.5, (i.value / m) * 100)}%` }} /></div>
           {i.note && <div className="muted small">{i.note}</div>}
         </li>
       ))}
@@ -44,43 +48,87 @@ export function BarList({ items, max, text }: { items: BarItem[]; max?: number; 
   );
 }
 
-/** Lightweight SVG line/area chart. `text` variant renders an accessible table instead. */
-export function LineChart({ values, labels, format = (v) => v.toFixed(0), marker, tone = 'accent', height = 120, text, title }: {
-  values: number[]; labels: string[]; format?: (v: number) => string; marker?: { index: number; label: string };
+/**
+ * SVG area chart with gridlines, gradient fill and a hover / keyboard crosshair tooltip
+ * (exact bucket time + value). `text` renders an accessible table instead.
+ */
+export function LineChart({ values, labels, tips, format = (v) => v.toFixed(0), marker, tone = 'accent', height = 120, text, title }: {
+  values: number[]; labels: string[]; tips?: string[]; format?: (v: number) => string; marker?: { index: number; label: string };
   tone?: Tone; height?: number; text?: boolean; title: string;
 }) {
   const gid = useId().replace(/:/g, '');
+  const [hover, setHover] = useState<number | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
   if (text || values.length < 2) {
-    return <DataTable caption={title} columns={['Time', 'Value']} rows={values.map((v, i) => [labels[i], format(v)])} maxRows={12} />;
+    return <DataTable caption={title} columns={['Time', 'Value']} rows={values.map((v, i) => [tips?.[i] ?? labels[i], format(v)])} maxRows={12} />;
   }
-  const W = 600, H = height, P = 4;
-  const max = Math.max(...values) * 1.1 || 1;
-  const x = (i: number) => P + (i / (values.length - 1)) * (W - 2 * P);
-  const y = (v: number) => H - P - (v / max) * (H - 2 * P - 14);
+  const W = 600, H = height, PX = 2, PT = 10, PB = 4;
+  const peak = Math.max(...values);
+  const max = peak > 0 ? peak * 1.15 : 1;
+  const n = values.length;
+  const x = (i: number) => PX + (i / (n - 1)) * (W - 2 * PX);
+  const y = (v: number) => H - PB - (v / max) * (H - PT - PB);
   const d = values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
-  const last = values[values.length - 1];
+  const last = values[n - 1];
+
+  const pick = (e: PointerEvent<HTMLDivElement>) => {
+    const r = ref.current!.getBoundingClientRect();
+    const fx = ((e.clientX - r.left) / r.width) * W;
+    setHover(Math.max(0, Math.min(n - 1, Math.round(((fx - PX) / (W - 2 * PX)) * (n - 1)))));
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'ArrowRight') { e.preventDefault(); setHover((h) => Math.min(n - 1, (h ?? n - 1) + 1)); }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); setHover((h) => Math.max(0, (h ?? n - 1) - 1)); }
+    if (e.key === 'Escape') setHover(null);
+  };
+  const hx = hover !== null ? (x(hover) / W) * 100 : 0;
+  const hy = hover !== null ? (y(values[hover]) / H) * 100 : 0;
+
   return (
-    <figure className="linechart">
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={`${title}: latest ${format(last)}, peak ${format(Math.max(...values))}`}>
-        <defs>
-          <linearGradient id={gid} x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0" className={`stop-${tone}`} stopOpacity="0.28" />
-            <stop offset="1" className={`stop-${tone}`} stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        {marker && (
-          <g className="chart-marker">
-            <rect x={x(marker.index)} y={0} width={W - x(marker.index)} height={H} />
-            <line x1={x(marker.index)} x2={x(marker.index)} y1={0} y2={H} />
-          </g>
+    <figure className={`linechart tone-${tone}`}>
+      <div className="chart-meta">
+        <span className="muted small">peak <span className="num">{format(peak)}</span></span>
+        <span className="small">now <strong className="num">{format(last)}</strong></span>
+      </div>
+      <div
+        ref={ref} className="chart-plot" style={{ height: H }} tabIndex={0}
+        role="img" aria-label={`${title}: latest ${format(last)}, peak ${format(peak)}. Use arrow keys to inspect points.`}
+        onPointerMove={pick} onPointerDown={pick} onPointerLeave={() => setHover(null)} onKeyDown={onKey} onBlur={() => setHover(null)}
+      >
+        <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden>
+          <defs>
+            <linearGradient id={gid} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0" className="chart-stop" stopOpacity="0.32" />
+              <stop offset="0.7" className="chart-stop" stopOpacity="0.06" />
+              <stop offset="1" className="chart-stop" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {[0.25, 0.5, 0.75].map((f) => <line key={f} className="gridline" x1={0} x2={W} y1={PT + (H - PT - PB) * f} y2={PT + (H - PT - PB) * f} vectorEffect="non-scaling-stroke" />)}
+          <line className="baseline" x1={0} x2={W} y1={H - PB} y2={H - PB} vectorEffect="non-scaling-stroke" />
+          {marker && (
+            <g className="chart-marker">
+              <rect x={x(marker.index)} y={0} width={W - x(marker.index)} height={H} />
+              <line x1={x(marker.index)} x2={x(marker.index)} y1={0} y2={H} vectorEffect="non-scaling-stroke" />
+            </g>
+          )}
+          <path d={`${d} L${x(n - 1)},${H - PB} L${x(0)},${H - PB} Z`} fill={`url(#${gid})`} />
+          <path d={d} className="line" vectorEffect="non-scaling-stroke" />
+        </svg>
+        {hover !== null && (
+          <>
+            <div className="crosshair" style={{ left: `${hx}%` }} />
+            <div className="chart-dot" style={{ left: `${hx}%`, top: `${hy}%` }} />
+            <div className={`chart-tip ${hx > 60 ? 'flip' : ''}`} style={{ left: `${hx}%` }} role="status">
+              <div className="chart-tip-time">{tips?.[hover] ?? labels[hover]}</div>
+              <div className="chart-tip-value num">{format(values[hover])}</div>
+            </div>
+          </>
         )}
-        <path d={`${d} L${x(values.length - 1)},${H} L${x(0)},${H} Z`} fill={`url(#${gid})`} />
-        <path d={d} className={`line tone-${tone}`} vectorEffect="non-scaling-stroke" />
-      </svg>
+      </div>
       <figcaption className="chart-axis">
-        <span>{labels[0]}</span>
-        {marker && <span className="marker-label">▸ {marker.label}</span>}
-        <span>{labels[labels.length - 1]} · <strong>{format(last)}</strong></span>
+        <span className="num">{labels[0]}</span>
+        {marker && <span className="marker-label">{marker.label}</span>}
+        <span className="num">{labels[n - 1]}</span>
       </figcaption>
     </figure>
   );
@@ -97,7 +145,7 @@ export function DataTable({ columns, rows, maxRows, caption, onRow }: {
     <div className="table-wrap">
       <table>
         {caption && <caption className="sr-only">{caption}</caption>}
-        <thead><tr>{columns.map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead>
+        <thead><tr>{columns.map((c, i) => <th key={c + i} scope="col">{c}</th>)}</tr></thead>
         <tbody>
           {shown.map((r, i) => (
             <tr key={i} onClick={onRow ? () => onRow(i) : undefined} className={onRow ? 'clickable' : undefined}>
@@ -108,8 +156,9 @@ export function DataTable({ columns, rows, maxRows, caption, onRow }: {
         </tbody>
       </table>
       {collapsible && (
-        <button type="button" className="table-more linkish small" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        <button type="button" className="table-more" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           {expanded ? 'Show less' : `Show all (+${hidden} more)`}
+          <Icon name={expanded ? 'caretUp' : 'caretDown'} size={12} />
         </button>
       )}
     </div>
@@ -117,7 +166,7 @@ export function DataTable({ columns, rows, maxRows, caption, onRow }: {
 }
 
 export function Pill({ tone = 'neutral', children }: { tone?: Tone; children: ReactNode }) {
-  return <span className={`pill tone-${tone}`}>{children}</span>;
+  return <span className={`pill tone-${tone}`}><span className="pill-dot" aria-hidden />{children}</span>;
 }
 
 export function Empty({ children }: { children: ReactNode }) {

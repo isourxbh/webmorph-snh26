@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { detectIntent, type IntentResult } from '../engine/detect';
 import { INTENTS, INTENT_LIST, type IntentId } from '../engine/intents';
 import type { Learned } from '../engine/adaptation';
+import { Icon } from './Icons';
+
+const RECENT_KEY = 'webmorph.recent.v1';
+const loadRecent = (): string[] => { try { return JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]'); } catch { return []; } };
 
 const EXAMPLES = [
   "Investigate today's failed transactions",
@@ -28,6 +32,7 @@ export function CommandBar({ learned, current, onSubmit, onLiveApply, liveMorph,
   const [preview, setPreview] = useState<IntentResult | null>(null);
   const [focused, setFocused] = useState(false);
   const [listening, setListening] = useState(false);
+  const [recent, setRecent] = useState<string[]>(loadRecent);
   const inputRef = useRef<HTMLInputElement>(null);
   const recRef = useRef<SpeechRecognitionLike | null>(null);
 
@@ -58,6 +63,10 @@ export function CommandBar({ learned, current, onSubmit, onLiveApply, liveMorph,
     if (!q.trim()) return;
     onSubmit(q);
     setText(q);
+    // Remember the last few distinct commands for one-click reuse.
+    const next = [q.trim(), ...recent.filter((r) => r.toLowerCase() !== q.trim().toLowerCase())].slice(0, 5);
+    setRecent(next);
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify(next)); } catch { /* ignore */ }
   };
 
   const SR = (window as unknown as { SpeechRecognition?: new () => SpeechRecognitionLike; webkitSpeechRecognition?: new () => SpeechRecognitionLike });
@@ -82,7 +91,7 @@ export function CommandBar({ learned, current, onSubmit, onLiveApply, liveMorph,
   return (
     <div className={`commandbar ${focused ? 'focused' : ''}`}>
       <form className="cmd-form" role="search" onSubmit={(e) => { e.preventDefault(); submit(); }}>
-        <span className="cmd-icon" aria-hidden>✦</span>
+        <span className="cmd-icon" aria-hidden><Icon name="sparkle" /></span>
         <label htmlFor="cmd" className="sr-only">Describe what you want to do</label>
         <input
           id="cmd" ref={inputRef} value={text} autoComplete="off" spellCheck={false}
@@ -93,7 +102,7 @@ export function CommandBar({ learned, current, onSubmit, onLiveApply, liveMorph,
         />
         {SpeechCtor && (
           <button type="button" className={`icon-btn ${listening ? 'rec' : ''}`} onClick={toggleVoice} aria-label={listening ? 'Stop voice input' : 'Speak your intent'} title="Voice input">
-            {listening ? '■' : '🎙'}
+            <Icon name={listening ? 'stop' : 'mic'} />
           </button>
         )}
         <kbd className="hide-sm">Ctrl K</kbd>
@@ -104,9 +113,9 @@ export function CommandBar({ learned, current, onSubmit, onLiveApply, liveMorph,
         {preview && pIntent ? (
           <>
             <span className="muted small">Understood as</span>
-            <span className={`intent-pill ${preview.needsClarification ? 'unsure' : ''}`}>{pIntent.icon} {pIntent.label}</span>
+            <span className={`intent-pill ${preview.needsClarification ? 'unsure' : ''}`}><Icon name={pIntent.icon} size={12} /> {pIntent.label}</span>
             <span className="confbar" title={`Confidence ${(conf * 100).toFixed(0)}%`}><span style={{ width: `${conf * 100}%` }} /></span>
-            <span className="small mono">{(conf * 100).toFixed(0)}%</span>
+            <span className="small num">{(conf * 100).toFixed(0)}%</span>
             {preview.entities.mentions.map((m, i) => <span key={i} className="chip static">{m.label}</span>)}
             {preview.needsClarification && <span className="small tone-warn">— not sure, I'll ask</span>}
           </>
@@ -122,9 +131,16 @@ export function CommandBar({ learned, current, onSubmit, onLiveApply, liveMorph,
 
       {focused && !text && (
         <div className="cmd-suggest" role="listbox" aria-label="Examples">
+          {recent.length > 0 && <div className="suggest-group muted small">Recent</div>}
+          {recent.map((ex) => (
+            <button key={`r-${ex}`} role="option" aria-selected={false} className="suggest-item" onMouseDown={(e) => { e.preventDefault(); setText(ex); submit(ex); }}>
+              <Icon name="retry" size={14} className="muted" /> {ex}
+            </button>
+          ))}
+          <div className="suggest-group muted small">Try</div>
           {EXAMPLES.map((ex) => (
             <button key={ex} role="option" aria-selected={false} className="suggest-item" onMouseDown={(e) => { e.preventDefault(); setText(ex); submit(ex); }}>
-              {ex}
+              <Icon name="search" size={14} className="muted" /> {ex}
             </button>
           ))}
           <div className="suggest-foot muted small">{INTENT_LIST.length} tasks understood · typo-tolerant · learns from your corrections</div>

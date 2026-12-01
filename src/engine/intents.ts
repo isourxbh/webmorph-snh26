@@ -23,6 +23,7 @@ export interface IntentDef {
   id: IntentId;
   label: string;
   verb: string; // "You're investigating failed transactions"
+  /** Name of an icon in components/Icons.tsx (kept as data so the engine stays UI-free). */
   icon: string;
   /** Root keywords (prefix-matched, typo tolerant) and their weights. */
   keywords: Record<string, number>;
@@ -39,14 +40,14 @@ export interface IntentDef {
 
 export const INTENTS: Record<IntentId, IntentDef> = {
   overview: {
-    id: 'overview', label: 'Overview', verb: 'Monitoring everything', icon: '◫',
+    id: 'overview', label: 'Overview', verb: 'Monitoring everything', icon: 'grid',
     keywords: { overview: 4, dashboard: 3, everything: 3, summary: 3, home: 3, reset: 3, default: 2, all: 1 },
     phrases: { 'big picture': 3, 'show all': 2, 'start over': 3 },
     tags: [], stages: [], defaultWindow: 'today', density: 'compact',
     examples: ['Show me the overview'],
   },
   investigate_failures: {
-    id: 'investigate_failures', label: 'Investigate failures', verb: 'Investigating failed transactions', icon: '⚠',
+    id: 'investigate_failures', label: 'Investigate failures', verb: 'Investigating failed transactions', icon: 'alert',
     keywords: { fail: 3, unsuccess: 3, declin: 2.5, error: 2, investigat: 2, debug: 2, why: 1.5, root: 1, cause: 1.5, broken: 2, issue: 1, problem: 1, timeout: 2, drop: 1, bounce: 1.5 },
     phrases: { 'root cause': 3, 'not going through': 3, 'success rate': 1.5, 'what went wrong': 3 },
     tags: ['failures', 'events', 'gateway', 'errors'],
@@ -60,7 +61,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     examples: ["Investigate today's failed transactions", 'Why are card payments failing?'],
   },
   reconcile_settlements: {
-    id: 'reconcile_settlements', label: 'Reconcile settlements', verb: 'Reconciling settlements', icon: '⇄',
+    id: 'reconcile_settlements', label: 'Reconcile settlements', verb: 'Reconciling settlements', icon: 'swap',
     keywords: { settl: 4, reconcil: 4, payout: 3, ledger: 3, mismatch: 3, batch: 1.5, short: 1, missing: 1, books: 2 },
     phrases: { 'close out': 2, 'match payments': 2 },
     tags: ['settlements', 'events'],
@@ -73,7 +74,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     examples: ["Reconcile yesterday's settlements"],
   },
   analyze_revenue: {
-    id: 'analyze_revenue', label: 'Analyse revenue', verb: 'Analysing revenue', icon: '↗',
+    id: 'analyze_revenue', label: 'Analyse revenue', verb: 'Analysing revenue', icon: 'trend',
     keywords: { revenue: 4, sales: 3, gmv: 3, trend: 2.5, growth: 3, earn: 2, income: 2, volume: 1.5, report: 2, analy: 1.5, forecast: 2, performance: 1, money: 1 },
     phrases: { 'how much': 1.5, 'how are we doing': 2 },
     tags: ['revenue', 'volume', 'trend', 'merchants', 'methods', 'regions'],
@@ -87,7 +88,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     examples: ['Show revenue trends for last week'],
   },
   manage_disputes: {
-    id: 'manage_disputes', label: 'Handle disputes', verb: 'Handling disputes', icon: '⚖',
+    id: 'manage_disputes', label: 'Handle disputes', verb: 'Handling disputes', icon: 'scale',
     keywords: { disput: 4, chargeback: 4, evidence: 3, claim: 1.5, contest: 2, representment: 3, deadline: 1.5 },
     tags: ['disputes'],
     stages: [
@@ -99,7 +100,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     examples: ['Review open chargebacks'],
   },
   process_refunds: {
-    id: 'process_refunds', label: 'Process refunds', verb: 'Processing refunds', icon: '↺',
+    id: 'process_refunds', label: 'Process refunds', verb: 'Processing refunds', icon: 'undo',
     keywords: { refund: 4, reimburs: 3, return: 1.5, cancel: 1, approv: 1 },
     phrases: { 'money back': 3, 'pay back': 2 },
     tags: ['refunds'],
@@ -112,7 +113,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     examples: ['Process pending refunds'],
   },
   review_fraud: {
-    id: 'review_fraud', label: 'Review fraud', verb: 'Reviewing suspicious activity', icon: '⛨',
+    id: 'review_fraud', label: 'Review fraud', verb: 'Reviewing suspicious activity', icon: 'shield',
     keywords: { fraud: 4, suspicious: 3.5, risk: 3, scam: 3, fake: 2, velocity: 2, block: 2, stolen: 3, anomal: 2, abuse: 2, attack: 2 },
     phrases: { 'card testing': 4 },
     tags: ['fraud', 'risk', 'alerts'],
@@ -125,7 +126,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     examples: ['Check suspicious transactions'],
   },
   merchant_health: {
-    id: 'merchant_health', label: 'Merchant health', verb: 'Reviewing a merchant', icon: '◉',
+    id: 'merchant_health', label: 'Merchant health', verb: 'Reviewing a merchant', icon: 'store',
     keywords: { merchant: 3, seller: 2, store: 1, partner: 1.5, client: 1, doing: 1 },
     phrases: { 'how is': 1.5 },
     tags: ['merchants', 'failures', 'disputes', 'refunds'],
@@ -138,7 +139,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     examples: ['How is Saffron Kitchen doing?'],
   },
   gateway_health: {
-    id: 'gateway_health', label: 'Gateway health', verb: 'Checking gateway health', icon: '⇶',
+    id: 'gateway_health', label: 'Gateway health', verb: 'Checking gateway health', icon: 'server',
     keywords: { gateway: 3, routing: 3, rout: 2.5, latency: 3, uptime: 3, slow: 2, provider: 1.5, failover: 3, outage: 2, down: 1.5, health: 1 },
     tags: ['gateway', 'health', 'latency', 'failures'],
     stages: [
@@ -150,7 +151,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     examples: ['Is the Kestrel gateway healthy?'],
   },
   compare: {
-    id: 'compare', label: 'Compare', verb: 'Comparing segments', icon: '⇔',
+    id: 'compare', label: 'Compare', verb: 'Comparing segments', icon: 'columns',
     keywords: { compar: 4, vs: 4, versus: 4, against: 2, differen: 2, better: 1.5, worse: 1.5, between: 1 },
     phrases: { 'side by side': 3 },
     tags: ['compare', 'methods', 'regions', 'gateway'],

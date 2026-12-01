@@ -8,6 +8,7 @@ import { matchRoot } from './text';
 import { generateDatabase, startOfDay } from '../data/generate';
 import { applyScope } from '../data/query';
 import { correlateEvents, detectOnset, findRootCauses } from './analysis';
+import { api, store } from '../data/store';
 
 const NOW = new Date('2026-12-03T15:30:00').getTime();
 const plan = (q: string, ctx: Partial<UIContext> = {}, learned = emptyLearned()) => {
@@ -190,5 +191,33 @@ describe('root cause analysis on the demo data', () => {
     expect(onset).toBeDefined();
     const [first] = correlateEvents(db.events, onset, top, NOW);
     expect(first.event.title).toMatch(/Kestrel gateway v4.12/);
+  });
+});
+
+describe('live data', () => {
+  it('windows that end "now" slide forward; fixed windows do not', () => {
+    expect(parseTime('today', NOW)?.live).toBe(true);
+    expect(parseTime('yesterday', NOW)?.live).toBeUndefined();
+    const e = extractEntities('investigate failed payments today', NOW);
+    const later = NOW + 5 * 60_000;
+    const p = planLayout({ intent: 'investigate_failures', entities: e, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now: later });
+    expect(p.scope.to).toBe(later);
+  });
+
+  it('new payments react to operator actions: Kestrel card failures stop after rollback', () => {
+    const kestrelCardFailures = (n: number) => {
+      const before = store.get().transactions.length;
+      for (let i = 0; i < n; i++) store.tick();
+      const fresh = store.get().transactions.slice(0, store.get().transactions.length - before);
+      return fresh.filter((t) => t.gateway === 'Kestrel' && t.method === 'Card' && t.status === 'failed').length;
+    };
+    store.reset();
+    expect(kestrelCardFailures(400)).toBeGreaterThan(0);
+    api.rollback('Kestrel');
+    const after = store.get().transactions.length;
+    for (let i = 0; i < 400; i++) store.tick();
+    const fresh = store.get().transactions.slice(0, store.get().transactions.length - after);
+    expect(fresh.some((t) => t.errorCode === 'ISSUER_TIMEOUT' || t.errorCode === 'TLS_HANDSHAKE_FAILED')).toBe(false);
+    store.reset();
   });
 });

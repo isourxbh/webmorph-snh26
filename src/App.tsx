@@ -14,7 +14,18 @@ import {
 } from './engine/adaptation';
 import { CommandBar } from './components/CommandBar';
 import { Canvas, WorkflowNav } from './components/Canvas';
-import { ClarifyCard, ContextBar, ExplainPanel, SimulatorPanel, TrayPanel, type SimState } from './components/Panels';
+import { ClarifyCard, ContextBar, ExplainPanel, SimulatorPanel, TrayPanel, type SimState, type Theme } from './components/Panels';
+import { Icon } from './components/Icons';
+import { META } from './engine/catalog';
+
+const THEME_KEY = 'webmorph.theme';
+/** First visit follows the OS preference; an explicit choice is remembered. */
+function initialTheme(): Theme {
+  const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(THEME_KEY) : null;
+  if (saved === 'dark' || saved === 'light') return saved;
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+const LIVE_MS = 4000;
 
 interface Session {
   query: string;
@@ -49,9 +60,31 @@ export default function App() {
   const [suggestSince, setSuggestSince] = useState(() => Date.now());
   const [layoutRated, setLayoutRated] = useState<1 | -1 | 0>(0);
   const [announce, setAnnounce] = useState('');
+  const [theme, setThemeState] = useState<Theme>(initialTheme);
+  const [live, setLive] = useState(true);
+  const [undo, setUndo] = useState<{ id: string; intent: IntentId } | null>(null);
   const lastInteract = useRef<{ id: string; ts: number }>({ id: '', ts: 0 });
 
   useEffect(() => saveLearned(learned), [learned]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem(THEME_KEY, theme); } catch { /* ignore */ }
+  }, [theme]);
+
+  // Live payment stream; pauses when the tab is hidden.
+  useEffect(() => {
+    if (!live) return;
+    const id = setInterval(() => { if (!document.hidden) store.tick(); }, LIVE_MS);
+    return () => clearInterval(id);
+  }, [live]);
+
+  // "Hidden — Undo" toast clears itself.
+  useEffect(() => {
+    if (!undo) return;
+    const t = setTimeout(() => setUndo(null), 6000);
+    return () => clearTimeout(t);
+  }, [undo]);
   useEffect(() => { try { localStorage.setItem(SESSION_KEY, JSON.stringify(session)); } catch { /* ignore */ } }, [session]);
 
   // ---- effective context = live environment + simulator overrides ----
@@ -78,6 +111,8 @@ export default function App() {
     if (!doc.startViewTransition || ctx.a11y.reducedMotion) { fn(); return; }
     doc.startViewTransition(() => flushSync(fn));
   }, [ctx.a11y.reducedMotion]);
+
+  const setTheme = (t: Theme) => morph(() => setThemeState(t));
 
   const apply = useCallback((intent: IntentId, entities: Entities, query: string, result: IntentResult | null) => {
     morph(() => {
@@ -152,7 +187,7 @@ export default function App() {
       setLearned((l) => recordInteraction(l, id, session.intent, now));
     },
     onPin: (id: string) => morph(() => setLearned((l) => togglePin(l, session.intent, id))),
-    onHide: (id: string) => morph(() => setLearned((l) => setHidden(l, session.intent, id, true))),
+    onHide: (id: string) => { morph(() => setLearned((l) => setHidden(l, session.intent, id, true))); setUndo({ id, intent: session.intent }); },
     onRate: (id: string, d: number) => morph(() => setLearned((l) => rateWidget(l, session.intent, id, d))),
   }), [session.intent, morph]);
 
@@ -181,12 +216,20 @@ export default function App() {
       <a href="#main" className="skip">Skip to content</a>
       <header className="topbar">
         <button className="brand" onClick={() => goIntent('overview', '')} aria-label="WebMorph home">
-          <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden><rect width="32" height="32" rx="8" fill="var(--accent)" /><path d="M7 22V10l5 7 4-7 4 7 5-7v12" stroke="#fff" strokeWidth="2.6" fill="none" strokeLinejoin="round" strokeLinecap="round" /></svg>
+          <span className="brand-mark" aria-hidden><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinejoin="round" strokeLinecap="round"><path d="M2.5 12V4.5l3 4 2.5-4 2.5 4 3-4V12" /></svg></span>
           <span><strong>WebMorph</strong><span className="brand-sub hide-sm"> · PayOps console</span></span>
         </button>
         <div className="topbar-actions">
-          <button className="btn ghost sm" onClick={() => setPanel('context')}>⚙ Context</button>
-          <button className="btn ghost sm" onClick={() => setPanel('tray')} disabled={!plan.tray.length}>Tray {plan.tray.length}</button>
+          <button className={`live-toggle ${live ? 'on' : ''}`} onClick={() => setLive(!live)} aria-pressed={live} title={live ? 'Pause live data' : 'Resume live data'}>
+            <span className="live-dot" aria-hidden />{live ? 'Live' : 'Paused'}
+          </button>
+          <button className="btn ghost sm" onClick={() => setPanel('context')}><Icon name="sliders" size={14} /> <span className="hide-sm">Context</span></button>
+          <button className="btn ghost sm" onClick={() => setPanel('tray')} disabled={!plan.tray.length} aria-label={`Tray, ${plan.tray.length} widgets`}>
+            <Icon name="tray" size={14} /> <span className="hide-sm">Tray</span> <span className="count num">{plan.tray.length}</span>
+          </button>
+          <button className="icon-btn" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}>
+            <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
+          </button>
         </div>
       </header>
 
@@ -198,7 +241,7 @@ export default function App() {
       {session.intent === 'overview' && critical && !kestrelOk && (
         <div className="banner tone-bad" role="status">
           <span><strong>Critical:</strong> {critical.title}</span>
-          <button className="btn sm" onClick={() => goIntent('investigate_failures', "Investigate today's failed transactions")}>Investigate now →</button>
+          <button className="btn sm" onClick={() => goIntent('investigate_failures', "Investigate today's failed transactions")}>Investigate now <Icon name="arrowRight" size={14} /></button>
         </div>
       )}
 
@@ -224,10 +267,19 @@ export default function App() {
 
       {plan.navigation === 'stepper-bottom' && <WorkflowNav plan={plan} activeStage={session.stage} completed={session.completed} setStage={(i) => morph(() => setSession({ ...session, stage: i }))} position="bottom" />}
 
+      {undo && (
+        <div className="toast" role="status">
+          <span>Hid <strong>{META[undo.id]?.title}</strong> for this task</span>
+          <button className="btn ghost sm" onClick={() => { morph(() => setLearned((l) => setHidden(l, undo.intent, undo.id, false))); setUndo(null); }}>
+            <Icon name="undo" size={14} /> Undo
+          </button>
+        </div>
+      )}
+
       <div className="sr-only" aria-live="polite">{announce}</div>
 
       {panel === 'explain' && <ExplainPanel result={session.result} plan={plan} ctx={ctx} onClose={() => setPanel('none')} />}
-      {panel === 'context' && <SimulatorPanel sim={sim} setSim={(s) => morph(() => setSim(s))} env={env} onClose={() => setPanel('none')}
+      {panel === 'context' && <SimulatorPanel sim={sim} setSim={(s) => morph(() => setSim(s))} env={env} theme={theme} setTheme={setTheme} onClose={() => setPanel('none')}
         onResetLearning={() => { setLearned(emptyLearned()); setPanel('none'); }} onResetData={() => { store.reset(); setPanel('none'); }} />}
       {panel === 'tray' && <TrayPanel plan={plan} onClose={() => setPanel('none')} onRestore={(id) => morph(() => setLearned((l) => {
         const unhidden = setHidden(l, session.intent, id, false);

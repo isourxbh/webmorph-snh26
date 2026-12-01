@@ -8,6 +8,7 @@ import type { IntentId } from '../engine/intents';
 import type { Entities } from '../engine/entities';
 import type { Variant } from '../engine/planner';
 import { BarList, DataTable, Empty, Kpi, KpiRow, LineChart, Pill, type Tone } from './primitives';
+import { Icon } from '../components/Icons';
 
 export interface WidgetProps {
   db: Database;
@@ -44,12 +45,19 @@ function windowSeries(tx: Transaction[], scope: Scope, now: number) {
   const hourly = to - from <= 1.5 * DAY;
   const buckets = hourly ? Math.max(2, Math.ceil((to - from) / 3_600_000)) : Math.max(2, Math.ceil((to - from) / DAY));
   const s = series(tx, from, from + buckets * (hourly ? 3_600_000 : DAY), buckets);
-  return { s, labels: s.map((b) => (hourly ? timeOf(b.t) : dateOf(b.t))), hourly, from };
+  const size = hourly ? 3_600_000 : DAY;
+  const day = (t: number) => new Date(t).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+  // Exact bucket span for the hover tooltip, e.g. "Tue, 1 Dec · 14:00–15:00".
+  const tips = s.map((b) => (hourly ? `${day(b.t)} · ${timeOf(b.t)}–${timeOf(Math.min(b.t + size, to))}` : day(b.t)));
+  return { s, labels: s.map((b) => (hourly ? timeOf(b.t) : dateOf(b.t))), tips, hourly, from };
 }
 
 /** Shared root-cause computation for the investigate workflow. */
-export function useRootCause(db: Database, scope: Scope) {
-  return useMemo(() => {
+// Several widgets share one analysis per (data snapshot, scope); cache it so live updates stay cheap.
+const rcCache = new WeakMap<Database, Map<string, ReturnType<typeof computeRootCause>>>();
+
+function computeRootCause(db: Database, scope: Scope) {
+  {
     const windowTx = applyScope(db.transactions, scope, { ignoreStatus: true });
     const from = scope.from ?? todayWindow(db.now).from;
     const baseline = applyScope(db.transactions, { ...scope, from: from - 7 * DAY, to: from }, { ignoreStatus: true });
@@ -58,6 +66,17 @@ export function useRootCause(db: Database, scope: Scope) {
     const segTx = top ? windowTx.filter((t) => Object.entries(top.dims).every(([k, v]) => String(t[k as keyof Transaction]) === v)) : windowTx;
     const onset = detectOnset(segTx, from, scope.to ?? db.now);
     return { windowTx, clusters, top, onset, events: correlateEvents(db.events, onset, top, db.now) };
+  }
+}
+
+export function useRootCause(db: Database, scope: Scope) {
+  return useMemo(() => {
+    let byScope = rcCache.get(db);
+    if (!byScope) rcCache.set(db, (byScope = new Map()));
+    const key = JSON.stringify(scope);
+    let r = byScope.get(key);
+    if (!r) byScope.set(key, (r = computeRootCause(db, scope)));
+    return r;
   }, [db, scope]);
 }
 
@@ -122,16 +141,16 @@ const kpiRisk: W = ({ db, scope }) => {
 
 const volumeTrend: W = ({ db, scope, variant }) => {
   const tx = useScoped(db, scope);
-  const { s, labels } = windowSeries(tx, scope, db.now);
-  return <LineChart title="Volume" values={s.map((b) => b.volume)} labels={labels} format={inr} text={variant === 'text'} height={variant === 'compact' ? 90 : 130} />;
+  const { s, labels, tips } = windowSeries(tx, scope, db.now);
+  return <LineChart title="Volume" values={s.map((b) => b.volume)} labels={labels} tips={tips} format={inr} text={variant === 'text'} height={variant === 'compact' ? 90 : 130} />;
 };
 
 const failureTrend: W = ({ db, scope, variant }) => {
   const tx = useScoped(db, scope);
-  const { s, labels } = windowSeries(tx, scope, db.now);
+  const { s, labels, tips } = windowSeries(tx, scope, db.now);
   const { onset } = useRootCause(db, scope);
   const idx = onset ? s.findIndex((b, i) => onset >= b.t && (i === s.length - 1 || onset < s[i + 1].t)) : -1;
-  return <LineChart title="Failure rate" values={s.map((b) => b.failRate)} labels={labels} format={(v) => pct(v)} tone="bad" text={variant === 'text'}
+  return <LineChart title="Failure rate" values={s.map((b) => b.failRate)} labels={labels} tips={tips} format={(v) => pct(v)} tone="bad" text={variant === 'text'}
     height={variant === 'compact' ? 90 : 130} marker={idx >= 0 ? { index: idx, label: `spike began ${timeOf(onset!)}` } : undefined} />;
 };
 
@@ -274,12 +293,12 @@ const failedTx: W = ({ db, scope, variant }) => {
             <button key={c} className={`chip ${code === c ? 'on' : ''}`} onClick={() => setCode(c)}>{c} {all.filter((t) => t.errorCode === c).length}</button>
           ))}
         </div>
-        <button className="btn ghost sm" onClick={() => downloadCsv('failed-transactions.csv', [['id', 'time', 'merchant', 'method', 'gateway', 'bank', 'amount', 'error'], ...list.map((t) => [t.id, new Date(t.ts).toISOString(), t.merchant, t.method, t.gateway, t.bank, t.amount, t.errorCode ?? ''])])}>Export CSV</button>
+        <button className="btn ghost sm" onClick={() => downloadCsv('failed-transactions.csv', [['id', 'time', 'merchant', 'method', 'gateway', 'bank', 'amount', 'error'], ...list.map((t) => [t.id, new Date(t.ts).toISOString(), t.merchant, t.method, t.gateway, t.bank, t.amount, t.errorCode ?? ''])])}><Icon name="download" size={14} /> Export CSV</button>
       </div>
       <DataTable maxRows={variant === 'compact' ? 5 : 8}
         columns={variant === 'compact' ? ['Time', 'Amount', 'Error'] : ['Time', 'ID', 'Merchant', 'Method', 'Gateway', 'Bank', 'Amount', 'Error']}
         rows={list.map((t) => variant === 'compact' ? [timeOf(t.ts), inr(t.amount), <code>{t.errorCode}</code>]
-          : [timeOf(t.ts), <code>{t.id}</code>, t.merchant, t.method, t.gateway, t.bank, inr(t.amount), <code title={ERROR_CODES[t.errorCode ?? '']}>{t.errorCode}{t.retried ? ' ↻' : ''}</code>])} />
+          : [timeOf(t.ts), <code>{t.id}</code>, t.merchant, t.method, t.gateway, t.bank, inr(t.amount), <code title={ERROR_CODES[t.errorCode ?? '']}>{t.errorCode}{t.retried ? <Icon name="retry" size={12} className="inline-icon" label="retried" /> : null}</code>])} />
     </div>
   );
 };
@@ -327,7 +346,7 @@ const relatedEvents: W = ({ db, scope, completeStage }) => {
         ))}
         {!events.length && <Empty>No changes or alerts near the failure onset.</Empty>}
       </ol>
-      {onset && <button className="btn sm self-start" onClick={() => completeStage('events')}>These explain it → go to resolution</button>}
+      {onset && <button className="btn sm self-start" onClick={() => completeStage('events')}>These explain it — go to resolution <Icon name="arrowRight" size={14} /></button>}
     </div>
   );
 };
@@ -368,7 +387,7 @@ const resolution: W = ({ db, scope, completeStage }) => {
       <ol className="playbook">
         {steps.map((s, i) => (
           <li key={i} className={s.done ? 'done' : ''}>
-            <span className="step-dot" aria-hidden>{s.done ? '✓' : i + 1}</span>
+            <span className="step-dot" aria-hidden>{s.done ? <Icon name="check" size={12} /> : i + 1}</span>
             <div className="grow"><strong>{s.title}</strong><div className="muted small">{s.detail}</div></div>
             {s.action}
           </li>
@@ -383,7 +402,7 @@ const resolution: W = ({ db, scope, completeStage }) => {
 
 const settlementMismatches: W = ({ db }) => {
   const list = db.settlements.filter((s) => s.status === 'mismatch');
-  if (!list.length) return <div className="callout tone-good">All batches reconcile. 🎉</div>;
+  if (!list.length) return <div className="callout tone-good"><Icon name="check" /> All batches reconcile.</div>;
   return (
     <ul className="cards">
       {list.map((s) => {
@@ -411,7 +430,7 @@ const closeout: W = ({ db, completeStage }) => {
   ];
   return (
     <div className="stack">
-      <ul className="checklist">{items.map((i) => <li key={i.label} className={i.ok ? 'ok' : ''}>{i.ok ? '✓' : '○'} {i.label}</li>)}</ul>
+      <ul className="checklist">{items.map((i) => <li key={i.label} className={i.ok ? 'ok' : ''}><Icon name={i.ok ? 'check' : 'circle'} size={14} /> {i.label}</li>)}</ul>
       <button className="btn" disabled={mismatches > 0 || signed} onClick={() => {
         downloadCsv('settlements.csv', [['batch', 'date', 'gateway', 'expected', 'settled', 'status'], ...db.settlements.map((s) => [s.id, dateOf(s.date), s.gateway, s.expected, s.settled, s.status])]);
         setSigned(true); completeStage('close');
@@ -446,8 +465,8 @@ const reportExport: W = ({ db, scope, completeStage }) => {
     <div className="stack">
       <p className="summary-text">{summary}</p>
       <div className="row gap wrap">
-        <button className="btn sm" onClick={() => { navigator.clipboard?.writeText(summary); setCopied(true); completeStage('report'); }}>{copied ? 'Copied ✓' : 'Copy summary'}</button>
-        <button className="btn ghost sm" onClick={() => { downloadCsv('revenue-by-merchant.csv', [['merchant', 'revenue', 'payments', 'success_rate'], ...groupBy(tx, (t) => t.merchant).map((g) => [g.key, g.revenue, g.count, g.successRate.toFixed(4)])]); completeStage('report'); }}>Download CSV</button>
+        <button className="btn sm" onClick={() => { navigator.clipboard?.writeText(summary); setCopied(true); completeStage('report'); }}><Icon name={copied ? 'check' : 'copy'} size={14} /> {copied ? 'Copied' : 'Copy summary'}</button>
+        <button className="btn ghost sm" onClick={() => { downloadCsv('revenue-by-merchant.csv', [['merchant', 'revenue', 'payments', 'success_rate'], ...groupBy(tx, (t) => t.merchant).map((g) => [g.key, g.revenue, g.count, g.successRate.toFixed(4)])]); completeStage('report'); }}><Icon name="download" size={14} /> Download CSV</button>
       </div>
     </div>
   );
@@ -478,7 +497,7 @@ const disputeWorkbench: W = ({ db, completeStage }) => {
       </label>
       <div className="muted small">Reason: {d.reason}</div>
       <div className="chips">{DOCS.map((doc) => (
-        <button key={doc} className={`chip ${d.evidence.includes(doc) ? 'on' : ''}`} aria-pressed={d.evidence.includes(doc)} onClick={() => api.attachEvidence(d.id, doc)}>{d.evidence.includes(doc) ? '✓ ' : '+ '}{doc}</button>
+        <button key={doc} className={`chip ${d.evidence.includes(doc) ? 'on' : ''}`} aria-pressed={d.evidence.includes(doc)} onClick={() => api.attachEvidence(d.id, doc)}><Icon name={d.evidence.includes(doc) ? 'check' : 'plus'} size={12} /> {doc}</button>
       ))}</div>
       <button className="btn" disabled={d.evidence.length < 2} onClick={() => { api.submitDispute(d.id); if (open.length === 1) completeStage('respond'); }}>
         {d.evidence.length < 2 ? 'Attach at least 2 documents' : `Submit response for ${d.id}`}
@@ -515,7 +534,7 @@ const refundBulk: W = ({ db, completeStage }) => {
     <div className="stack">
       <Kpi label="Ready to process" value={String(list.length)} sub={inr(list.reduce((s, r) => s + r.amount, 0))} />
       {flagged > 0 && <div className="muted small">{flagged} flagged refunds are held back for manual verification.</div>}
-      <button className="btn" disabled={!list.length} onClick={() => { api.processRefunds(list.map((r) => r.id)); completeStage('process'); }}>{list.length ? `Process all ${list.length}` : 'Queue is clear ✓'}</button>
+      <button className="btn" disabled={!list.length} onClick={() => { api.processRefunds(list.map((r) => r.id)); completeStage('process'); }}>{list.length ? `Process all ${list.length}` : <><Icon name="check" size={14} /> Queue is clear</>}</button>
     </div>
   );
 };
@@ -629,11 +648,11 @@ const comparison: W = ({ db, scope, entities, variant }) => {
   const bestSR = best((s) => s.successRate), bestLat = best((s) => s.avgLatency, false), bestVol = best((s) => s.volume);
   const [a, b] = rows;
   const insight = a && b ? `${a.v} ${a.s.successRate > b.s.successRate ? 'outperforms' : 'trails'} ${b.v} on success rate by ${Math.abs((a.s.successRate - b.s.successRate) * 100).toFixed(1)} pts; ${bestVol} carries the most volume.` : '';
-  const mark = (v: string, w: string) => (v === w ? ' ★' : '');
+  const mark = (v: string, w: string) => (v === w ? <Icon name="star" size={12} className="inline-icon tone-accent" label="best" /> : null);
   return (
     <div className="stack">
       <DataTable columns={['', 'Payments', 'Volume', 'Success rate', 'Avg latency', 'Avg ticket']}
-        rows={rows.map(({ v, s }) => [<strong>{v}</strong>, s.count.toLocaleString(), inr(s.volume) + mark(v, bestVol), pct(s.successRate) + mark(v, bestSR), `${Math.round(s.avgLatency)} ms${mark(v, bestLat)}`, inr(s.volume / Math.max(1, s.count))])} />
+        rows={rows.map(({ v, s }) => [<strong>{v}</strong>, s.count.toLocaleString(), <>{inr(s.volume)}{mark(v, bestVol)}</>, <>{pct(s.successRate)}{mark(v, bestSR)}</>, <>{Math.round(s.avgLatency)} ms{mark(v, bestLat)}</>, inr(s.volume / Math.max(1, s.count))])} />
       {variant !== 'text' && <BarList items={rows.map(({ v, s }) => ({ label: `${v} success rate`, value: s.successRate, display: pct(s.successRate), tone: v === bestSR ? 'good' : 'accent' }))} max={1} />}
       {insight && <p className="summary-text">{insight}</p>}
     </div>

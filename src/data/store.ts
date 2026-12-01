@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { generateDatabase } from './generate';
-import type { Database, OpsEvent } from './types';
+import type { Database, OpsEvent, PaymentMethod, Region, Transaction } from './types';
 
 /**
  * In-browser "API": a single immutable database snapshot plus mutation functions.
@@ -19,8 +19,45 @@ function logAction(d: Database, title: string, detail: string, severity: OpsEven
   return [{ id: `EV-A${Date.now()}${Math.random().toString(36).slice(2, 5)}`, ts: Date.now(), kind: 'action', source: 'You', title, detail, severity }, ...d.events];
 }
 
+let liveSeq = 0;
+const pick = <T,>(xs: readonly T[]) => xs[Math.floor(Math.random() * xs.length)];
+const weighted = <T,>(items: [T, number][]) => {
+  let r = Math.random() * items.reduce((s, [, w]) => s + w, 0);
+  for (const [v, w] of items) if ((r -= w) <= 0) return v;
+  return items[0][0];
+};
+
+/**
+ * One live payment. Its outcome depends on the CURRENT gateway state, so operator actions
+ * (reroute, rollback) visibly change the failure rate as new traffic arrives.
+ */
+function livePayment(d: Database, ts: number): Transaction {
+  const method = weighted<PaymentMethod>([['UPI', 48], ['Card', 30], ['NetBanking', 12], ['Wallet', 10]]);
+  const gateway = method === 'Card'
+    ? weighted(d.gateways.map((g) => [g.name, Math.max(0.0001, g.routingShare)] as [string, number]))
+    : pick(method === 'UPI' ? ['Nimbus', 'Aurora'] : ['Kestrel', 'Nimbus', 'Aurora']);
+  const bank = weighted([['Meridian Bank', 32], ['Harbor Bank', 22], ['Summit Bank', 20], ['Lotus Co-op Bank', 12], ['Crescent Bank', 14]]);
+  const broken = gateway === 'Kestrel' && method === 'Card' && d.gateways.find((g) => g.name === 'Kestrel')?.status !== 'healthy';
+  const fails = broken ? Math.random() < (bank === 'Meridian Bank' ? 0.8 : 0.35) : Math.random() < 0.03;
+  const errorCode = fails ? (broken ? pick(['ISSUER_TIMEOUT', 'ISSUER_TIMEOUT', 'TLS_HANDSHAKE_FAILED']) : pick(['INSUFFICIENT_FUNDS', 'BANK_DECLINED', 'NETWORK_ERROR'])) : undefined;
+  return {
+    id: `TXL${(++liveSeq).toString(36).toUpperCase().padStart(4, '0')}`, ts,
+    amount: Math.round(Math.exp(5 + Math.random() * 3.6) / 10) * 10, method, gateway, bank,
+    status: fails ? 'failed' : 'success', errorCode,
+    latencyMs: broken ? Math.round(2500 + Math.random() * 5000) : Math.round(250 + Math.random() * 650),
+    merchant: pick(d.merchants), region: pick<Region>(['North', 'South', 'East', 'West']),
+    riskScore: Math.round(Math.random() * Math.random() * 60), customerId: `CUS-${1000 + Math.floor(Math.random() * 9000)}`,
+  };
+}
+
 export const store = {
   get: () => db,
+  /** Append 1–3 live payments and advance the clock (called on an interval by the UI). */
+  tick() {
+    const now = Date.now();
+    const fresh = Array.from({ length: 1 + Math.floor(Math.random() * 3) }, (_, i) => livePayment(db, now - i * 400));
+    commit({ ...db, now, transactions: [...fresh, ...db.transactions] });
+  },
   subscribe(l: () => void) {
     listeners.add(l);
     return () => listeners.delete(l);

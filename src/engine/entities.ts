@@ -40,7 +40,13 @@ const URGENT_WEAK = /\b(quick(ly)?|fast|now|down|outage|losing|complain\w*|spik\
 const DAY_NAMES = (n: number) => (n === 1 ? 'day' : 'days');
 
 /** Parse a time window. Returns undefined when the text names none. */
-export function parseTime(text: string, now: number): { from: number; to: number; label: string } | undefined {
+export function parseTime(text: string, now: number): { from: number; to: number; label: string; live?: boolean } | undefined {
+  const r = parseTimeRaw(text, now);
+  // Windows that end at "now" keep sliding forward while live data streams in.
+  return r && r.to === now ? { ...r, live: true } : r;
+}
+
+function parseTimeRaw(text: string, now: number): { from: number; to: number; label: string } | undefined {
   const t = normalise(text);
   const sod = startOfDay(now);
   if (/\byesterday\b/.test(t)) return { from: sod - DAY, to: sod - 1, label: 'Yesterday' };
@@ -111,7 +117,7 @@ export function extractEntities(text: string, now: number): Entities {
 
   const time = parseTime(text, now);
   if (time) {
-    Object.assign(scope, { from: time.from, to: time.to, timeLabel: time.label });
+    Object.assign(scope, { from: time.from, to: time.to, timeLabel: time.label, live: time.live });
     mentions.push({ key: 'timeLabel', label: time.label });
   }
 

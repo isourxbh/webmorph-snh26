@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { LayoutPlan } from '../engine/planner';
 import type { WidgetProps } from '../widgets/registry';
 import { WidgetFrame, type FrameHandlers } from './WidgetFrame';
+import { Icon } from './Icons';
 
 interface CanvasProps {
   plan: LayoutPlan;
@@ -20,22 +21,22 @@ export function WorkflowNav({ plan, activeStage, completed, setStage, position }
   const n = plan.stages.length;
   return (
     <nav className={`workflow-nav nav-${position}`} aria-label={`${plan.label} workflow`}>
-      {position === 'bottom' && <button className="btn ghost sm" disabled={activeStage === 0} onClick={() => setStage(activeStage - 1)} aria-label="Previous step">‹</button>}
+      {position === 'bottom' && <button className="btn ghost sm" disabled={activeStage === 0} onClick={() => setStage(activeStage - 1)} aria-label="Previous step"><Icon name="chevronLeft" /></button>}
       <ol>
         {plan.stages.map((s, i) => {
           const done = completed.includes(s.id);
           return (
             <li key={s.id} className={`${i === activeStage ? 'active' : ''} ${done ? 'done' : ''}`}>
               <button onClick={() => setStage(i)} aria-current={i === activeStage ? 'step' : undefined}>
-                <span className="step-dot" aria-hidden>{done ? '✓' : i + 1}</span>
+                <span className="step-dot" aria-hidden>{done ? <Icon name="check" size={12} /> : i + 1}</span>
                 <span className={`step-label ${position === 'bottom' && i !== activeStage ? 'sr-only' : ''}`}>{s.label}</span>
               </button>
-              {i < n - 1 && position === 'top' && <span className="step-arrow" aria-hidden>→</span>}
+              {i < n - 1 && position === 'top' && <span className="step-arrow" aria-hidden><Icon name="chevronRight" size={14} /></span>}
             </li>
           );
         })}
       </ol>
-      {position === 'bottom' && <button className="btn ghost sm" disabled={activeStage === n - 1} onClick={() => setStage(activeStage + 1)} aria-label="Next step">›</button>}
+      {position === 'bottom' && <button className="btn ghost sm" disabled={activeStage === n - 1} onClick={() => setStage(activeStage + 1)} aria-label="Next step"><Icon name="chevronRight" /></button>}
     </nav>
   );
 }
@@ -74,18 +75,18 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
             <section key={s.id} ref={(el) => { refs.current[i] = el; }} className={`stage ${i === activeStage ? 'active' : ''} ${done ? 'done' : ''} ${s.actionable ? 'actionable' : ''}`}
               aria-labelledby={`stage-${s.id}`} style={{ viewTransitionName: `stage-${i}` } as React.CSSProperties} onPointerDownCapture={() => i !== activeStage && select(i, false)}>
               <header className="stage-head">
-                <span className="stage-num" aria-hidden>{done ? '✓' : i + 1}</span>
+                <span className="stage-num" aria-hidden>{done ? <Icon name="check" size={14} /> : i + 1}</span>
                 <div className="grow">
                   <h2 id={`stage-${s.id}`}>{s.label}</h2>
                   <p className="muted small">{s.hint}</p>
                 </div>
                 {next && !plan.oneStageAtATime && (
-                  <button className="btn ghost sm" onClick={() => { completeStage(s.id); setStage(i + 1); }}>{done ? 'Next' : 'Done'} → {next.label}</button>
+                  <button className="btn ghost sm" onClick={() => { completeStage(s.id); setStage(i + 1); }}>{done ? 'Next' : 'Mark done'}: {next.label} <Icon name="arrowRight" size={14} /></button>
                 )}
               </header>
               {grid(s.widgets, plan.columns)}
               {plan.oneStageAtATime && next && (
-                <button className="btn wide" onClick={() => { completeStage(s.id); setStage(i + 1); }}>Continue to {next.label} →</button>
+                <button className="btn wide" onClick={() => { completeStage(s.id); setStage(i + 1); }}>Continue to {next.label} <Icon name="arrowRight" size={14} /></button>
               )}
             </section>
           );

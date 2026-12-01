@@ -5,6 +5,8 @@ export interface Scope {
   from?: number;
   to?: number;
   timeLabel?: string;
+  /** Window ends "now": the planner slides `to` forward as live data arrives. */
+  live?: boolean;
   statuses?: TxStatus[];
   methods?: PaymentMethod[];
   gateways?: string[];
