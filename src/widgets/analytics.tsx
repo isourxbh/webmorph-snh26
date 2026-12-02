@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ago, applyScope, dateOf, groupBy, inr, pct, rateText, summarize, timeOf } from '../data/query';
+import { ago, applyScope, dateOf, groupBy, inr, pct, plural, rateText, summarize, timeOf, type Summary } from '../data/query';
 import { api } from '../data/store';
 import { BANKS, GATEWAYS, METHODS, REGIONS } from '../data/generate';
 import { copyText } from '../components/clipboard';
@@ -102,8 +102,14 @@ function CompareIssue({ db, scope, entities, goIntent }: Pick<Parameters<W>[0], 
     ? groupBy(applyScope(db.transactions, { ...scope, merchants: undefined }, { ignoreStatus: true }), (t) => t.merchant).sort((a, b) => b.revenue - a.revenue).map((g) => g.key)
     : iss.dim === 'gateway' ? [...GATEWAYS] : iss.dim === 'region' ? REGIONS : [...BANKS];
   const first = iss.known[0];
-  const pairs = first ? pool.filter((v) => v !== first).slice(0, 4).map((v) => [first, v]) : [[pool[0], pool[1]], [pool[0], pool[2]], [pool[1], pool[3] ?? pool[2]]];
+  const pairs = [[pool[0], pool[1]], [pool[0], pool[2]], [pool[1], pool[3] ?? pool[2]]];
   const when = entities.timeExplicit && scope.timeLabel ? ` ${scope.timeLabel.toLowerCase()}` : '';
+  // How each option stands right now, so the next pick is an informed one: against the value you did name when there is one.
+  const r = compareSegments(db, scope, { dim: iss.dim, values: first ? [first, ...pool.filter((v) => v !== first).slice(0, 7)] : pool.slice(0, 8) });
+  const base = first ? r.rows.find((x) => x.v === first) : undefined;
+  const gap = (s: Summary) => (base && base.s.successRate !== null && s.successRate !== null ? (s.successRate - base.s.successRate) * 100 : undefined);
+  const signed = (pts: number) => `${pts >= 0.05 ? '+' : pts <= -0.05 ? '−' : '±'}${Math.abs(pts).toFixed(1)} pts`;
+  const others = r.rows.filter((x) => x.v !== first);
   const head = iss.kind === 'duplicate' ? `Choose a different second ${noun}`
     : iss.kind === 'unsupported' ? `${iss.terms.map((t) => t[0].toUpperCase() + t.slice(1)).join(' and ')} isn't a payment method we track`
       : `Compare ${first} with which ${noun}?`;
@@ -114,9 +120,25 @@ function CompareIssue({ db, scope, entities, goIntent }: Pick<Parameters<W>[0], 
       <div className="eyebrow muted">Nothing to compare yet</div>
       <div className="compare-headline">{head}</div>
       <p className="muted">{why}</p>
-      <div className="chips">
-        {pairs.map(([a, b]) => <button key={`${a}-${b}`} className="chip on" onClick={() => goIntent('compare', `Compare ${a} vs ${b}${when}`)}>{a} vs {b}</button>)}
-        {iss.dim === 'method' && <button className="chip" onClick={() => goIntent('compare', `Compare all payment methods${when}`)}>All four methods</button>}
+      {!base && (
+        <div className="chips">
+          {pairs.map(([a, b]) => <button key={`${a}-${b}`} className="chip on" onClick={() => goIntent('compare', `Compare ${a} vs ${b}${when}`)}>{a} vs {b}</button>)}
+        </div>
+      )}
+      <div className="compare-options">
+        <div className="eyebrow muted">{base ? `${first} against each ${noun}` : `Each ${noun}`}{scope.timeLabel ? ` · ${scope.timeLabel}` : ''}</div>
+        <DataTable maxRows={6} columns={base ? [noun[0].toUpperCase() + noun.slice(1), 'Success rate', `vs ${first}`, 'Payments', ''] : [noun[0].toUpperCase() + noun.slice(1), 'Success rate', 'Payments']}
+          rows={others.map(({ v, s }) => {
+            const g = gap(s);
+            return base
+              ? [<BrandName name={v} />, rateText(s.successRate), g === undefined ? '—' : <span className={g < -0.05 ? 'tone-bad' : undefined}>{signed(g)}</span>, s.count.toLocaleString('en-IN'),
+                <button className="btn sm" aria-label={`Compare ${first} vs ${v}`} onClick={() => goIntent('compare', `Compare ${first} vs ${v}${when}`)}>Compare <Icon name="arrowRight" size={13} /></button>]
+              : [<BrandName name={v} />, rateText(s.successRate), s.count.toLocaleString('en-IN')];
+          })} />
+        <div className="row between wrap gap muted small">
+          {base ? <span className="num">{first} itself: {rateText(base.s.successRate)} · {plural(base.s.count, 'payment')}</span> : <span />}
+          {iss.dim === 'method' && <button className="chip" onClick={() => goIntent('compare', `Compare all payment methods${when}`)}>All four methods</button>}
+        </div>
       </div>
     </div>
   );

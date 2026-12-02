@@ -1,4 +1,4 @@
-import { ago, dateOf, groupBy, inr, inrExact, pct, rateText, summarize, timeOf } from '../data/query';
+import { ago, dateOf, groupBy, inr, inrExact, pct, plural, rateText, summarize, timeOf } from '../data/query';
 import { ERROR_CODES } from '../data/generate';
 import { isOpenDispute, refundBatch, scopedDisputes, scopedRefunds, scopedSettlements } from '../data/scoped';
 import type { IntentId } from '../engine/intents';
@@ -81,7 +81,7 @@ export const kpiDisputes: W = ({ db, scope }) => {
 
 export const kpiRisk: W = ({ db, scope }) => {
   const risky = useScoped(db, scope).filter((t) => t.riskScore >= 80 && !db.blockedCustomers.includes(t.customerId));
-  return <Kpi label="High-risk payments" value={String(risky.length)} sub={`${new Set(risky.map((t) => t.customerId)).size} customers`} tone={risky.length ? 'warn' : 'good'} />;
+  return <Kpi label="High-risk payments" value={String(risky.length)} sub={plural(new Set(risky.map((t) => t.customerId)).size, 'customer')} tone={risky.length ? 'warn' : 'good'} />;
 };
 
 export const volumeTrend: W = ({ db, scope, variant }) => {
@@ -129,6 +129,21 @@ export const gatewayStatus: W = ({ db, scope, variant }) => {
   const tx = useScoped(db, { ...scope, gateways: undefined });
   const rows = db.gateways.map((g) => ({ g, s: summarize(tx.filter((t) => t.gateway === g.name)), trend: seriesOf(db, { ...scope, gateways: [g.name] }).s }));
   if (variant === 'text') return <DataTable columns={['Gateway', 'Status', 'Success', 'Latency', 'Card share']} rows={rows.map(({ g, s }) => [g.name, g.status, rateText(s.successRate), s.count ? `${Math.round(s.avgLatency)} ms` : '—', pct(g.routingShare, 0)])} />;
+  // Side rail and phones: one line per gateway, same numbers, no stacked tiles.
+  if (variant === 'compact') {
+    return (
+      <ul className="gw-compact">
+        {rows.map(({ g, s }) => (
+          <li key={g.name} className="gw-row">
+            <BrandName name={g.name} size={18} />
+            <StatusPill s={g.status} />
+            <strong className="num gw-rate">{rateText(s.successRate)}</strong>
+            <span className="muted small num gw-meta">{s.count ? `${Math.round(s.avgLatency)} ms` : '—'} · {pct(g.routingShare, 0)} card</span>
+          </li>
+        ))}
+      </ul>
+    );
+  }
   return (
     <div className="gateway-grid">
       {rows.map(({ g, s, trend }) => (
@@ -246,8 +261,11 @@ export const refundsQueue: W = ({ db, scope, variant, openRecord }) => {
       : [<>{r.id}{r.flagged && r.status === 'pending' && <> <Pill tone="warn">flagged</Pill></>}</>, <BrandName name={r.merchant} />, inr(r.amount), r.reason, ago(r.requestedTs, db.now), <StatusPill s={r.status} />])} />;
 };
 
-export const disputesTable: W = ({ db, scope, variant, openRecord }) => {
-  const rows = scopedDisputes(db, scope).sort((a, b) => a.dueTs - b.dueTs);
+/** In the dispute workflow this is the queue (open / evidence only); elsewhere the history shows too, open first. */
+export const disputesTable: W = ({ db, scope, variant, openRecord, intent }) => {
+  const all = scopedDisputes(db, scope);
+  const rows = (intent === 'manage_disputes' ? all.filter(isOpenDispute) : all)
+    .sort((a, b) => Number(isOpenDispute(b)) - Number(isOpenDispute(a)) || a.dueTs - b.dueTs);
   return <DataTable maxRows={variant === 'compact' ? 5 : 8} columns={variant === 'compact' ? ['Dispute', 'Due', 'Status'] : ['Dispute', 'Merchant', 'Amount', 'Reason', 'Due', 'Status']}
     onRow={(i) => openRecord({ kind: 'dispute', id: rows[i].id })} rowLabel={(i) => `Open dispute ${rows[i].id}`}
     rows={rows.map((d) => variant === 'compact' ? [d.id, dateOf(d.dueTs), <StatusPill s={d.status} />]

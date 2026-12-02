@@ -102,8 +102,10 @@ function parseTimeRaw(text: string, now: number): { from: number; to: number; la
     .replace(/\bthis (week|month|year)s\b/g, 'this $1')
     .split(' ').map((tok) => dayWord(tok) ?? tok).join(' ');
   const sod = startOfDay(now);
+  if (/\bsince yesterday\b/.test(t)) return { from: sod - DAY, to: now, label: 'Since yesterday' };
   if (/\byesterday\b/.test(t)) return { from: sod - DAY, to: sod - 1, label: 'Yesterday', day: sod - DAY };
-  if (/\b(this morning|since morning)\b/.test(t)) return { from: sod + 6 * HOUR, to: now, label: 'Since 6 AM' };
+  // "This morning" before 6 AM is the morning so far: since midnight (never a window that ends before it starts).
+  if (/\b(this morning|since morning)\b/.test(t)) return now >= sod + 6 * HOUR ? { from: sod + 6 * HOUR, to: now, label: 'Since 6 AM' } : { from: sod, to: now, label: 'Since midnight' };
   if (/\btoday\b|\btonight\b/.test(t)) return { ...todayWindow(now), day: sod };
   if (/\bthis week\b|\bwtd\b/.test(t)) {
     const d = new Date(sod);
@@ -136,11 +138,21 @@ function parseTimeRaw(text: string, now: number): { from: number; to: number; la
     const n = parseInt(short[1], 10), unit = unitOf(short[2]);
     return { from: now - n * UNIT_MS[unit], to: now, label: rollingLabel(n, unit) };
   }
-  const since = t.match(/\bsince (\d{1,2})\s*(am|pm)?\b/);
+  // "since 14", "since 17:30", "since 6 pm": 24-hour unless AM / PM is given; minutes kept; a time later than now
+  // means the most recent one (yesterday at that time).
+  // Read from the raw text: normalising turns "17:30" into "17 30".
+  const since = text.toLowerCase().match(/\bsince\s+(\d{1,2})(?:[:.](\d{2}))?\s*(?:([ap])\.?m\b\.?)?/);
   if (since) {
-    let h = parseInt(since[1], 10) % 12;
-    if (since[2] === 'pm') h += 12;
-    return { from: sod + h * HOUR, to: now, label: `Since ${since[1]}${since[2] ?? ':00'}` };
+    let h = parseInt(since[1], 10);
+    const min = since[2] ? parseInt(since[2], 10) : 0;
+    const ap = since[3] && `${since[3]}m`;
+    if (min > 59 || (ap ? h < 1 || h > 12 : h > 23)) return undefined;
+    if (ap) h = (h % 12) + (ap === 'pm' ? 12 : 0);
+    let from = sod + h * HOUR + min * 60_000;
+    const shown = ap ? `${parseInt(since[1], 10)}${since[2] ? `:${since[2]}` : ''} ${ap.toUpperCase()}` : `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+    const yesterday = from > now;
+    if (yesterday) from -= DAY;
+    return { from, to: now, label: `Since ${shown}${yesterday ? ' yesterday' : ''}` };
   }
   return undefined;
 }

@@ -47,6 +47,7 @@ const PATHS: Record<string, string> = {
   flag: 'M3.75 14V2.5M3.75 3h8.5L10.5 6l1.75 3h-8.5',
   panel: 'M2.5 3.5h11v9h-11zM9.5 3.5v9',
   lock: 'M4.5 7.25h7a1 1 0 0 1 1 1v4.25a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1V8.25a1 1 0 0 1 1-1zM5.75 7.25V5.5a2.25 2.25 0 0 1 4.5 0v1.75',
+  more: 'M3.25 8h1M7.5 8h1M11.75 8h1',
   // intent icons
   grid: 'M2.5 2.5h4.5V7H2.5zM9 2.5h4.5V7H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z',
   swap: 'M2.5 5.5h10.5M10.5 3 13 5.5 10.5 8M13.5 10.5H3M5.5 8 3 10.5 5.5 13',

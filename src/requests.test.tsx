@@ -6,7 +6,7 @@ import { planLayout, resolveScope } from './engine/planner';
 import { DEFAULT_CONTEXT } from './engine/context';
 import { emptyLearned } from './engine/adaptation';
 import { generateDatabase, startOfDay } from './data/generate';
-import { applyScope } from './data/query';
+import { applyScope, plural } from './data/query';
 import { compareSegments, scopedSettlements, settlementMismatches } from './data/scoped';
 import { store } from './data/store';
 import { WIDGETS, type WidgetProps } from './widgets/registry';
@@ -94,8 +94,13 @@ describe('comparisons as asked', () => {
     store.reset();
     const dup = render('comparison', 'Compare card vs card success rate');
     expect(dup).toContain('Choose a different second method');
-    expect(dup).toContain('Card vs UPI');
+    // every other method, with its rate and gap against Card, one click from the real comparison
+    for (const m of ['UPI', 'NetBanking', 'Wallet']) expect(dup).toContain(`aria-label="Compare Card vs ${m}"`);
+    expect(dup).not.toContain('aria-label="Compare Card vs Card"');
+    expect(dup).toMatch(/[+−±]\d+\.\d pts/);
     expect(dup).not.toContain('leads');
+    const vsCash = render('comparison', 'compare card vs cash');
+    expect(vsCash).toContain('aria-label="Compare Card vs UPI"');
     const cash = render('comparison', 'Compare cash vs cash success rate');
     expect(cash).toContain('Cash isn&#x27;t a payment method we track');
     expect(cash).not.toContain('leads');
@@ -188,5 +193,98 @@ describe('urgent requests keep steps useful', () => {
     expect(byId.root.map((w) => w.id)).toEqual(['root_cause', 'failure_trend']);
     expect(byId.events.map((w) => [w.id, !!w.half])).toEqual([['related_events', true], ['gateway_status', true]]);
     expect(p.tray.some((w) => w.id === 'failed_tx')).toBe(true);
+  });
+});
+
+describe('review fixes (ASTRA, 3 Dec)', () => {
+  const at = (hh: number, mm = 0) => new Date(`2026-12-03T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00`).getTime();
+  const sod = startOfDay(at(12));
+  it.each([
+    ['this morning', at(2, 30), sod, 'Since midnight'],
+    ['this morning', at(10), sod + 6 * 3_600_000, 'Since 6 AM'],
+    ['since 14', at(15, 30), sod + 14 * 3_600_000, 'Since 14:00'],
+    ['since 17:30', at(18), sod + 17.5 * 3_600_000, 'Since 17:30'],
+    ['since 17:30', at(2, 30), sod - 6.5 * 3_600_000, 'Since 17:30 yesterday'],
+    ['since 6 pm', at(20), sod + 18 * 3_600_000, 'Since 6 PM'],
+    ['since 9am', at(11), sod + 9 * 3_600_000, 'Since 9 AM'],
+    ['failures since 9.15 p.m.', at(22), sod + 21.25 * 3_600_000, 'Since 9:15 PM'],
+    ['since 12 am', at(3), sod, 'Since 12 AM'],
+    ['since yesterday', at(11), sod - 86_400_000, 'Since yesterday'],
+  ] as const)('“%s” at a fixed clock → an ordered window with an accurate label', (q, now, from, label) => {
+    const t = parseTime(q, now)!;
+    expect(t).toMatchObject({ from, to: now, label });
+    expect(t.from).toBeLessThan(t.to);
+  });
+  it('rejects impossible clock times instead of guessing', () => {
+    expect(parseTime('since 25', at(12))).toBeUndefined();
+    expect(parseTime('since 13 pm', at(14))).toBeUndefined();
+  });
+
+  it('the open-dispute queue lists exactly the open disputes the summary counts', () => {
+    store.reset();
+    const db = store.get();
+    const open = db.disputes.filter((d) => d.status === 'open' || d.status === 'evidence').length;
+    expect(db.disputes.length).toBeGreaterThan(open); // there is closed history to leave out
+    const html = render('disputes_table', 'Review open chargebacks');
+    const shown = (html.match(/<tbody>(.*?)<\/tbody>/s)?.[1].match(/<tr/g) ?? []).length;
+    const more = Number(html.match(/Show all \(\+(\d+) more\)/)?.[1] ?? 0);
+    expect(shown + more).toBe(open);
+    expect(html).not.toMatch(/>(submitted|won|lost)</);
+    // elsewhere (overview) the full history is listed, open cases first
+    const all = render('disputes_table', 'overview');
+    const allShown = (all.match(/<tbody>(.*?)<\/tbody>/s)?.[1].match(/<tr/g) ?? []).length;
+    expect(allShown + Number(all.match(/Show all \(\+(\d+) more\)/)?.[1] ?? 0)).toBe(db.disputes.length);
+  });
+
+  it('no case still awaiting a response is already past its deadline', () => {
+    for (const at of [NOW, AFTER_MIDNIGHT, new Date('2026-12-06T09:00:00').getTime()]) {
+      const db = generateDatabase(at);
+      const open = db.disputes.filter((d) => d.status === 'open' || d.status === 'evidence');
+      expect(open.length).toBeGreaterThan(0);
+      for (const d of open) expect(d.dueTs).toBeGreaterThan(at);
+    }
+  });
+
+  it('a comparison that cannot run has no Drivers step to preview or go to', () => {
+    const r = detectIntent('compare card vs cash', undefined, NOW);
+    const p = planLayout({ intent: 'compare', entities: r.entities, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now: NOW });
+    expect(p.stages.map((s) => s.id)).toEqual(['compare']);
+    expect(p.tray.some((w) => w.id === 'method_mix' && /valid/.test(w.hiddenWhy ?? ''))).toBe(true);
+    const ok = detectIntent('compare card vs upi', undefined, NOW);
+    expect(planLayout({ intent: 'compare', entities: ok.entities, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now: NOW }).stages.map((s) => s.id)).toEqual(['compare', 'drivers']);
+  });
+
+  it('“N more” on a clarification matches the choices it reveals', () => {
+    const r = detectIntent('show me the leaky bucket', undefined, NOW);
+    const html = renderToStaticMarkup(<ClarifyCard query="show me the leaky bucket" result={r} reason="unsure" onPick={noop} onDismiss={noop} merchants={[]} onMerchant={noop} showing="x" />);
+    const primary = (html.match(/class="chip on"/g) ?? []).length;
+    expect(html).toContain(`>${10 - primary} more<`);
+  });
+
+  it('counts read as English', () => {
+    expect(plural(1, 'customer')).toBe('1 customer');
+    expect(plural(2, 'customer')).toBe('2 customers');
+    expect(plural(1234, 'payment')).toBe('1,234 payments');
+    expect(plural(0, 'batch', 'batches')).toBe('0 batches');
+  });
+
+  it('the side-rail gateway panel is one row per gateway with the same numbers as the tiles', () => {
+    const db = store.get();
+    const props: WidgetProps = { db, scope: {}, variant: 'compact', intent: 'compare', entities: extractEntities('compare gateways', NOW), refine: noop, completeStage: noop, goIntent: noop, widen: noop, openRecord: noop };
+    const Widget = WIDGETS.gateway_status;
+    const html = renderToStaticMarkup(<Widget {...props} />);
+    expect((html.match(/class="gw-row"/g) ?? []).length).toBe(db.gateways.length);
+    expect(html).not.toContain('gateway-grid');
+    const full = renderToStaticMarkup(<Widget {...props} variant="full" />);
+    for (const g of db.gateways) expect(full).toContain(g.name);
+  });
+
+  it('phones show single-number KPIs two to a row', () => {
+    const r = detectIntent('overview', undefined, NOW);
+    const p = planLayout({ intent: 'overview', entities: r.entities, ctx: { ...DEFAULT_CONTEXT, device: 'mobile', width: 390 }, learned: emptyLearned(), now: NOW });
+    const kpis = p.stages[0].widgets.filter((w) => w.kind === 'kpi');
+    expect(p.columns).toBe(1);
+    expect(kpis.length).toBeGreaterThan(3);
+    expect(kpis.every((w) => w.share === 0.5)).toBe(true);
   });
 });

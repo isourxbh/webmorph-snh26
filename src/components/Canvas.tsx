@@ -73,14 +73,14 @@ export function WorkflowNav({ plan, activeStage, completed, setStage, position, 
     <div className="nav-end">
     {/* Save stays reachable while you read any step (it saves the step you are on). */}
     {onSave && <button className="icon-btn" onClick={onSave} aria-label={`Save this view (${plan.stages[activeStage]?.label})`} title="Save this view"><Icon name="bookmark" size={15} /></button>}
-    <div className="view-toggle" role="group" aria-label="Workflow layout">
+    {n > 1 && <div className="view-toggle" role="group" aria-label="Workflow layout">
       <button className={stepView === 'step' ? 'on' : ''} aria-pressed={stepView === 'step'} onClick={() => setStepView('step')} title="Show one step at a time">
         <Icon name="square" size={13} /> Step view
       </button>
       <button className={stepView === 'all' ? 'on' : ''} aria-pressed={stepView === 'all'} onClick={() => setStepView('all')} title="Show every step on one scrolling page">
         <Icon name="rows" size={13} /> All steps
       </button>
-    </div>
+    </div>}
     </div>
   );
   if (position === 'top' && plan.oneStageAtATime) {
@@ -89,7 +89,10 @@ export function WorkflowNav({ plan, activeStage, completed, setStage, position, 
     const done = completed.includes(s.id);
     return (
       <nav className={`workflow-nav nav-top step-bar ${s.actionable ? 'actionable' : ''}`} aria-label={`${plan.label} workflow`}>
-        <div className="step-controls">
+        {n === 1
+          // One step: no Previous, picker or "last step" marker to read past — just what this step is.
+          ? <div className="step-controls"><span className="step-solo">{s.label}</span></div>
+          : <div className="step-controls">
           <button className="btn ghost step-prev" disabled={!prev} onClick={() => setStage(activeStage - 1)} aria-label={prev ? `Previous step: ${prev.label}` : 'Previous step'}>
             <Icon name="arrowLeft" size={15} /> <span className="hide-tab">Previous</span>
           </button>
@@ -99,7 +102,7 @@ export function WorkflowNav({ plan, activeStage, completed, setStage, position, 
                 <span className="hide-tab">Next:</span> {next.label} <Icon name="arrowRight" size={15} />
               </button>
             : <span className={`pill step-end ${done ? 'tone-good' : 'tone-neutral'}`}><span className="pill-dot" aria-hidden />{done ? 'Workflow complete' : 'Last step'}</span>}
-        </div>
+        </div>}
         <p className="step-hint muted hide-tab">{s.hint}</p>
         {toggle}
       </nav>
@@ -366,7 +369,8 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
     if (railEl) {
       const top = railEl.getBoundingClientRect().top;
       const cards = [...railEl.querySelectorAll<HTMLElement>('[data-wid]')];
-      const limit = (canGrow ? Math.max(mainH, avail) : main.offsetHeight) + 32;
+      // Never past the first screen unless the main column is longer; a short main column still lets the rail fill that screen.
+      const limit = Math.max((canGrow ? mainH : main.offsetHeight) + 32, avail);
       rail = 0;
       for (const c of cards) {
         const bottom = c.getBoundingClientRect().bottom - top;
@@ -379,8 +383,9 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
     const grow = canGrow && extra > 24 ? Math.min(380, Math.floor(extra / rows.size)) : 0;
     // A short step that cannot grow shows what comes next beneath it (or, at the end, what you did) instead of
     // leaving the rest of the screen empty.
-    const hasMore = !!plan.stages[activeStage + 1] || widgetProps.db.events.some((e) => e.kind === 'action');
-    const peek = plan.oneStageAtATime && !canGrow && avail - mainH > 240 && hasMore;
+    // (Not under a comparison that cannot run yet: that step is the whole answer until a valid pair is chosen.)
+    const hasMore = !!plan.stages[activeStage + 1] || (!widgetProps.entities.compareIssue && widgetProps.db.events.some((e) => e.kind === 'action'));
+    const peek = plan.oneStageAtATime && !canGrow && avail - mainH > 200 && hasMore;
     setFit({ ...fit, phase: 'done', rail: peek ? Infinity : rail, grow, peek });
   });
   const layoutKey = `${live.grow}|${viewport.w}|${plan.density}`;

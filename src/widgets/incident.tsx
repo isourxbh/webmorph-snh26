@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { Scope } from '../data/query';
-import { inr, pct, timeOf } from '../data/query';
+import { inr, pct, plural, timeOf } from '../data/query';
 import { api } from '../data/store';
 import { ERROR_CODES } from '../data/generate';
 import { duration, incidentStatus, OBSERVE_MIN, type IncidentStatus } from '../data/incident';
@@ -42,7 +42,7 @@ export const failedTx: W = ({ db, scope, variant, openRecord }) => {
           ))}
         </div>
         <button className="btn ghost sm" onClick={() => downloadCsv('failed-transactions.csv', [['id', 'time', 'merchant', 'method', 'gateway', 'bank', 'amount', 'error'], ...list.map((t) => [t.id, new Date(t.ts).toISOString(), t.merchant, t.method, t.gateway, t.bank, t.amount, t.errorCode ?? ''])])}>
-          <Icon name="download" size={14} /> Export {list.length} rows
+          <Icon name="download" size={14} /> Export {plural(list.length, 'row')}
         </button>
       </div>
       <DataTable maxRows={variant === 'compact' ? 5 : 8} onRow={(i) => openRecord({ kind: 'tx', id: list[i].id })} rowLabel={(i) => `Open payment ${list[i].id}`}

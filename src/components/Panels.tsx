@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Database } from '../data/types';
-import { ago, inr, pct, timeOf, type Scope } from '../data/query';
+import { ago, inr, pct, plural, timeOf, type Scope } from '../data/query';
 import { todayWindow } from '../data/generate';
 import { duration, incidentStatus } from '../data/incident';
 import type { SavedWorkspace } from '../data/workspaces';
@@ -12,6 +12,7 @@ import type { LayoutPlan, PlannedWidget } from '../engine/planner';
 import type { A11yPrefs, Density, Device, UIContext } from '../engine/context';
 import type { Entities, Urgency } from '../engine/entities';
 import { Icon } from './Icons';
+import { TableWrap } from '../widgets/primitives';
 
 export type Theme = 'dark' | 'light';
 export type Accent = 'amber' | 'emerald' | 'indigo';
@@ -82,7 +83,7 @@ export function layoutSummary(plan: LayoutPlan, entities: Entities): string {
   const versus = entities.compare ? `${entities.compare.values.join(' vs ')}: ` : '';
   const filters = [...(s.methods ?? []), ...(s.gateways ?? []).map((g) => `${g} gateway`), ...(s.regions ?? []).map((r) => `${r} region`), ...(s.banks ?? []),
     ...(s.merchants && (s.merchants.length > 1) && !entities.compare ? s.merchants : [])].filter((f) => !entities.compare?.values.includes(f));
-  const shape = plan.mode === 'workflow' ? `, in ${plan.stages.length} steps` : plan.mode === 'custom' ? `, ${plan.stages[0].widgets.length} widgets` : '';
+  const shape = plan.mode === 'workflow' ? `, in ${plural(plan.stages.length, 'step')}` : plan.mode === 'custom' ? `, ${plan.stages[0].widgets.length} widgets` : '';
   return `Showing ${versus}${owner}${SHOWS[plan.intent]}${filters.length ? ` (${filters.join(', ')})` : ''}${period(plan.scope.timeLabel)}${shape}.`;
 }
 
@@ -128,7 +129,7 @@ export function ExplainPanel({ result, plan, ctx, entities, onClose }: { result:
       </details>
       <details className="explain-more">
         <summary>Every widget's score · {placed.length}</summary>
-        <div className="table-wrap">
+        <TableWrap>
           <table className="small">
             <thead><tr><th>Widget</th><th>Where</th><th>Score</th><th>Biggest reasons</th></tr></thead>
             <tbody>
@@ -140,7 +141,7 @@ export function ExplainPanel({ result, plan, ctx, entities, onClose }: { result:
               ))}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
       </details>
     </Drawer>
   );
@@ -251,8 +252,9 @@ export function ClarifyCard({ query, result, onPick, onDismiss, reason, merchant
 }) {
   const [more, setMore] = useState(false);
   const ranked = result?.ranked.map((r) => r.intent).filter((i) => i !== 'custom_view' && !(reason === 'wrong' && i === result?.intent)) ?? [];
-  const likely = ranked.slice(0, 3);
-  const rest = INTENT_LIST.map((d) => d.id).filter((i) => !likely.includes(i) && !(reason === 'wrong' && i === result?.intent));
+  const choices = INTENT_LIST.map((d) => d.id).filter((i) => !(reason === 'wrong' && i === result?.intent));
+  const primary = ranked.length ? ranked.slice(0, 3) : choices.slice(0, 3);
+  const others = choices.filter((i) => !primary.includes(i));
   const aboutMerchant = reason === 'unsure' && ranked.slice(0, 2).includes('merchant_health') && !result?.entities.scope.merchants?.length;
   return (
     <div className="clarify" role="alertdialog" aria-label="Clarify your request">
@@ -267,9 +269,9 @@ export function ClarifyCard({ query, result, onPick, onDismiss, reason, merchant
           </>
         )}
         <div className="chips">
-          {(likely.length ? likely : rest.slice(0, 3)).map((i) => <button key={i} className="chip on" onClick={() => onPick(i)}><Icon name={INTENTS[i].icon} size={12} /> {INTENTS[i].label}</button>)}
-          {more && rest.filter((i) => likely.length || !rest.slice(0, 3).includes(i)).map((i) => <button key={i} className="chip" onClick={() => onPick(i)}><Icon name={INTENTS[i].icon} size={12} /> {INTENTS[i].label}</button>)}
-          <button className="chip ghost-chip" aria-expanded={more} onClick={() => setMore(!more)}>{more ? 'Fewer' : `${rest.length} more`}</button>
+          {primary.map((i) => <button key={i} className="chip on" onClick={() => onPick(i)}><Icon name={INTENTS[i].icon} size={12} /> {INTENTS[i].label}</button>)}
+          {more && others.map((i) => <button key={i} className="chip" onClick={() => onPick(i)}><Icon name={INTENTS[i].icon} size={12} /> {INTENTS[i].label}</button>)}
+          {others.length > 0 && <button className="chip ghost-chip" aria-expanded={more} onClick={() => setMore(!more)}>{more ? 'Fewer' : `${others.length} more`}</button>}
         </div>
         <div className="small muted clarify-under">Below: your previous view ({showing.toLowerCase()}).</div>
       </div>
@@ -288,7 +290,7 @@ export function ContextBar({ plan, entities, confidence, notices = [], onRemoveM
   onRate: (v: 1 | -1, reason?: 'cluttered' | 'missing' | 'wrong-task') => void; rated: 1 | -1 | 0; onSave: () => void;
 }) {
   const [asking, setAsking] = useState(false);
-  const size = plan.mode === 'workflow' ? `${plan.stages.length} steps` : `${plan.stages[0]?.widgets.length ?? 0} widgets`;
+  const size = plan.mode === 'workflow' ? plural(plan.stages.length, 'step') : plural(plan.stages[0]?.widgets.length ?? 0, 'widget');
   return (
     <div className={`contextbar urgency-${plan.urgency}`}>
       <div className="ctx-main">
@@ -309,9 +311,9 @@ export function ContextBar({ plan, entities, confidence, notices = [], onRemoveM
         </div>
       </div>
       <div className="ctx-actions">
-        {plan.intent !== 'overview' && <button className="btn ghost sm" onClick={onHome}><Icon name="arrowLeft" size={14} /> Overview</button>}
-        <button className="btn ghost sm save-btn" onClick={onSave} title="Save this workspace with its scope, step, pins, notes and data"><Icon name="bookmark" size={14} /> <span className="hide-tab">Save</span></button>
-        <button className="btn ghost sm" onClick={onExplain}><Icon name="help" size={14} /> <span className="hide-tab">Why this layout?</span></button>
+        {plan.intent !== 'overview' && <button className="btn ghost sm" onClick={onHome} aria-label="Overview" title="Back to the overview"><Icon name="arrowLeft" size={14} /> <span className="hide-tab" aria-hidden>Overview</span></button>}
+        <button className="btn ghost sm save-btn" onClick={onSave} aria-label="Save this view" title="Save this view"><Icon name="bookmark" size={14} /> <span className="hide-tab" aria-hidden>Save</span></button>
+        <button className="btn ghost sm" onClick={onExplain} aria-label="Why this layout?" title="Why this layout?"><Icon name="help" size={14} /> <span className="hide-tab" aria-hidden>Why this layout?</span></button>
         <span className="rate" role="group" aria-label="Rate this layout">
           <span className="small muted hide-md">Helpful?</span>
           <button className={`tool ${rated === 1 ? 'on' : ''}`} onClick={() => { onRate(1); setAsking(false); }} aria-label="Layout helpful"><Icon name="thumbUp" /></button>
@@ -347,7 +349,7 @@ export function IncidentBanner({ db, onInvestigate }: { db: Database; onInvestig
         <span className="incident-tag"><Icon name="check" size={13} /> Resolved {timeOf(at)}</span>
         <div className="incident-text">
           <strong>{inc.id} · {inc.label}</strong>
-          <span className="incident-sub">{inc.recovered} payments recovered · fixed and verified in {duration(at - inc.confirmedAt)}{v ? ` · ${pct(v.before, 0)} failing before, ${pct(v.rate, 1)} after` : ''}</span>
+          <span className="incident-sub">{plural(inc.recovered, 'payment')} recovered · fixed and verified in {duration(at - inc.confirmedAt)}{v ? ` · ${pct(v.before, 0)} failing before, ${pct(v.rate, 1)} after` : ''}</span>
         </div>
         <div className="incident-actions">
           <button className="btn ghost sm" onClick={onInvestigate}><Icon name="clock" size={13} /> View timeline</button>
@@ -366,7 +368,7 @@ export function IncidentBanner({ db, onInvestigate }: { db: Database; onInvestig
       <div className="incident-text">
         <strong>{critical.title}</strong>
         <span className="incident-sub num">
-          {top ? `${failed.length} failed payments in ${top.label} · ${inr(failed.reduce((a, t) => a + t.amount, 0))} at risk` : critical.detail}
+          {top ? `${plural(failed.length, 'failed payment')} in ${top.label} · ${inr(failed.reduce((a, t) => a + t.amount, 0))} at risk` : critical.detail}
           {onset ? ` · started ${ago(onset, db.now)}` : ''}{st ? ` · ${st.inc.id} confirmed, ${done} of 5 steps done` : ''}
         </span>
       </div>

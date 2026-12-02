@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { BrandMark, BrandName, Icon } from '../components/Icons';
 import { healthColor } from './palette';
 import { extraRows, useGrow } from './space';
@@ -440,6 +440,35 @@ export function RadialGauge({ value, size = 72, sweep = 270, thickness = 9, disp
 
 // ---------------------------------------------------------------- tables & bits
 
+/**
+ * The box around a table. On a narrow screen it scrolls sideways; while it does, it is a named, focusable region so
+ * keyboard users can reach the hidden columns with the arrow keys (named after the card's heading).
+ */
+export function TableWrap({ children, ...rest }: HTMLAttributes<HTMLDivElement>) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [scroll, setScroll] = useState<{ label?: string } | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const check = () => setScroll((cur) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return null;
+      const label = el.closest('[data-wid]')?.querySelector('h3[id]')?.id;
+      return cur && cur.label === label ? cur : { label };
+    });
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <div ref={ref} className="table-wrap" {...rest}
+      {...(scroll ? { tabIndex: 0, role: 'region', ...(scroll.label ? { 'aria-labelledby': scroll.label } : { 'aria-label': 'Table' }) } : {})}>
+      {children}
+    </div>
+  );
+}
+
 export function DataTable({ columns, rows, maxRows, caption, onRow, rowLabel }: {
   columns: string[]; rows: ReactNode[][]; maxRows?: number; caption?: string;
   /** Opens the row's record; the first cell becomes a button so keyboard users can reach it too. */
@@ -453,7 +482,7 @@ export function DataTable({ columns, rows, maxRows, caption, onRow, rowLabel }: 
   const shown = collapsible && !expanded ? rows.slice(0, maxRows) : rows;
   const hidden = collapsible ? rows.length - maxRows! : 0;
   return (
-    <div className="table-wrap" {...(maxRows && rows.length > maxRows - extraRows(grow) ? { 'data-grow': '' } : {})}>
+    <TableWrap {...(maxRows && rows.length > maxRows - extraRows(grow) ? { 'data-grow': '' } : {})}>
       <table>
         {caption && <caption className="sr-only">{caption}</caption>}
         <thead><tr>{columns.map((c, i) => <th key={c + i} scope="col">{c}</th>)}</tr></thead>
@@ -476,7 +505,7 @@ export function DataTable({ columns, rows, maxRows, caption, onRow, rowLabel }: 
           <Icon name={expanded ? 'caretUp' : 'caretDown'} size={12} />
         </button>
       )}
-    </div>
+    </TableWrap>
   );
 }
 

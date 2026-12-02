@@ -212,9 +212,13 @@ export function generateDatabase(now = Date.now(), seed = 2026): Database {
     const t = successTx[r.int(40, successTx.length - 1)];
     const opened = now - r.int(1, 12) * DAY + r.int(0, 20) * HOUR;
     const status = r.weighted([['open', 6], ['evidence', 4], ['submitted', 2], ['won', 2], ['lost', 1]] as const);
+    const due = opened + r.int(7, 14) * DAY;
+    // A case still waiting for a response is never past its deadline: the network would already have closed it
+    // as lost. Those land 2–7 days out instead (same draws, so the rest of the data is unchanged).
+    const awaiting = status === 'open' || status === 'evidence';
     return {
       id: `DSP-${310 + i}`, txId: t.id, merchant: t.merchant, amount: t.amount, reason: r.pick(reasons),
-      openedTs: opened, dueTs: opened + r.int(7, 14) * DAY, status,
+      openedTs: opened, dueTs: awaiting && due <= now ? due + 7 * DAY : due, status,
       evidence: status === 'open' ? [] : ['Invoice', ...(r.next() < 0.5 ? ['Delivery proof'] : [])],
     };
   });

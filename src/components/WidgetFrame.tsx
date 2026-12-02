@@ -18,6 +18,7 @@ export interface FrameHandlers {
  */
 export function WidgetFrame({ w, span, stretch, hero, minHeight, extra = 0, hideTitle, props, handlers, rated }: { w: PlannedWidget; span: number; stretch?: boolean; hero?: boolean; minHeight?: number; extra?: number; hideTitle?: boolean; props: WidgetProps; handlers: FrameHandlers; rated?: number }) {
   const [why, setWhy] = useState(false);
+  const [tools, setTools] = useState(false);
   const grow = useGrow();
   const Body = WIDGETS[w.id];
   const top = [...w.reasons].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).slice(0, 5);
@@ -36,7 +37,8 @@ export function WidgetFrame({ w, span, stretch, hero, minHeight, extra = 0, hide
           <h3 id={`h-${w.id}`} tabIndex={-1}>{w.title}</h3>
           {sub && props.variant !== 'compact' && <div className="widget-sub">{sub}{timed ? ` · ${timed}` : ''}</div>}
         </div>
-        <div className="widget-tools" role="toolbar" aria-label={`${w.title} options`}>
+        <div className={`widget-tools ${tools ? 'open' : ''}`} role="toolbar" aria-label={`${w.title} options`}>
+          <button className="tool tool-more" onClick={() => setTools(!tools)} aria-expanded={tools} aria-label={`${w.title} actions`} title="Actions"><Icon name={tools ? 'x' : 'more'} /></button>
           <button className={`tool ${why ? 'on' : ''}`} onClick={() => setWhy(!why)} aria-expanded={why} title="Why is this here?" aria-label="Why is this here?"><Icon name="help" /></button>
           <button className={`tool ${rated && rated > 0 ? 'on' : ''}`} onClick={() => handlers.onRate(w.id, 1)} title="More useful for this task" aria-label="Rate useful"><Icon name="thumbUp" /></button>
           <button className={`tool ${rated && rated < 0 ? 'on' : ''}`} onClick={() => handlers.onRate(w.id, -1)} title="Less useful for this task" aria-label="Rate not useful"><Icon name="thumbDown" /></button>

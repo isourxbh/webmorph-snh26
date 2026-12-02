@@ -28,13 +28,13 @@
   --ink: #fafafa;
   --ink-2: #e4e4e7;
   --muted: #a1a1aa;
-  --faint: #71717a;
+  --faint: #8e8e98;
   /* accent: text/icons, fill: marks; tonal shades alternate light/deep for neighbouring slices */
   --accent: var(--a-400);
   --accent-fill: var(--a-400);
   --t1: var(--a-400); --t2: var(--a-700); --t3: var(--a-300); --t4: var(--a-600); --t5: var(--a-200); --t6: var(--a-800);
   /* invert pills: solid white CTA, matte-black outline secondary */
-  --cta-bg: #fafafa; --cta-ink: #09090b; --cta-hover: #d4d4d8;
+  --cta-bg: #fafafa; --cta-ink: #09090b; --cta-hover: #d4d4d8; --cta-soft: #52525b;
   --pill-bg: #0b0b0d; --pill-line: rgba(255, 255, 255, 0.16);
   /* One colour family: healthy reads neutral, warnings pale accent, failures vivid accent. */
   --good: #a1a1aa;
@@ -66,14 +66,14 @@
   --ink: #09090b;
   --ink-2: #27272a;
   --muted: #52525b;
-  --faint: #a1a1aa;
+  --faint: #6b6b75;
   --accent: var(--a-700);
   --accent-fill: var(--a-500);
   --t1: var(--a-500); --t2: var(--a-300); --t3: var(--a-700); --t4: var(--a-400); --t5: var(--a-800); --t6: var(--a-200);
-  --cta-bg: #09090b; --cta-ink: #fafafa; --cta-hover: #3f3f46;
+  --cta-bg: #09090b; --cta-ink: #fafafa; --cta-hover: #3f3f46; --cta-soft: #a1a1aa;
   --pill-bg: #ffffff; --pill-line: rgba(0, 0, 0, 0.16);
   --good: #52525b;
-  --bad: var(--a-600);
+  --bad: var(--a-700); /* a-600 as text is 3.2:1 on the page; a-700 keeps failures vivid and readable */
   --warn: var(--a-800);
   --bad-solid: var(--a-700); --bad-ink: #ffffff;
   --glow: 5%;
@@ -215,6 +215,8 @@ code, .mono { font-family: var(--mono); font-size: 0.86em; }
 }
 .chip:hover { background: var(--surface-2); }
 .chip.on { background: color-mix(in srgb, var(--accent) 14%, transparent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--accent); font-weight: 500; }
+/* Light mode: small accent text on an accent tint needs the darker step (a-700 on its own tint is 3.7–4.4:1). */
+[data-theme='light'] :is(.chip.on, .lead-tag, .intent-pill, .tray-badge.user) { color: var(--a-800); }
 .chip.static { cursor: default; background: var(--surface-2); color: var(--muted); }
 .chip.static:hover { background: var(--surface-2); }
 .chip.removable .icon { opacity: .55; }
@@ -853,7 +855,7 @@ tr.clickable:hover .row-open { text-decoration: underline; text-decoration-color
    command bar's own panel lists the same examples as the quick-start strip). */
 .device-mobile .intent-strip { display: none; }
 .device-mobile .incident-text strong { font-size: 15px; }
-.device-mobile .incident-sub { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+.device-mobile .incident-sub { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .device-mobile .stage-count, .device-mobile .stage-head p, .device-mobile .ctx-actions .rate, .device-mobile .ctx-actions .save-btn, .device-mobile .live-switch { display: none; }
 .device-mobile .stage { padding-top: 8px; }
 .device-mobile .stage-head { margin-bottom: 10px; }
@@ -861,6 +863,12 @@ tr.clickable:hover .row-open { text-decoration: underline; text-decoration-color
 .device-mobile .ctx-title { font-size: 20px; margin-bottom: 4px; }
 .device-mobile .ctx-meta { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
 .device-mobile .contextbar { gap: 8px; }
+/* Phone: the title and its two icon buttons share one row; filters and notes run full width beneath. */
+.device-mobile .contextbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; row-gap: 2px; }
+.device-mobile .ctx-main, .device-mobile .ctx-text { display: contents; }
+.device-mobile .ctx-title { grid-column: 1; grid-row: 1; margin: 0; }
+.device-mobile .ctx-actions { grid-column: 2; grid-row: 1; flex-wrap: nowrap; }
+.device-mobile .ctx-meta, .device-mobile .ctx-notice { grid-column: 1 / -1; }
 .device-mobile .ctx-actions .btn.sm { padding: 0 10px; }
 .device-mobile .incident { padding: 10px 12px; gap: 8px; }
 .device-mobile .incident-text { min-width: 0; flex-basis: 100%; }
@@ -881,7 +889,8 @@ tr.clickable:hover .row-open { text-decoration: underline; text-decoration-color
 .step-current:hover { border-color: color-mix(in srgb, var(--accent-fill) 50%, var(--line-strong)); }
 .step-of { display: inline-flex; align-items: baseline; justify-content: center; gap: 1px; min-width: 44px; height: 30px; line-height: 30px; padding: 0 9px; border-radius: 8px; background: var(--cta-bg); color: var(--cta-ink); font-weight: 700; font-size: 15px; }
 .step-of .muted { font-size: 12px; }
-.step-of .muted { color: color-mix(in srgb, var(--cta-ink) 55%, transparent); font-weight: 600; }
+.step-of .muted { color: var(--cta-soft); font-weight: 600; }
+.step-solo { font-size: 19px; font-weight: 650; letter-spacing: -0.02em; padding: 0 2px; white-space: nowrap; }
 .step-name { font-size: 19px; font-weight: 650; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .urgency-2 .step-bar.actionable .step-name { color: var(--bad); }
 .step-hint { flex: 1; min-width: 0; margin: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -914,7 +923,7 @@ tr.clickable:hover .row-open { text-decoration: underline; text-decoration-color
 .clarify-label { margin-top: 8px; }
 .clarify-under { margin-top: 8px; }
 .chip.ghost-chip { border-style: dashed; color: var(--muted); }
-.clarifying .workspace, .clarifying > main.canvas, .clarifying .contextbar, .clarifying .nav-top { opacity: .42; filter: saturate(.6); transition: opacity .2s; }
+.clarify { box-shadow: 0 10px 30px -14px color-mix(in srgb, var(--warn) 55%, transparent); }
 
 /* Why this layout? */
 .explain-lead { font-size: 18px; line-height: 1.45; color: var(--ink); font-weight: 550; letter-spacing: -0.01em; }
@@ -947,6 +956,8 @@ tr.clickable:hover .row-open { text-decoration: underline; text-decoration-color
 .compare-issue { display: flex; flex-direction: column; gap: 8px; padding: 6px 0 4px; }
 .compare-issue .chips { gap: 8px; }
 .compare-issue .chip { padding: 6px 14px; font-size: 14px; }
+.compare-options { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.compare-options td:last-child { text-align: right; width: 1%; white-space: nowrap; }
 
 /* Report step */
 .report-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px 20px; flex-wrap: wrap; }
@@ -971,3 +982,17 @@ tr.clickable:hover .row-open { text-decoration: underline; text-decoration-color
 .routing-share { display: flex; align-items: center; gap: 10px; min-width: 180px; }
 .routing-share .bar { flex: 1; height: 8px; }
 .compare-tile > .row.between { flex-wrap: wrap; row-gap: 4px; }
+
+/* Compact gateway rows (side rail, phones): one line per gateway. */
+.gw-compact { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.gw-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'name rate' 'pill meta'; gap: 4px 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.gw-row:last-child { border-bottom: 0; }
+.gw-row .brand-name { grid-area: name; font-weight: 600; }
+.gw-row .pill { grid-area: pill; justify-self: start; }
+.gw-rate { grid-area: rate; font-size: 18px; text-align: right; }
+.gw-meta { grid-area: meta; text-align: right; }
+
+/* Touch: a card's five actions fold behind one "More" button. */
+.tool-more { display: none; }
+.touch .tool-more { display: inline-grid; }
+.touch .widget-tools:not(.open) > .tool:not(.tool-more) { display: none; }

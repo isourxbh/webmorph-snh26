@@ -6,7 +6,7 @@ import {
   decisionOf, isOpenDispute, refundBatch, scopedDisputes, scopedRefunds, settlementMismatches, suspiciousCustomers,
 } from '../data/scoped';
 import { BrandName, Icon } from '../components/Icons';
-import { BarList, DataTable, Empty, Kpi, KpiRow, Pill } from './primitives';
+import { BarList, DataTable, Empty, Kpi, KpiRow, Pill, TableWrap } from './primitives';
 import {
   ActionPreview, DAY, FilteredEmpty, IdList, NARROWING, ReceiptCard, StatusPill, TIME_KEYS, actionScope, activeFilters, downloadCsv, latestReceipt, statusTone, useScoped, type W,
 } from './shared';
@@ -143,7 +143,8 @@ export const disputeDeadlines: W = ({ db, scope }) => {
   if (!open.length) return <Empty>No open disputes in this scope.</Empty>;
   return <BarList items={open.map((d) => {
     const days = Math.max(0, (d.dueTs - db.now) / DAY);
-    return { label: `${d.id} · ${d.merchant}`, value: Math.max(0.3, 14 - days), display: `${days.toFixed(1)} days left`, tone: days < 3 ? 'bad' : days < 7 ? 'warn' : 'accent' };
+    // (Live time can overtake a deadline during a long session.)
+    return { label: `${d.id} · ${d.merchant}`, value: Math.max(0.3, 14 - days), display: d.dueTs <= db.now ? 'Overdue' : `${days.toFixed(1)} days left`, tone: days < 3 ? 'bad' : days < 7 ? 'warn' : 'accent' };
   })} max={14} />;
 };
 
@@ -254,9 +255,9 @@ export const routingControl: W = ({ db, scope }) => {
   const healthy = (name: string) => db.gateways.find((y) => y.name === name)?.status === 'healthy';
   return (
     <div className="stack">
-      <div className="table-wrap">
+      <TableWrap>
         <table className="routing-table">
-          <thead><tr><th>Gateway</th><th>Status</th><th>Card share</th><th>Card success</th><th>Card payments</th><th>Latency</th><th /></tr></thead>
+          <thead><tr><th>Gateway</th><th>Status</th><th>Card share</th><th>Card success</th><th>Card payments</th><th>Latency</th><th><span className="sr-only">Action</span></th></tr></thead>
           <tbody>
             {db.gateways.map((g) => {
               const s = summarize(tx.filter((t) => t.gateway === g.name));
@@ -275,7 +276,7 @@ export const routingControl: W = ({ db, scope }) => {
             })}
           </tbody>
         </table>
-      </div>
+      </TableWrap>
       <div className="row gap wrap">
         <button className="btn ghost sm" onClick={() => api.restoreRouting()}>Restore default routing</button>
         <span className="muted small">Card success and payments: {scope.timeLabel ?? 'all time'}.</span>

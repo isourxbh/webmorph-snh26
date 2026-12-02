@@ -181,10 +181,12 @@ export default function App() {
   // `after` runs once the new DOM is in place but before the new view is captured, so scroll anchoring and
   // focus moves happen inside the transition instead of scrolling mid-animation.
   const morph = useCallback((fn: () => void, after?: () => void) => {
-    const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown };
+    const doc = document as Document & { startViewTransition?: (cb: () => void) => { ready: Promise<void> } };
     const run = () => { flushSync(fn); after?.(); };
     if (!doc.startViewTransition || ctx.a11y.reducedMotion) { run(); return; }
-    doc.startViewTransition(run);
+    // The animation can be cut short (on a phone the keyboard closing resizes the viewport); the new view is
+    // already in place by then, so a skipped animation is not an error.
+    doc.startViewTransition(run).ready.catch(() => undefined);
   }, [ctx.a11y.reducedMotion]);
 
   const setTheme = (t: Theme) => morph(() => setThemeState(t));
@@ -416,7 +418,7 @@ export default function App() {
           onSubmit={submit} liveMorph={liveMorph} setLiveMorph={setLiveMorph}
           onLiveApply={(r) => r.intent && apply(r.intent, r.entities, r.query, r)} />
         <div className="topbar-actions">
-          <button className={`live-toggle ${live ? 'on' : ''}`} onClick={() => { setLive(!live); if (!live) setSnapshotAt(null); }} aria-pressed={live} title={live ? 'Pause live data' : 'Resume live data'}>
+          <button className={`live-toggle ${live ? 'on' : ''}`} onClick={() => { setLive(!live); if (!live) setSnapshotAt(null); }} aria-pressed={live} aria-label="Live data" title={live ? 'Pause live data' : 'Resume live data'}>
             <span className="live-dot" aria-hidden /><span className="hide-sm">{live ? 'Live' : 'Paused'}</span>
           </button>
           <button className="btn ghost sm" onClick={openWorkspaces} aria-label={`Saved workspaces: ${workspaces.length}`} title="Saved workspaces">

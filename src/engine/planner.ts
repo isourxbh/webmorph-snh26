@@ -191,6 +191,14 @@ export function fillRows(ws: PlannedWidget[], cols: number): PlannedWidget[] {
     used += w.span;
   }
   if (row.length) rows.push(row);
+  // One column (phones): consecutive single-number KPIs pair up, two to a row.
+  if (cols === 1) {
+    for (let i = 0; i + 1 < out.length; i++) {
+      const a = out[i], b = out[i + 1];
+      if (a.kind === 'kpi' && b.kind === 'kpi' && !GROUP_WIDGETS.has(a.id) && !GROUP_WIDGETS.has(b.id) && !a.share) { a.share = b.share = 0.5; i++; }
+    }
+    return out;
+  }
   for (const r of rows) {
     const left = cols - r.reduce((x, w) => x + w.span, 0);
     if (left <= 0) continue;
@@ -243,7 +251,13 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
       decisions.push(`The standard ${scored.length}-widget dashboard, ordered by your feedback`);
     }
   } else {
-    stages = def.stages.map((st) => {
+    // "Card vs Card" / "Card vs Cash": nothing to explain yet, so no Drivers step until a valid pair is chosen.
+    const waiting = intent === 'compare' && !!entities.compareIssue;
+    if (waiting) {
+      def.stages.filter((st) => st.id === 'drivers').flatMap((st) => st.widgets).forEach((id) => tray.push(auto(make(id, false, false), 'Shown once two valid values are compared')));
+      decisions.push('Drivers wait for a valid comparison');
+    }
+    stages = def.stages.filter((st) => !(waiting && st.id === 'drivers')).map((st) => {
       const visible = st.widgets.filter((id) => !hidden.has(id) || st.widgets.length === 1);
       st.widgets.filter((id) => !visible.includes(id)).forEach((id) => tray.push(byUser(make(id, false, false))));
       // Keep authored order, but strong feedback can reorder within a stage.
