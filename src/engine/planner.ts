@@ -84,6 +84,8 @@ export function resolveScope(intent: IntentId, e: Entities, now: number): { scop
     if (scope.rolling && scope.from !== undefined && scope.to !== undefined) scope.from = now - (scope.to - scope.from);
     scope.to = now;
   }
+  // Settlement batches are daily: "today" means today's batches even just after midnight.
+  if (scope.day !== undefined && intent === 'reconcile_settlements') scope.timeLabel = scope.day >= startOfDay(now) ? 'Today' : 'Yesterday';
   const def = INTENTS[intent].defaultWindow;
   if (!e.timeExplicit && def) {
     if (def === 'today') { const w = todayWindow(now); Object.assign(scope, { from: w.from, to: w.to, timeLabel: w.label, live: true }); }
@@ -139,11 +141,14 @@ export function scoreWidget(id: string, intent: IntentId, e: Entities, ctx: UICo
   return { score: reasons.reduce((a, r) => a + r.delta, 0), reasons, pinned };
 }
 
-const plan1 = (w: PlannedWidget, cols: number) => (w.kind === 'kpi' ? 1 : cols);
+/** Urgent steps: a single number takes one column; grouped metrics (four KPIs in a strip) and everything else the row. */
+const plan1 = (w: PlannedWidget, cols: number) => (w.kind === 'kpi' && !GROUP_WIDGETS.has(w.id) ? 1 : cols);
+/** Under urgency a step keeps its key widget plus its first chart / status / timeline — never a long table. */
+const urgentKeep = (ws: PlannedWidget[]) => [ws[0], ws.slice(1).find((w) => w.kind === 'chart' || w.kind === 'status' || w.kind === 'timeline' || w.kind === 'analysis')].filter((w): w is PlannedWidget => !!w);
 
 /** Charts that read well at half width. */
 const PAIRABLE = new Set(['method_mix', 'region_breakdown', 'error_codes', 'top_merchants', 'volume_trend', 'failure_trend', 'revenue_breakdown',
-  'merchant_profile', 'merchant_activity', 'resolution', 'incident_timeline']);
+  'merchant_profile', 'merchant_activity', 'resolution', 'incident_timeline', 'related_events', 'gateway_status', 'settlement_mismatches', 'alerts_feed']);
 
 /**
  * Bento pairing: consecutive full-width charts in a stage sit side by side instead of stacking
@@ -211,10 +216,10 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
     return { id, title: m.title, kind: m.kind, span: spanFor(m.kind, id, primary, cols, alone), variant: variantFor(m.kind, ctx), primary, ...s };
   };
 
-  const early = scope.timeLabel === 'Last 24h' && now - startOfDay(now) < 6 * 3_600_000 ? ' (it is early in the day, so “today” covers the last 24 hours)' : '';
-  if (scope.timeLabel) decisions.push(defaulted ? `Scoped data to “${scope.timeLabel}” — the usual window for this task${early}` : `Scoped data to “${scope.timeLabel}” as you asked${early}`);
-  const named = entities.mentions.filter((m) => m.key !== 'timeLabel' && m.key !== 'urgency').map((m) => m.label);
-  if (named.length) decisions.push(`Filtered every widget to: ${named.join(', ')}`);
+  const early = scope.timeLabel === 'Last 24h' && now - startOfDay(now) < 6 * 3_600_000 ? ' (before 6 AM “today” includes last night)' : '';
+  if (scope.timeLabel) decisions.push(defaulted ? `${scope.timeLabel} — the usual period for this task${early}` : `${scope.timeLabel}, as you asked${early}`);
+  const named = entities.mentions.filter((m) => m.key !== 'timeLabel' && m.key !== 'urgency' && m.key !== 'focus').map((m) => m.label);
+  if (named.length) decisions.push(`Only ${named.join(', ')}`);
 
   let stages: PlannedStage[] = [];
   let supporting: PlannedWidget[] = [];
@@ -232,10 +237,10 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
       const keep = scored.filter((w) => w.kind === 'kpi' || w.kind === 'status' || META[w.id].tags.includes('health') || ['alerts_feed', 'gateway_status', 'failure_trend'].includes(w.id));
       scored.filter((w) => !keep.includes(w)).forEach((w) => tray.push(auto(w, 'Trimmed: urgent request shows health-critical widgets only')));
       stages = [{ id: 'all', label: 'Now', hint: '', actionable: false, widgets: fillRows(keep, cols) }];
-      decisions.push(`Urgent: trimmed the dashboard to ${keep.length} health-critical widgets`);
+      decisions.push(`Urgent: only the ${keep.length} health widgets`);
     } else {
       stages = [{ id: 'all', label: 'Dashboard', hint: '', actionable: false, widgets: fillRows(scored, cols) }];
-      decisions.push(`Showing the standard ${scored.length}-widget dashboard, ordered by relevance and your explicit feedback`);
+      decisions.push(`The standard ${scored.length}-widget dashboard, ordered by your feedback`);
     }
   } else {
     stages = def.stages.map((st) => {
@@ -254,16 +259,17 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
         }), cols),
       };
     });
-    decisions.push(`Rebuilt the page as a ${stages.length}-step workflow: ${stages.map((s) => s.label).join(' → ')}`);
+    decisions.push(`${stages.length} steps: ${stages.map((s) => s.label).join(' → ')}`);
 
     if (urgency === 2) {
       const act = stages.filter((s) => s.actionable);
       const rest = stages.filter((s) => !s.actionable).map((s) => {
-        s.widgets.slice(1).forEach((w) => tray.push(auto(w, 'Trimmed: urgent request keeps one key widget per step')));
-        return { ...s, widgets: fillRows(s.widgets.slice(0, 1).map((w) => ({ ...w, span: plan1(w, cols) })), cols) };
+        const keep = urgentKeep(s.widgets);
+        s.widgets.filter((w) => !keep.includes(w)).forEach((w) => tray.push(auto(w, 'Urgent: each step keeps its two most useful widgets')));
+        return { ...s, widgets: fillRows(keep.map((w) => ({ ...w, span: plan1(w, cols) })), cols) };
       });
       stages = [...act.map((s) => ({ ...s, label: `Act now · ${s.label}` })), ...rest];
-      decisions.push('Urgent: moved the action step first and kept only the key widget of each other step');
+      decisions.push('Urgent: the action step comes first; other steps keep their two most useful widgets');
     }
 
     // Single KPIs a summary strip already shows are skipped, unless you pinned or brought them back.
@@ -286,13 +292,13 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
       ? (ctx.device === 'mobile' ? 'No side panel on a small screen' : urgency === 2 ? 'Side panel removed for an urgent request' : 'Side panel turned off by your feedback')
       : `Not needed by any step; ranked below the ${supporting.length} supporting widgets`;
     candidates.filter((w) => !supporting.includes(w) && !w.pinned).forEach((w) => tray.push(auto(w, why)));
-    if (pinned.length) decisions.push(`Placed ${pinned.length} widget${pinned.length > 1 ? 's' : ''} you pinned or brought back in the main canvas, below the current step`);
+    if (pinned.length) decisions.push(`Your ${pinned.length} pinned widget${pinned.length > 1 ? 's sit' : ' sits'} under the step`);
     stages.flatMap((st) => st.widgets.flatMap((w) => SUBSUMES[w.id] ?? []))
       .filter((id) => META[id] && !pinnedIds.has(id) && !tray.some((t) => t.id === id) && !stages.some((st) => st.widgets.some((w) => w.id === id)))
       .forEach((id) => tray.push(auto(make(id, false, false), 'Already shown in this step’s summary strip')));
     decisions.push(supporting.length
-      ? `Kept ${supporting.length} supporting widgets ranked by relevance; ${tray.length} others moved to the tray`
-      : `No supporting widgets (${ctx.device === 'mobile' ? 'small screen' : urgency ? 'urgent request' : 'your preference'}); ${tray.length} widgets in the tray`);
+      ? `${supporting.length} side widgets; ${tray.length} more in Hidden`
+      : `No side widgets (${ctx.device === 'mobile' ? 'phone' : urgency ? 'urgent' : 'your preference'}); ${tray.length} in Hidden`);
   }
   for (const id of hidden) if (!tray.some((t) => t.id === id) && META[id]) tray.push(byUser(make(id, false, false)));
 
@@ -300,24 +306,22 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
   if (mode === 'workflow') {
     let pairs = 0;
     stages = stages.map((st) => { const r = pairCharts(st.widgets, cols); pairs += r.pairs; return { ...st, widgets: r.widgets }; });
-    if (pairs) decisions.push(`Paired ${pairs === 1 ? 'two charts' : `${pairs} pairs of charts`} side by side so no row is left half-empty`);
+    if (pairs) decisions.push(`${pairs === 1 ? 'One pair' : `${pairs} pairs`} of widgets side by side`);
   }
 
   let density: Density = def.density;
   if (urgency === 2 || ctx.a11y.largeText) density = 'spacious';
   else if (ctx.device === 'mobile' && density === 'compact') density = 'comfortable';
   if (ctx.densityOverride) density = ctx.densityOverride;
-  if (density !== def.density) decisions.push(`Density set to ${density}${ctx.densityOverride ? ' (your choice)' : urgency === 2 ? ' for faster scanning under pressure' : ctx.a11y.largeText ? ' for large text' : ' for touch'}`);
+  if (density !== def.density) decisions.push(`${density[0].toUpperCase() + density.slice(1)} density${ctx.densityOverride ? ' (your choice)' : urgency === 2 ? ' (urgent)' : ctx.a11y.largeText ? ' (large text)' : ' (touch)'}`);
 
   const navigation: LayoutPlan['navigation'] = mode !== 'workflow' ? 'none' : ctx.device === 'mobile' ? 'stepper-bottom' : 'stepper-top';
   const oneStageAtATime = stepView;
-  if (oneStageAtATime) decisions.push(ctx.device === 'mobile'
-    ? 'Small screen: one step at a time with thumb-reachable navigation'
-    : 'Step view: one step at a time with Previous / Next and at most 3 side cards (switch to “All steps” to scroll everything)');
-  if (ctx.a11y.screenReader) decisions.push('Screen-reader mode: charts rendered as accessible data tables');
-  if (ctx.a11y.largeText) decisions.push(`Large text: reduced to ${cols} column${cols > 1 ? 's' : ''}`);
+  if (oneStageAtATime) decisions.push(ctx.device === 'mobile' ? 'Phone: one step at a time, navigation at the bottom' : 'One step at a time (All steps shows everything)');
+  if (ctx.a11y.screenReader) decisions.push('Screen reader: charts shown as tables');
+  if (ctx.a11y.largeText) decisions.push(`Large text: ${cols} column${cols > 1 ? 's' : ''}`);
   const pinnedCount = (learned.pinned[intent] ?? []).length;
-  if (pinnedCount || hidden.size) decisions.push(`Applied your preferences: ${pinnedCount} pinned, ${hidden.size} hidden`);
+  if (pinnedCount || hidden.size) decisions.push(`Your preferences: ${pinnedCount} pinned, ${hidden.size} hidden`);
 
   const headline = [def.verb, scope.timeLabel, mode === 'workflow' ? `${stages.length} steps` : `${stages[0].widgets.length} widgets`]
     .filter(Boolean).join(' · ');
@@ -365,10 +369,8 @@ function planCustom(entities: Entities, cols: number, hidden: Set<string>, make:
   const ordered = [...kpis, ...others].map((w) => ({ ...w, span: w.kind === 'kpi' ? 1 : Math.min(2, cols) }));
   scored.filter((w) => !pick.includes(w)).forEach((w) => tray.push(auto(w, 'Not part of the workspace you asked for')));
 
-  decisions.push(areas.length
-    ? `Built a custom workspace from what you asked for: ${areas.map((a) => a.label).join(', ')}`
-    : 'Built a custom workspace from the best-matching widgets');
-  decisions.push(`Scored all ${CATALOG.length} widgets against your words and filters; kept the ${pick.length} best and packed them into a bento grid`);
+  decisions.push(areas.length ? `Your custom workspace: ${areas.map((a) => a.label).join(', ')}` : 'Your custom workspace: the closest matches');
+  decisions.push(`The ${pick.length} best of ${CATALOG.length} widgets for your words and filters`);
   return [{ id: 'custom', label: 'Workspace', hint: '', actionable: false, widgets: fillRows(ordered, cols) }];
 }
 

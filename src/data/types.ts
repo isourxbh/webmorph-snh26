@@ -109,6 +109,8 @@ export interface Incident {
   fixedAt?: number;
   /** Set once every step is recorded and new payments on the affected path are back to normal. */
   resolvedAt?: number;
+  /** The recovery evidence at the moment it was verified — the historical record never changes afterwards. */
+  verified?: { n: number; failed: number; rate: number; before: number; remaining: number };
   retried: number;
   recovered: number;
 }

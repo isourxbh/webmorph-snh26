@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Database } from '../data/types';
-import { ago, inr, type Scope } from '../data/query';
+import { ago, inr, pct, timeOf, type Scope } from '../data/query';
 import { todayWindow } from '../data/generate';
 import { duration, incidentStatus } from '../data/incident';
 import type { SavedWorkspace } from '../data/workspaces';
 import { rootCauseOf } from '../widgets/registry';
+import { copyText } from './clipboard';
 import type { IntentResult } from '../engine/detect';
 import { INTENTS, INTENT_LIST, type IntentId } from '../engine/intents';
 import type { LayoutPlan, PlannedWidget } from '../engine/planner';
@@ -58,58 +59,89 @@ export function Drawer({ title, onClose, children }: { title: string; onClose: (
   );
 }
 
-/** "Why this layout?" — full transparency into detection, context and prioritisation. */
-export function ExplainPanel({ result, plan, ctx, onClose }: { result: IntentResult | null; plan: LayoutPlan; ctx: UIContext; onClose: () => void }) {
+/** What each task shows, in words, for the one-line summary at the top of "Why this layout?". */
+const SHOWS: Record<IntentId, string> = {
+  overview: 'everything at a glance',
+  investigate_failures: 'failed payments, their likely cause and a fix-it playbook',
+  reconcile_settlements: 'settlement batches, mismatches and the sign-off',
+  analyze_revenue: 'revenue, what drives it and a shareable report',
+  manage_disputes: 'open disputes, their deadlines and the evidence to send',
+  process_refunds: 'pending refunds, the flagged ones to check and bulk processing',
+  review_fraud: 'suspicious customers, the alerts behind them and block / allow decisions',
+  merchant_health: 'payments, failures and disputes',
+  gateway_health: 'gateway health, errors and routing',
+  compare: 'a head-to-head comparison and what drives the gap',
+  custom_view: 'the widgets you asked for',
+};
+const period = (label?: string) => !label ? '' : /^since/i.test(label) ? ` ${label[0].toLowerCase()}${label.slice(1)}` : ` for ${/^last/i.test(label) ? 'the last' + label.slice(4) : label.toLowerCase()}`;
+
+/** "Showing Saffron Kitchen’s payments, failures and disputes for the last 7 days, in 3 steps." */
+export function layoutSummary(plan: LayoutPlan, entities: Entities): string {
+  const s = entities.scope;
+  const owner = s.merchants?.length === 1 && !entities.compare ? `${s.merchants[0]}’s ` : '';
+  const versus = entities.compare ? `${entities.compare.values.join(' vs ')}: ` : '';
+  const filters = [...(s.methods ?? []), ...(s.gateways ?? []).map((g) => `${g} gateway`), ...(s.regions ?? []).map((r) => `${r} region`), ...(s.banks ?? []),
+    ...(s.merchants && (s.merchants.length > 1) && !entities.compare ? s.merchants : [])].filter((f) => !entities.compare?.values.includes(f));
+  const shape = plan.mode === 'workflow' ? `, in ${plan.stages.length} steps` : plan.mode === 'custom' ? `, ${plan.stages[0].widgets.length} widgets` : '';
+  return `Showing ${versus}${owner}${SHOWS[plan.intent]}${filters.length ? ` (${filters.join(', ')})` : ''}${period(plan.scope.timeLabel)}${shape}.`;
+}
+
+/** "Why this layout?" — one plain sentence first; how the request was read, what shaped the page and every widget's score fold out. */
+export function ExplainPanel({ result, plan, ctx, entities, onClose }: { result: IntentResult | null; plan: LayoutPlan; ctx: UIContext; entities: Entities; onClose: () => void }) {
   const max = Math.max(1, ...(result?.ranked.map((r) => r.score) ?? [1]));
   const placed: [string, PlannedWidget][] = [
     ...plan.stages.flatMap((s) => s.widgets.map((w) => [s.label, w] as [string, PlannedWidget])),
-    ...plan.supporting.map((w) => ['Supporting', w] as [string, PlannedWidget]),
-    ...plan.pinned.map((w) => ['Pinned (main canvas)', w] as [string, PlannedWidget]),
-    ...plan.tray.map((w) => [w.hiddenBy === 'user' ? 'Hidden by you' : 'Auto-hidden', w] as [string, PlannedWidget]),
+    ...plan.supporting.map((w) => ['Side panel', w] as [string, PlannedWidget]),
+    ...plan.pinned.map((w) => ['Pinned', w] as [string, PlannedWidget]),
+    ...plan.tray.map((w) => [w.hiddenBy === 'user' ? 'Hidden by you' : 'Hidden', w] as [string, PlannedWidget]),
   ];
+  const top = result?.ranked[0];
   return (
     <Drawer title="Why this layout?" onClose={onClose}>
-      <h3>1 · Intent detection</h3>
-      {result ? (
-        <>
-          <p className="small">Request: <q>{result.query}</q> → <strong>{INTENTS[plan.intent].label}</strong> ({(result.confidence * 100).toFixed(0)}% confidence)</p>
+      <p className="explain-lead">{layoutSummary(plan, entities)}</p>
+      {result && top && (
+        <p className="small muted">Read as <strong className="ink">{INTENTS[plan.intent].label}</strong> · {(result.confidence * 100).toFixed(0)}% sure · from {top.evidence.slice(0, 3).map((e) => e.term).join(', ')}</p>
+      )}
+      <details className="explain-more">
+        <summary>How your request was read</summary>
+        {result ? (
           <ul className="explain-rank">
-            {result.ranked.slice(0, 5).map((r) => (
+            {result.ranked.slice(0, 4).map((r) => (
               <li key={r.intent}>
                 <div className="row between small"><span className="row gap"><Icon name={INTENTS[r.intent].icon} size={14} /> {INTENTS[r.intent].label}</span><span className="mono">{r.score.toFixed(1)}</span></div>
                 <div className="bar"><div className={`bar-fill tone-${r.intent === plan.intent ? 'accent' : 'neutral'}`} style={{ width: `${(r.score / max) * 100}%` }} /></div>
-                <div className="muted small">{r.evidence.map((e) => `${e.term} (+${e.weight.toFixed(1)})`).join(' · ')}</div>
+                <div className="muted small">{r.evidence.map((e) => `${e.term} (${e.weight >= 0 ? '+' : ''}${e.weight.toFixed(1)})`).join(' · ')}</div>
               </li>
             ))}
           </ul>
-        </>
-      ) : <p className="small muted">No request yet — showing the default dashboard.</p>}
-
-      <h3>2 · Context signals</h3>
-      <ul className="kv small">
-        <li><span>Device</span><strong>{ctx.device} · {ctx.width}px · {ctx.pointer} pointer</strong></li>
-        <li><span>Urgency</span><strong>{['calm', 'elevated', 'critical'][plan.urgency]}{result?.entities.urgencyTerms.length ? ` (“${result.entities.urgencyTerms.join('”, “')}”)` : ''}</strong></li>
-        <li><span>Accessibility</span><strong>{Object.entries(ctx.a11y).filter(([, v]) => v).map(([k]) => k).join(', ') || 'defaults'}</strong></li>
-        <li><span>Layout</span><strong>{plan.columns} columns · {plan.density} density · {plan.navigation}</strong></li>
-      </ul>
-
-      <h3>3 · Decisions</h3>
-      <ol className="small decisions">{plan.decisions.map((d) => <li key={d}>{d}</li>)}</ol>
-
-      <h3>4 · Component prioritisation</h3>
-      <div className="table-wrap">
-        <table className="small">
-          <thead><tr><th>Widget</th><th>Placed in</th><th>Score</th><th>Strongest reasons</th></tr></thead>
-          <tbody>
-            {placed.map(([where, w]) => (
-              <tr key={where + w.id} className={w.hiddenBy ? 'muted' : ''}>
-                <td>{w.title}</td><td>{w.half ? `${where} · ½ row` : w.share ? `${where} · shares row` : where}</td><td className="mono">{w.score.toFixed(1)}</td>
-                <td>{[...w.reasons].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).slice(0, 2).map((r) => `${r.delta > 0 ? '+' : ''}${r.delta} ${r.label}`).join('; ')}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+        ) : <p className="small muted">No request yet — the default dashboard.</p>}
+      </details>
+      <details className="explain-more">
+        <summary>What shaped the page</summary>
+        <ul className="kv small">
+          <li><span>Screen</span><strong>{ctx.device} · {ctx.width}px</strong></li>
+          <li><span>Urgency</span><strong>{['calm', 'elevated', 'critical'][plan.urgency]}{result?.entities.urgencyTerms.length ? ` (“${result.entities.urgencyTerms.join('”, “')}”)` : ''}</strong></li>
+          <li><span>Accessibility</span><strong>{Object.entries(ctx.a11y).filter(([, v]) => v).map(([k]) => k).join(', ') || 'defaults'}</strong></li>
+          <li><span>Layout</span><strong>{plan.columns} columns · {plan.density}</strong></li>
+        </ul>
+        <ol className="small decisions">{plan.decisions.map((d) => <li key={d}>{d}</li>)}</ol>
+      </details>
+      <details className="explain-more">
+        <summary>Every widget's score · {placed.length}</summary>
+        <div className="table-wrap">
+          <table className="small">
+            <thead><tr><th>Widget</th><th>Where</th><th>Score</th><th>Biggest reasons</th></tr></thead>
+            <tbody>
+              {placed.map(([where, w]) => (
+                <tr key={where + w.id} className={w.hiddenBy ? 'muted' : ''}>
+                  <td>{w.title}</td><td>{where}</td><td className="mono">{w.score.toFixed(1)}</td>
+                  <td>{[...w.reasons].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).slice(0, 2).map((r) => `${r.delta > 0 ? '+' : ''}${r.delta} ${r.label}`).join('; ')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </Drawer>
   );
 }
@@ -121,10 +153,11 @@ export interface SimState {
   a11y: Partial<A11yPrefs>;
 }
 
-export function SimulatorPanel({ sim, setSim, env, theme, setTheme, accent, setAccent, onResetLearning, onResetData, onClose }: {
+export function SimulatorPanel({ sim, setSim, env, theme, setTheme, accent, setAccent, live, setLive, onResetLearning, onResetData, onClose }: {
   sim: SimState; setSim: (s: SimState) => void; env: UIContext; theme: Theme; setTheme: (t: Theme) => void;
-  accent: Accent; setAccent: (a: Accent) => void; onResetLearning: () => void; onResetData: () => void; onClose: () => void;
+  accent: Accent; setAccent: (a: Accent) => void; live: boolean; setLive: (v: boolean) => void; onResetLearning: () => void; onResetData: () => void; onClose: () => void;
 }) {
+  const [confirm, setConfirm] = useState(false);
   const seg = <T extends string | number>(label: string, value: T, options: [T, ReactNode][], on: (v: T) => void) => (
     <fieldset className="seg">
       <legend>{label}</legend>
@@ -141,7 +174,20 @@ export function SimulatorPanel({ sim, setSim, env, theme, setTheme, accent, setA
   );
   return (
     <Drawer title="Context" onClose={onClose}>
-      <p className="small muted">WebMorph reads these signals from your browser automatically. Override them here to watch the interface re-plan itself.</p>
+      <fieldset className="seg sim-controls">
+        <legend>Simulation</legend>
+        {seg('Live payments', live ? 'on' : 'off', [['on', 'Streaming'], ['off', 'Paused']], (v) => setLive(v === 'on'))}
+        <div className="restart">
+          <div className="grow">
+            <strong>Restart demo</strong>
+            <div className="small muted">Starts the Kestrel incident again. Clears your progress, receipts and decisions.</div>
+          </div>
+          {confirm
+            ? <span className="row gap"><button className="btn sm" onClick={() => { setConfirm(false); onResetData(); }}>Restart</button><button className="btn ghost sm" onClick={() => setConfirm(false)}>Cancel</button></span>
+            : <button className="btn ghost sm" onClick={() => setConfirm(true)}><Icon name="retry" size={13} /> Restart demo</button>}
+        </div>
+      </fieldset>
+      <p className="small muted">The signals below are read from your browser. Change them to see the page re-plan.</p>
       {seg('Theme', theme, [['dark', 'Dark'], ['light', 'Light']], setTheme)}
       {seg('Accent', accent, ACCENTS.map(([a, l]) => [a, <><span className={`accent-dot accent-${a}`} aria-hidden />{l}</>]), setAccent)}
       {seg('Device', sim.device, [['auto', `Auto (${env.device})`], ['desktop', 'Desktop'], ['tablet', 'Tablet'], ['mobile', 'Phone']], (device) => setSim({ ...sim, device }))}
@@ -155,12 +201,8 @@ export function SimulatorPanel({ sim, setSim, env, theme, setTheme, accent, setA
         {a11y('screenReader', 'Screen-reader friendly', 'charts become data tables')}
       </fieldset>
       <fieldset className="seg">
-        <legend>Reset</legend>
-        <div className="row gap wrap">
-          <button className="btn ghost sm" onClick={onResetLearning}>Forget what I taught it</button>
-          <button className="btn ghost sm" onClick={onResetData}>Reset scenario & demo data</button>
-        </div>
-        <p className="small muted">The simulation (payments, your actions, receipts, the incident) is saved in this browser and survives reloads for 6 hours.</p>
+        <legend>Learning</legend>
+        <button className="btn ghost sm self-start" onClick={onResetLearning}>Forget pins, hides and corrections</button>
       </fieldset>
     </Drawer>
   );
@@ -184,38 +226,52 @@ export function TrayPanel({ plan, onRestore, onClose }: { plan: LayoutPlan; onRe
   );
   return (
     <Drawer title={`Hidden widgets · ${plan.tray.length}`} onClose={onClose}>
-      <p className="small muted">Nothing here is deleted. Bring a widget back and WebMorph keeps it on screen for “{plan.label}” from now on.</p>
+      <p className="small muted">Bring a widget back to keep it on screen for {plan.label.toLowerCase()}.</p>
       <section className="tray-group">
         <h3><Icon name="x" size={12} /> Hidden by you · <span className="num">{mine.length}</span></h3>
         {mine.length ? <ul className="tray-list">{mine.map(row)}</ul> : <p className="small muted">You haven't hidden anything for this task. Use <Icon name="x" size={12} className="inline-icon" label="Hide" /> on any widget to move it here.</p>}
       </section>
       <section className="tray-group">
         <h3><Icon name="layers" size={12} /> Auto-hidden for this task · <span className="num">{auto.length}</span></h3>
-        <p className="small muted">{plan.mode === 'workflow'
-          ? `A focused “${plan.label}” workflow shows only what each step needs, plus the most relevant side widgets. Everything else waits here, ranked by relevance.`
-          : 'Trimmed from the dashboard for this situation, ranked by relevance.'}</p>
+        <p className="small muted">{plan.mode === 'workflow' ? 'Not needed by any step. Most relevant first.' : 'Trimmed for this situation. Most relevant first.'}</p>
         {auto.length > 0 && <ul className="tray-list">{auto.map(row)}</ul>}
       </section>
     </Drawer>
   );
 }
 
-/** Shown when confidence is low (or the user says "wrong task"): ask instead of guessing. */
-export function ClarifyCard({ query, result, onPick, onDismiss, reason }: {
+/**
+ * Shown when confidence is low (or the user says "wrong task"): ask instead of guessing. It offers the few
+ * likely tasks first (the rest fold away) and, when the request is about a merchant WebMorph could not name,
+ * the merchants themselves.
+ */
+export function ClarifyCard({ query, result, onPick, onDismiss, reason, merchants, onMerchant, showing }: {
   query: string; result: IntentResult | null; onPick: (i: IntentId) => void; onDismiss: () => void; reason: 'unsure' | 'wrong';
+  merchants: string[]; onMerchant: (m: string) => void; showing: string;
 }) {
-  const ranked = result?.ranked.map((r) => r.intent).filter((i) => !(reason === 'wrong' && i === result?.intent)) ?? [];
-  const rest = INTENT_LIST.map((d) => d.id).filter((i) => !ranked.includes(i) && !(reason === 'wrong' && i === result?.intent));
+  const [more, setMore] = useState(false);
+  const ranked = result?.ranked.map((r) => r.intent).filter((i) => i !== 'custom_view' && !(reason === 'wrong' && i === result?.intent)) ?? [];
+  const likely = ranked.slice(0, 3);
+  const rest = INTENT_LIST.map((d) => d.id).filter((i) => !likely.includes(i) && !(reason === 'wrong' && i === result?.intent));
+  const aboutMerchant = reason === 'unsure' && ranked.slice(0, 2).includes('merchant_health') && !result?.entities.scope.merchants?.length;
   return (
     <div className="clarify" role="alertdialog" aria-label="Clarify your request">
       <div className="grow">
-        <strong>{reason === 'wrong' ? 'Sorry — what were you trying to do?' : `I'm not sure what “${query}” means yet.`}</strong>
-        <span className="muted small"> Pick one and I'll remember it for next time.</span>
-        {reason === 'unsure' && result?.clarifyReason && <div className="muted small">Asking because: {result.clarifyReason}.</div>}
+        <strong>{reason === 'wrong' ? 'What were you trying to do?' : `Not sure what “${query}” means.`}</strong>
+        <span className="muted small"> Pick one — I'll remember it.</span>
+        {aboutMerchant && (
+          <>
+            <div className="clarify-label small muted">Which merchant?</div>
+            <div className="chips">{merchants.map((m) => <button key={m} className="chip" onClick={() => onMerchant(m)}>{m}</button>)}</div>
+            <div className="clarify-label small muted">Or a task</div>
+          </>
+        )}
         <div className="chips">
-          {ranked.slice(0, 3).map((i) => <button key={i} className="chip on" onClick={() => onPick(i)}><Icon name={INTENTS[i].icon} size={12} /> {INTENTS[i].label}</button>)}
-          {rest.map((i) => <button key={i} className="chip" onClick={() => onPick(i)}><Icon name={INTENTS[i].icon} size={12} /> {INTENTS[i].label}</button>)}
+          {(likely.length ? likely : rest.slice(0, 3)).map((i) => <button key={i} className="chip on" onClick={() => onPick(i)}><Icon name={INTENTS[i].icon} size={12} /> {INTENTS[i].label}</button>)}
+          {more && rest.filter((i) => likely.length || !rest.slice(0, 3).includes(i)).map((i) => <button key={i} className="chip" onClick={() => onPick(i)}><Icon name={INTENTS[i].icon} size={12} /> {INTENTS[i].label}</button>)}
+          <button className="chip ghost-chip" aria-expanded={more} onClick={() => setMore(!more)}>{more ? 'Fewer' : `${rest.length} more`}</button>
         </div>
+        <div className="small muted clarify-under">Below: your previous view ({showing.toLowerCase()}).</div>
       </div>
       <button className="icon-btn" onClick={onDismiss} aria-label="Dismiss"><Icon name="x" /></button>
     </div>
@@ -241,13 +297,15 @@ export function ContextBar({ plan, entities, confidence, notices = [], onRemoveM
           <h1 className="ctx-title">{plan.verb}</h1>
           <div className="chips ctx-meta">
             {plan.scope.timeLabel && !entities.timeExplicit && <span className="chip static" title={plan.mode === 'dashboard' ? 'Window' : 'Default window for this task'}><Icon name="clock" size={12} /> {plan.scope.timeLabel}{plan.mode !== 'dashboard' ? ' (default)' : ''}</span>}
-            {entities.mentions.map((m, i) => (
-              <button key={i} className="chip removable" onClick={() => onRemoveMention(i)} aria-label={`Remove filter ${m.label}`}>{m.label} <Icon name="x" size={12} /></button>
-            ))}
+            {entities.mentions.map((m, i) => {
+              const label = m.key === 'timeLabel' ? plan.scope.timeLabel ?? m.label : m.label;
+              return <button key={i} className="chip removable" onClick={() => onRemoveMention(i)} aria-label={`Remove filter ${label}`}>{label} <Icon name="x" size={12} /></button>;
+            })}
             <span className="meta-text">{size}</span>
             {confidence !== null && <span className="meta-text">{confidence < 0 ? 'task chosen by you' : `intent ${(confidence * 100).toFixed(0)}%`}</span>}
           </div>
-          {[...(entities.ignored?.map((n) => n.note) ?? []), ...notices].map((n) => <div key={n} className="ctx-notice" role="note"><Icon name="info" size={14} /> {n}</div>)}
+          {/* An untracked method in a comparison is explained where the comparison would be, not twice. */}
+          {[...(entities.compareIssue?.kind === 'unsupported' ? [] : entities.ignored?.map((n) => n.note) ?? []), ...notices].map((n) => <div key={n} className="ctx-notice" role="note"><Icon name="info" size={14} /> {n}</div>)}
         </div>
       </div>
       <div className="ctx-actions">
@@ -278,20 +336,21 @@ const todayScope = (now: number): Scope => { const w = todayWindow(now); return 
  * Critical is shown as an inverted ink banner with a "Critical" tag (its meaning never depends on the accent);
  * once the operator has verified recovery it turns into a quiet "Resolved" summary with the outcome.
  */
-export function IncidentBanner({ db, onInvestigate, onReset }: { db: Database; onInvestigate: () => void; onReset: () => void }) {
+export function IncidentBanner({ db, onInvestigate }: { db: Database; onInvestigate: () => void }) {
   const st = incidentStatus(db);
   if (st?.inc.resolvedAt) {
     const inc = st.inc;
+    const at = st.inc.resolvedAt;
+    const v = inc.verified;
     return (
       <section className="incident resolved" aria-label="Resolved incident">
-        <span className="incident-tag"><Icon name="check" size={13} /> Resolved</span>
+        <span className="incident-tag"><Icon name="check" size={13} /> Resolved {timeOf(at)}</span>
         <div className="incident-text">
           <strong>{inc.id} · {inc.label}</strong>
-          <span className="incident-sub">{inc.recovered} payments recovered · verified {duration(inc.resolvedAt! - inc.confirmedAt)} after you confirmed it · {st.evidence.n} new payments on the path, {st.evidence.failed} failed</span>
+          <span className="incident-sub">{inc.recovered} payments recovered · fixed and verified in {duration(at - inc.confirmedAt)}{v ? ` · ${pct(v.before, 0)} failing before, ${pct(v.rate, 1)} after` : ''}</span>
         </div>
         <div className="incident-actions">
-          <button className="btn ghost sm" onClick={onInvestigate}>View timeline</button>
-          <button className="btn ghost sm" onClick={onReset}><Icon name="retry" size={13} /> Run the scenario again</button>
+          <button className="btn ghost sm" onClick={onInvestigate}><Icon name="clock" size={13} /> View timeline</button>
         </div>
       </section>
     );
@@ -313,7 +372,6 @@ export function IncidentBanner({ db, onInvestigate, onReset }: { db: Database; o
       </div>
       <div className="incident-actions">
         <button className="btn" onClick={onInvestigate}>{st ? 'Continue the incident' : 'Investigate now'} <Icon name="arrowRight" size={14} /></button>
-        <button className="btn ghost sm hide-tab" onClick={onReset} title="Restart the Kestrel incident scenario from the beginning">Reset scenario</button>
       </div>
     </section>
   );
@@ -326,29 +384,48 @@ export function WorkspacesPanel({ items, defaultName, onSave, onOpen, onDelete, 
 }) {
   const [name, setName] = useState(defaultName);
   const [notes, setNotes] = useState('');
-  const [copied, setCopied] = useState('');
+  const [noting, setNoting] = useState(false);
+  const [copied, setCopied] = useState<{ id: string; ok: boolean } | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const copy = async (w: SavedWorkspace) => setCopied({ id: w.id, ok: await copyText(w.handoff) });
   return (
-    <Drawer title={`Workspaces · ${items.length}`} onClose={onClose}>
-      <p className="small muted">Save the current task with its scope, active step, pins, notes and a snapshot of the simulation. Opening it rebuilds the exact state that produced its numbers and checkmarks — useful for handing an incident to a colleague.</p>
-      <form className="save-form" onSubmit={(e) => { e.preventDefault(); if (name.trim()) { onSave(name.trim(), notes.trim()); setNotes(''); } }}>
-        <label className="field">Name<input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} required /></label>
-        <label className="field">Notes for whoever picks this up<textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. Rolled back Kestrel at 14:04; waiting on Meridian Bank to confirm" /></label>
-        <button className="btn self-start" type="submit"><Icon name="bookmark" size={14} /> Save current workspace</button>
+    <Drawer title="Workspaces" onClose={onClose}>
+      <form className="save-row" onSubmit={(e) => { e.preventDefault(); if (name.trim()) { onSave(name.trim(), notes.trim()); setNotes(''); setNoting(false); } }}>
+        <label className="sr-only" htmlFor="ws-name">Workspace name</label>
+        <div className="row gap">
+          <input id="ws-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} required />
+          <button className="btn" type="submit"><Icon name="bookmark" size={14} /> Save this view</button>
+        </div>
+        {noting
+          ? <textarea aria-label="Note" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Note for whoever opens it" autoFocus />
+          : <button type="button" className="linkish small self-start" onClick={() => setNoting(true)}><Icon name="plus" size={12} /> Add a note</button>}
         {error && <p className="small tone-bad" role="alert">{error}</p>}
       </form>
-      <h3>Saved</h3>
       {items.length ? (
-        <ul className="ws-list">
+        <ul className="ws-list" aria-label="Saved workspaces">
           {items.map((w) => (
             <li key={w.id} className="ws-item">
-              <div className="row between"><strong>{w.name}</strong><span className="muted small">{ago(w.savedAt, Date.now())}</span></div>
-              <div className="muted small">{w.summary.task} · {w.summary.scope} · {w.summary.step}</div>
-              {w.notes && <p className="small ws-notes">{w.notes}</p>}
-              <div className="row gap wrap">
-                <button className="btn sm" onClick={() => onOpen(w)}>Open</button>
-                <button className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(w.handoff); setCopied(w.id); }}><Icon name={copied === w.id ? 'check' : 'copy'} size={13} /> {copied === w.id ? 'Copied' : 'Copy handoff'}</button>
-                <button className="btn ghost sm" onClick={() => onDelete(w.id)} aria-label={`Delete ${w.name}`}>Delete</button>
+              <div className="ws-top">
+                <strong className="ws-name">{w.name}</strong>
+                <span className="muted small num">{ago(w.savedAt, Date.now())}</span>
               </div>
+              {w.summary.incident && <div className="ws-incident small"><Icon name="lock" size={12} /> {w.summary.incident}</div>}
+              <div className="ws-meta small muted">{[
+                w.name.includes(w.summary.step.split(' · ')[1] ?? '\u0000') ? w.summary.step.split(' · ')[0] : w.summary.step,
+                w.name.includes(w.summary.task) ? null : w.summary.task,
+                w.summary.scope,
+              ].filter(Boolean).join(' · ')}</div>
+              {w.notes && <blockquote className="ws-note">{w.notes}</blockquote>}
+              <div className="ws-actions">
+                <button className="btn sm" onClick={() => onOpen(w)}>Open</button>
+                <button className="linkish small" onClick={() => copy(w)}>{copied?.id === w.id ? (copied.ok ? <><Icon name="check" size={12} /> Copied</> : 'Copy failed') : 'Copy handoff'}</button>
+                {deleting === w.id
+                  ? <span className="small">Delete? <button className="linkish small" onClick={() => { onDelete(w.id); setDeleting(null); }}>Yes</button> · <button className="linkish small" onClick={() => setDeleting(null)}>No</button></span>
+                  : <button className="linkish small muted" onClick={() => setDeleting(w.id)} aria-label={`Delete ${w.name}`}>Delete</button>}
+              </div>
+              {copied?.id === w.id && !copied.ok && (
+                <textarea className="ws-handoff" readOnly rows={6} value={w.handoff} aria-label="Handoff text — select and copy" onFocus={(e) => e.currentTarget.select()} autoFocus />
+              )}
             </li>
           ))}
         </ul>

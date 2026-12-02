@@ -78,18 +78,17 @@ function windowSeries(tx: Transaction[], scope: Scope, now: number, start = 0) {
   return { s, labels: s.map((b) => (hourly ? timeOf(b.t) : dateOf(b.t))), tips, hourly, from };
 }
 
-/** Time buckets for the scope, shared by every chart and KPI sparkline of one data snapshot. */
+/** Time buckets for the scope, shared by every chart and sparkline of one data snapshot. */
 const seriesCache = new WeakMap<Database, Map<string, ReturnType<typeof windowSeries>>>();
-export function useSeries(db: Database, scope: Scope) {
-  return useMemo(() => {
-    let byScope = seriesCache.get(db);
-    if (!byScope) seriesCache.set(db, (byScope = new Map()));
-    const key = JSON.stringify(scope);
-    let r = byScope.get(key);
-    if (!r) byScope.set(key, (r = windowSeries(applyScope(db.transactions, scope, { ignoreStatus: true }), scope, db.now, dataStart(db))));
-    return r;
-  }, [db, scope]);
+export function seriesOf(db: Database, scope: Scope) {
+  let byScope = seriesCache.get(db);
+  if (!byScope) seriesCache.set(db, (byScope = new Map()));
+  const key = JSON.stringify(scope);
+  let r = byScope.get(key);
+  if (!r) byScope.set(key, (r = windowSeries(applyScope(db.transactions, scope, { ignoreStatus: true }), scope, db.now, dataStart(db))));
+  return r;
 }
+export const useSeries = (db: Database, scope: Scope) => useMemo(() => seriesOf(db, scope), [db, scope]);
 
 /** Shared root-cause computation for the investigate workflow (one analysis per data snapshot and scope). */
 const rcCache = new WeakMap<Database, Map<string, ReturnType<typeof computeRootCause>>>();
@@ -184,7 +183,7 @@ export function ActionPreview({ verb, noun, scope, ids, amount, note, onRun, emp
   const n = ids.length;
   return (
     <div className="preview">
-      <div className="eyebrow muted">Preview · acts on exactly these records</div>
+      <div className="eyebrow muted">Preview</div>
       <dl className="facts">
         <div><dt>Scope</dt><dd>{scope}</dd></div>
         <div><dt>{noun[1][0].toUpperCase() + noun[1].slice(1)}</dt><dd className="num">{n}</dd></div>
@@ -210,7 +209,6 @@ export function ReceiptCard({ r }: { r: Receipt }) {
         <div><dt>Receipt</dt><dd><code>{r.id}</code></dd></div>
       </dl>
       <IdList ids={r.ids} max={10} />
-      <div className="small muted">Logged in the Ops event log.</div>
     </div>
   );
 }

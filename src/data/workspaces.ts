@@ -20,7 +20,7 @@ export interface SavedWorkspace {
   stepView: 'step' | 'all';
   pinned: string[];
   hidden: string[];
-  summary: { task: string; scope: string; step: string };
+  summary: { task: string; scope: string; step: string; incident?: string };
   handoff: string;
   sim: SimSnapshot;
 }

@@ -19,11 +19,92 @@ interface CanvasProps {
   reducedMotion: boolean;
 }
 
-/** Task-specific navigation: the workflow's stages replace a generic site menu. */
-export function WorkflowNav({ plan, activeStage, completed, setStage, position, stepView, setStepView }: Pick<CanvasProps, 'plan' | 'activeStage' | 'completed' | 'setStage'> & {
-  position: 'top' | 'bottom'; stepView?: StepView; setStepView?: (v: StepView) => void;
+/** Compact step picker: the current step's name; opens the list of steps for direct access. */
+function StepPicker({ plan, activeStage, completed, setStage }: Pick<CanvasProps, 'plan' | 'activeStage' | 'completed' | 'setStage'>) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const s = plan.stages[activeStage];
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: Event) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('pointerdown', close);
+    return () => document.removeEventListener('pointerdown', close);
+  }, [open]);
+  const pick = (i: number) => { setOpen(false); if (i !== activeStage) setStage(i); ref.current?.querySelector<HTMLButtonElement>('.step-current')?.focus(); };
+  const onKey = (e: React.KeyboardEvent) => {
+    const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>('.step-menu button') ?? [])];
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'Escape') { setOpen(false); ref.current?.querySelector<HTMLButtonElement>('.step-current')?.focus(); }
+    else if (e.key === 'ArrowDown' && items.length) { e.preventDefault(); items[(at + 1) % items.length].focus(); }
+    else if (e.key === 'ArrowUp' && items.length) { e.preventDefault(); items[(at - 1 + items.length) % items.length].focus(); }
+  };
+  return (
+    <div className="step-picker" ref={ref} onKeyDown={onKey}>
+      <button type="button" className="step-current" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}
+        onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); requestAnimationFrame(() => ref.current?.querySelector<HTMLButtonElement>('.step-menu button')?.focus()); } }}>
+        <span className="step-of num">{activeStage + 1}<span className="muted">/{plan.stages.length}</span></span>
+        <span className="step-name">{s.label}</span>
+        <Icon name={open ? 'caretUp' : 'caretDown'} size={14} />
+      </button>
+      {open && (
+        <div className="step-menu" role="menu" aria-label="Go to step">
+          {plan.stages.map((st, i) => (
+            <button key={st.id} role="menuitem" className={i === activeStage ? 'on' : ''} onClick={() => pick(i)}>
+              <span className="step-dot" aria-hidden>{completed.includes(st.id) ? <Icon name="check" size={12} /> : i + 1}</span>
+              <span className="grow"><strong>{st.label}</strong><span className="muted small">{st.hint}</span></span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Task-specific navigation: the workflow's stages replace a generic site menu. In step view it is one sticky
+ * bar — Previous, the current step (a picker for direct access), Next — instead of a pill strip, a step heading
+ * and a footer a chart away. All steps keeps the pill strip; phones use the bottom bar.
+ */
+export function WorkflowNav({ plan, activeStage, completed, setStage, position, stepView, setStepView, completeStage, onSave }: Pick<CanvasProps, 'plan' | 'activeStage' | 'completed' | 'setStage'> & {
+  position: 'top' | 'bottom'; stepView?: StepView; setStepView?: (v: StepView) => void; completeStage?: (id: string) => void; onSave?: () => void;
 }) {
   const n = plan.stages.length;
+  const toggle = position === 'top' && stepView && setStepView && (
+    <div className="nav-end">
+    {/* Save stays reachable while you read any step (it saves the step you are on). */}
+    {onSave && <button className="icon-btn" onClick={onSave} aria-label={`Save this view (${plan.stages[activeStage]?.label})`} title="Save this view"><Icon name="bookmark" size={15} /></button>}
+    <div className="view-toggle" role="group" aria-label="Workflow layout">
+      <button className={stepView === 'step' ? 'on' : ''} aria-pressed={stepView === 'step'} onClick={() => setStepView('step')} title="Show one step at a time">
+        <Icon name="square" size={13} /> Step view
+      </button>
+      <button className={stepView === 'all' ? 'on' : ''} aria-pressed={stepView === 'all'} onClick={() => setStepView('all')} title="Show every step on one scrolling page">
+        <Icon name="rows" size={13} /> All steps
+      </button>
+    </div>
+    </div>
+  );
+  if (position === 'top' && plan.oneStageAtATime) {
+    const s = plan.stages[activeStage];
+    const prev = plan.stages[activeStage - 1], next = plan.stages[activeStage + 1];
+    const done = completed.includes(s.id);
+    return (
+      <nav className={`workflow-nav nav-top step-bar ${s.actionable ? 'actionable' : ''}`} aria-label={`${plan.label} workflow`}>
+        <div className="step-controls">
+          <button className="btn ghost step-prev" disabled={!prev} onClick={() => setStage(activeStage - 1)} aria-label={prev ? `Previous step: ${prev.label}` : 'Previous step'}>
+            <Icon name="arrowLeft" size={15} /> <span className="hide-tab">Previous</span>
+          </button>
+          <StepPicker plan={plan} activeStage={activeStage} completed={completed} setStage={setStage} />
+          {next
+            ? <button className="btn step-next" onClick={() => { if (!s.actionable) completeStage?.(s.id); setStage(activeStage + 1); }} aria-label={`Next step: ${next.label}`}>
+                <span className="hide-tab">Next:</span> {next.label} <Icon name="arrowRight" size={15} />
+              </button>
+            : <span className={`pill step-end ${done ? 'tone-good' : 'tone-neutral'}`}><span className="pill-dot" aria-hidden />{done ? 'Workflow complete' : 'Last step'}</span>}
+        </div>
+        <p className="step-hint muted hide-tab">{s.hint}</p>
+        {toggle}
+      </nav>
+    );
+  }
   return (
     <nav className={`workflow-nav nav-${position}`} aria-label={`${plan.label} workflow`}>
       {position === 'bottom' && <button className="btn ghost sm" disabled={activeStage === 0} onClick={() => setStage(activeStage - 1)} aria-label="Previous step"><Icon name="chevronLeft" /></button>}
@@ -42,18 +123,17 @@ export function WorkflowNav({ plan, activeStage, completed, setStage, position, 
         })}
       </ol>
       {position === 'bottom' && <button className="btn ghost sm" disabled={activeStage === n - 1} onClick={() => setStage(activeStage + 1)} aria-label="Next step"><Icon name="chevronRight" /></button>}
-      {position === 'top' && stepView && setStepView && (
-        <div className="view-toggle" role="group" aria-label="Workflow layout">
-          <button className={stepView === 'step' ? 'on' : ''} aria-pressed={stepView === 'step'} onClick={() => setStepView('step')} title="Show one step at a time">
-            <Icon name="square" size={13} /> Step view
-          </button>
-          <button className={stepView === 'all' ? 'on' : ''} aria-pressed={stepView === 'all'} onClick={() => setStepView('all')} title="Show every step on one scrolling page">
-            <Icon name="rows" size={13} /> All steps
-          </button>
-        </div>
-      )}
+      {toggle}
     </nav>
   );
+}
+
+/** A widget whose title only repeats its step's name ("Root cause analysis" in step "Root Cause") hides it. */
+const stem = (w: string) => w.replace(/(ing|ed|es|s)$/, '');
+const words = (t: string) => t.toLowerCase().replace(/[^a-z]+/g, ' ').trim().split(' ').map(stem);
+function repeatsStage(stage: string, title: string) {
+  const sw = words(stage), tw = words(title);
+  return sw.length > 0 && sw.every((w) => tw.some((t) => t.startsWith(w) || w.startsWith(t)));
 }
 
 // ------------------------------------------------------------------ layout blocks
@@ -175,15 +255,45 @@ function GridRows({ rows, cols, layoutKey, render }: {
 
 const PINS_KEY = 'webmorph.pins.open';
 
+/** At the end of a short last step: what you have done so far (receipts and actions), newest first. */
+function RecentActions({ db }: { db: WidgetProps['db'] }) {
+  const items = db.events.filter((e) => e.kind === 'action').slice(0, 6);
+  if (!items.length) return null;
+  return (
+    <section className="stage peek recent-actions" aria-label="Your recent actions">
+      <header className="peek-head"><span className="eyebrow muted">Your recent actions</span></header>
+      <ol className="timeline">
+        {items.map((e) => (
+          <li key={e.id} className={`sev-${e.severity}`}>
+            <div className="tl-time num">{new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+            <div><strong>{e.title}</strong><div className="muted small">{e.detail}</div></div>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+/**
+ * Scrolls so `find()` sits just below the sticky step bar (or at `keepTop`). Repeated over the next two frames:
+ * the page can still be growing (charts measuring, rows evening out), and an early scroll would stop short.
+ */
+export function anchorTo(find: () => HTMLElement | null, opts: { keepTop?: number; onlyIfHidden?: boolean } = {}) {
+  const once = () => {
+    const el = find();
+    if (!el) return;
+    const below = (document.querySelector<HTMLElement>('.nav-top')?.getBoundingClientRect().bottom ?? 0) + 8;
+    const top = el.getBoundingClientRect().top;
+    if (opts.onlyIfHidden && opts.keepTop === undefined && top >= below && top <= window.innerHeight * 0.6) return;
+    window.scrollBy({ top: top - Math.max(below, opts.keepTop ?? below), behavior: 'instant' as ScrollBehavior });
+  };
+  once();
+  requestAnimationFrame(() => { once(); requestAnimationFrame(once); });
+}
+
 /** Puts a step's heading just below the sticky step bar when it is out of view (or at `keepTop` if given). */
 export function anchorStage(stageId: string, keepTop?: number) {
-  const head = document.getElementById(`stage-${stageId}`)?.closest('.stage') as HTMLElement | null;
-  if (!head) return;
-  const nav = document.querySelector<HTMLElement>('.nav-top');
-  const below = (nav ? nav.getBoundingClientRect().bottom : 0) + 8;
-  const top = head.getBoundingClientRect().top;
-  if (keepTop !== undefined) { window.scrollBy({ top: top - Math.max(below, keepTop), behavior: 'instant' as ScrollBehavior }); return; }
-  if (top < below || top > window.innerHeight * 0.6) window.scrollBy({ top: top - below, behavior: 'instant' as ScrollBehavior });
+  anchorTo(() => document.getElementById(`stage-${stageId}`)?.closest('.stage') as HTMLElement | null, { keepTop, onlyIfHidden: true });
 }
 
 export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, completed, setStage, completeStage, reducedMotion }: CanvasProps) {
@@ -202,7 +312,26 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
     return () => window.removeEventListener('resize', on);
   }, []);
 
-  // All-steps page: picking a step scrolls to it. (Step view anchors inside the morph itself, so it never scrolls mid-animation.)
+  // All-steps page: the step you are reading becomes the active one (so saving, or switching to step view,
+  // keeps your place). Picking a step scrolls to it.
+  useEffect(() => {
+    if (plan.oneStageAtATime || plan.mode !== 'workflow') return;
+    let raf = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const line = (document.querySelector<HTMLElement>('.nav-top')?.getBoundingClientRect().bottom ?? 0) + 120;
+        let at = 0;
+        refs.current.forEach((el, i) => { if (el && el.getBoundingClientRect().top <= line) at = i; });
+        if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) at = plan.stages.length - 1;
+        if (at !== lastStage.current.stage) { quiet.current = true; lastStage.current = { ...lastStage.current, stage: at }; setStage(at); }
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => { window.removeEventListener('scroll', onScroll); cancelAnimationFrame(raf); };
+  }, [plan.oneStageAtATime, plan.mode, plan.stages.length, setStage]);
+
+  // (Step view anchors inside the morph itself, so it never scrolls mid-animation.)
   useEffect(() => {
     const prev = lastStage.current;
     lastStage.current = { stage: activeStage, step: plan.oneStageAtATime, intent: plan.intent };
@@ -214,8 +343,8 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
   // ---- fit to the screen (workflows): trim the rail to the main column, then let a short step grow to fill ----
   const fitKey = [plan.intent, plan.stages.map((s) => s.widgets.map((w) => w.id).join('+')).join('/'), plan.supporting.map((w) => w.id).join(','),
     plan.pinned.map((w) => w.id).join(','), activeStage, plan.oneStageAtATime, plan.density, plan.columns, viewport.w, viewport.h, pinsOpen].join('|');
-  const [fit, setFit] = useState({ key: '', phase: 'measure' as 'measure' | 'done', rail: Infinity, grow: 0, more: false });
-  const live = fit.key === fitKey ? fit : { key: fitKey, phase: 'measure' as const, rail: Infinity, grow: 0, more: false };
+  const [fit, setFit] = useState({ key: '', phase: 'measure' as 'measure' | 'done', rail: Infinity, grow: 0, more: false, peek: false });
+  const live = fit.key === fitKey ? fit : { key: fitKey, phase: 'measure' as const, rail: Infinity, grow: 0, more: false, peek: false };
   useLayoutEffect(() => {
     if (plan.mode !== 'workflow') return;
     if (fit.key !== fitKey) { setFit(live); return; }
@@ -248,19 +377,26 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
     // Grow: share the free height between those rows.
     const extra = Math.max(avail, railH) - mainH;
     const grow = canGrow && extra > 24 ? Math.min(380, Math.floor(extra / rows.size)) : 0;
-    setFit({ ...fit, phase: 'done', rail, grow });
+    // A short step that cannot grow shows what comes next beneath it (or, at the end, what you did) instead of
+    // leaving the rest of the screen empty.
+    const hasMore = !!plan.stages[activeStage + 1] || widgetProps.db.events.some((e) => e.kind === 'action');
+    const peek = plan.oneStageAtATime && !canGrow && avail - mainH > 240 && hasMore;
+    setFit({ ...fit, phase: 'done', rail: peek ? Infinity : rail, grow, peek });
   });
   const layoutKey = `${live.grow}|${viewport.w}|${plan.density}`;
 
-  const frame = (w: PlannedWidget, cols: number, opts: { stretch?: boolean; hero?: boolean; minHeight?: number; extra?: number } = {}) => (
-    <WidgetFrame key={w.id} w={w} span={tracks(w, cols)} stretch={opts.stretch} hero={opts.hero} minHeight={opts.minHeight} extra={opts.extra}
+  const frame = (w: PlannedWidget, cols: number, opts: { stretch?: boolean; hero?: boolean; minHeight?: number; extra?: number; hideTitle?: boolean } = {}) => (
+    <WidgetFrame key={w.id} w={w} span={tracks(w, cols)} stretch={opts.stretch} hero={opts.hero} minHeight={opts.minHeight} extra={opts.extra} hideTitle={opts.hideTitle}
       props={{ ...widgetProps, variant: w.variant }} handlers={handlers} rated={ratings[w.id]} />
   );
   /** Renders a packed widget list as grid rows and masonry blocks. */
-  const layout = (ws: PlannedWidget[], cols: number, heroFirst = false) => toBlocks(ws, cols).map((b, i) => b.kind === 'masonry'
-    ? <Masonry key={`m${i}`} ws={b.ws} render={(w) => frame(w, cols)} />
-    : <GridRows key={`g${i}`} rows={b.rows} cols={cols} layoutKey={layoutKey}
-      render={(w, o) => frame(w, cols, { ...o, hero: heroFirst && w === ws[0] && w.kind === 'kpi' })} />);
+  const layout = (ws: PlannedWidget[], cols: number, heroFirst = false, stageLabel?: string) => {
+    const quietTitle = (w: PlannedWidget) => !!stageLabel && w === ws[0] && repeatsStage(stageLabel, w.title);
+    return toBlocks(ws, cols).map((b, i) => b.kind === 'masonry'
+      ? <Masonry key={`m${i}`} ws={b.ws} render={(w) => frame(w, cols, { hideTitle: quietTitle(w) })} />
+      : <GridRows key={`g${i}`} rows={b.rows} cols={cols} layoutKey={layoutKey}
+        render={(w, o) => frame(w, cols, { ...o, hero: heroFirst && w === ws[0] && w.kind === 'kpi', hideTitle: quietTitle(w) })} />);
+  };
 
   if (plan.mode !== 'workflow') {
     return <main id="main" className="canvas"><div className="blocks">{layout(plan.stages[0].widgets, plan.columns, true)}</div></main>;
@@ -269,6 +405,9 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
   const n = plan.stages.length;
   const stages = plan.oneStageAtATime ? [plan.stages[activeStage]].filter(Boolean) : plan.stages;
   const bottomNav = plan.navigation === 'stepper-bottom';
+  /** Desktop step view: the sticky step bar carries the step's name, hint and Previous / Next. */
+  const barNav = plan.oneStageAtATime && !bottomNav;
+  const peekNext = plan.stages[activeStage + 1];
   const rail = plan.supporting.slice(0, live.more ? undefined : live.rail);
   // Your pins live in one persistent, collapsible section after the step controls, so the step and its action come first.
   const pinnedBlock = plan.pinned.length > 0 && (
@@ -289,41 +428,45 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
             const i = plan.stages.indexOf(s);
             const done = completed.includes(s.id);
             const next = plan.stages[i + 1];
-            const prev = plan.stages[i - 1];
             return (
-              <section key={s.id} ref={(el) => { refs.current[i] = el; }} className={`stage ${i === activeStage ? 'active' : ''} ${done ? 'done' : ''} ${s.actionable ? 'actionable' : ''}`}
+              <section key={s.id} ref={(el) => { refs.current[i] = el; }} className={`stage ${i === activeStage ? 'active' : ''} ${done ? 'done' : ''} ${s.actionable ? 'actionable' : ''} ${barNav ? 'in-bar' : ''}`}
                 aria-labelledby={`stage-${s.id}`} onPointerDownCapture={() => { if (i !== activeStage && !plan.oneStageAtATime) { quiet.current = true; setStage(i); } }}>
-                <header className="stage-head">
-                  <span className="stage-num" aria-hidden>{done ? <Icon name="check" size={14} /> : i + 1}</span>
-                  <div className="grow">
-                    {plan.oneStageAtATime && <div className="stage-count small num">Step {i + 1} of {n}</div>}
-                    <h2 id={`stage-${s.id}`} tabIndex={-1}>{s.label}</h2>
-                    <p className="muted small">{s.hint}</p>
-                  </div>
-                  {next && !plan.oneStageAtATime && (
-                    <button className="btn ghost sm" onClick={() => { if (!s.actionable) completeStage(s.id); setStage(i + 1); }}>{done || s.actionable ? 'Next' : 'Mark done'}: {next.label} <Icon name="arrowRight" size={14} /></button>
+                {barNav
+                  // Step view: the sticky step bar is this step's heading; the h2 stays for screen readers and focus.
+                  ? <h2 id={`stage-${s.id}`} tabIndex={-1} className="sr-only">Step {i + 1} of {n}: {s.label}</h2>
+                  : (
+                    <header className="stage-head">
+                      <span className="stage-num" aria-hidden>{done ? <Icon name="check" size={14} /> : i + 1}</span>
+                      <div className="grow">
+                        {plan.oneStageAtATime && <div className="stage-count small num">Step {i + 1} of {n}</div>}
+                        <h2 id={`stage-${s.id}`} tabIndex={-1}>{s.label}</h2>
+                        <p className="muted small">{s.hint}</p>
+                      </div>
+                      {next && !plan.oneStageAtATime && (
+                        <button className="btn ghost sm" onClick={() => { if (!s.actionable) completeStage(s.id); setStage(i + 1); }}>{done || s.actionable ? 'Next' : 'Mark done'}: {next.label} <Icon name="arrowRight" size={14} /></button>
+                      )}
+                    </header>
                   )}
-                </header>
-                <div className="blocks">{layout(s.widgets, plan.columns)}</div>
+                <div className="blocks">{layout(s.widgets, plan.columns, false, s.label)}</div>
                 {plan.oneStageAtATime && bottomNav && next && (
                   <button className="btn wide" onClick={() => { if (!s.actionable) completeStage(s.id); setStage(i + 1); }}>Continue to {next.label} <Icon name="arrowRight" size={14} /></button>
-                )}
-                {plan.oneStageAtATime && !bottomNav && (
-                  <footer className="step-footer">
-                    <button className="btn ghost" disabled={!prev} onClick={() => setStage(i - 1)}>
-                      <Icon name="arrowLeft" size={14} /> Previous step
-                    </button>
-                    <span className="step-footer-mid muted small">
-                      {prev ? <>Back to <strong>{prev.label}</strong></> : 'First step'}{' · '}{next ? <>then <strong>{next.label}</strong></> : 'last step'}
-                    </span>
-                    {next
-                      ? <button className="btn" onClick={() => { if (!s.actionable) completeStage(s.id); setStage(i + 1); }}>Next step <Icon name="arrowRight" size={14} /></button>
-                      : <span className={`pill ${done ? 'tone-good' : 'tone-neutral'}`}><span className="pill-dot" aria-hidden />{done ? 'Workflow complete' : 'Final step'}</span>}
-                  </footer>
                 )}
               </section>
             );
           })}
+          {barNav && live.peek && (peekNext
+            ? (
+              <section className="stage peek" aria-label={`Up next: ${peekNext.label}`}>
+                <header className="peek-head">
+                  <span className="eyebrow muted">Up next · step {activeStage + 2}</span>
+                  <h2 className="peek-title">{peekNext.label}</h2>
+                  <span className="muted">{peekNext.hint}</span>
+                  <button className="btn ghost sm" onClick={() => { const cur = plan.stages[activeStage]; if (!cur.actionable) completeStage(cur.id); setStage(activeStage + 1); }}>Go to this step <Icon name="arrowRight" size={14} /></button>
+                </header>
+                <div className="blocks">{layout(peekNext.widgets, plan.columns, false, peekNext.label)}</div>
+              </section>
+            )
+            : <RecentActions db={widgetProps.db} />)}
           {pinnedBlock}
         </main>
       </GrowContext.Provider>

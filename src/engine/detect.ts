@@ -71,10 +71,15 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
   if (s.statuses?.includes('failed')) boost('investigate_failures', 'status: failed', 1.5);
   // A merchant name is the subject of "how is X doing?", but only a filter in "process refunds for X":
   // it argues for merchant health strongly only when no other task has clear keyword evidence of its own.
-  const otherTask = Math.max(0, ...ranked.filter((r) => r.intent !== 'merchant_health').map((r) => r.evidence.reduce((a, e) => a + e.weight, 0)));
-  if (s.merchants?.length) boost('merchant_health', `merchant: ${s.merchants[0]}`, otherTask >= 3 ? 0.75 : 2.5);
+  const otherTask = Math.max(0, ...ranked.filter((r) => r.intent !== 'merchant_health' && r.intent !== 'overview').map((r) => r.evidence.reduce((a, e) => a + e.weight, 0)));
+  if (s.merchants?.length) {
+    boost('merchant_health', `merchant: ${s.merchants[0]}`, otherTask >= 3 ? 0.75 : 2.5);
+    // "Overview of Saffron Kitchen" is about the merchant, not the platform dashboard.
+    boost('overview', 'a merchant was named', -3);
+  }
   if (s.gateways?.length) boost('gateway_health', `gateway: ${s.gateways[0]}`, 1);
   if (entities.compare) boost('compare', `${entities.compare.values.join(' & ')}`, /\b(and|or|vs|versus|with)\b/.test(norm) ? 2.5 : 1);
+  else if (entities.compareIssue) boost('compare', `compare ${entities.compareIssue.terms.join(' & ')}`, 1.5);
 
   for (const r of ranked) r.score = r.evidence.reduce((a, e) => a + e.weight, 0);
   ranked.sort((a, b) => b.score - a.score);

@@ -187,14 +187,14 @@ export function generateDatabase(now = Date.now(), seed = 2026): Database {
   }
   events.sort((a, b) => b.ts - a.ts);
 
-  // ---------- Settlements (last 7 days, per gateway) ----------
+  // ---------- Settlements (every completed day in the data, per gateway; today's are pending) ----------
   const settlements: Settlement[] = [];
-  for (let day = 7; day >= 1; day--) {
+  for (let day = 13; day >= 1; day--) {
     const date = today - day * DAY;
     for (const g of GATEWAYS) {
       const dayTx = tx.filter((t) => t.gateway === g && t.status === 'success' && t.ts >= date && t.ts < date + DAY);
       const expected = dayTx.reduce((s, t) => s + t.amount, 0);
-      const mismatch = (day === 1 && g === 'Nimbus') || (day === 4 && g === 'Aurora');
+      const mismatch = (day === 1 && g === 'Nimbus') || (day === 4 && g === 'Aurora') || (day === 9 && g === 'Kestrel');
       const settled = mismatch ? expected - (g === 'Nimbus' ? 3 : 1) * Math.round(800 + r.next() * 2400) : expected;
       settlements.push({
         id: `ST-${g.slice(0, 3).toUpperCase()}-${new Date(date).getDate()}`,

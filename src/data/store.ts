@@ -72,7 +72,7 @@ function settleIncident(d: Database): Database {
   const st = incidentStatus(d);
   if (!st?.resolved) return d;
   const ev = st.evidence;
-  const incident = { ...d.incident, resolvedAt: Math.max(Date.now(), d.now) };
+  const incident = { ...d.incident, resolvedAt: Math.max(Date.now(), d.now), verified: { n: ev.n, failed: ev.failed, rate: ev.rate ?? 0, before: ev.before, remaining: st.remaining } };
   return {
     ...d, incident,
     events: logAction(d, `Recovery verified · ${incident.id}`, `${ev.n} payments on the affected path since the fix, ${ev.failed} failed (${Math.round((ev.rate ?? 0) * 1000) / 10}%). Incident resolved.`),
@@ -251,7 +251,8 @@ export const api = {
     const fixed = !kestrel || kestrel.status === 'healthy' || kestrel.routingShare === 0;
     let recovered = 0;
     const set = new Set(ids);
-    const at = Date.now();
+    // A retry after the fix is stamped strictly after it (even within the same millisecond), so it never counts as "before the fix".
+    const at = Math.max(Date.now(), (d.incident?.fixedAt ?? -1) + 1);
     const transactions = d.transactions.map((t) => {
       if (!set.has(t.id) || t.status !== 'failed') return t;
       const transient = ['ISSUER_TIMEOUT', 'TLS_HANDSHAKE_FAILED', 'NETWORK_ERROR'].includes(t.errorCode ?? '');

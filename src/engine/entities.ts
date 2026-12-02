@@ -5,13 +5,18 @@ import { levenshtein, matchRoot, normalise, tokenize } from './text';
 import { AREAS } from './catalog';
 
 export type Urgency = 0 | 1 | 2;
-export type CompareDim = 'method' | 'gateway' | 'region' | 'bank';
+export type CompareDim = 'method' | 'merchant' | 'gateway' | 'region' | 'bank';
 
 export interface Entities {
   scope: Scope;
   urgency: Urgency;
   urgencyTerms: string[];
   compare?: { dim: CompareDim; values: string[] };
+  /**
+   * A comparison was asked for but cannot run as typed: the same value twice ("card vs card"), a method this
+   * console does not track ("card vs cash"), or only one recognisable name ("saffron kitchen vs acme").
+   */
+  compareIssue?: { kind: 'duplicate' | 'unsupported' | 'single'; dim: CompareDim; terms: string[]; known: string[] };
   /** Human-readable chips ("Today", "Card", "Kestrel"…). */
   mentions: { key: keyof Scope | 'urgency' | 'focus'; label: string; value?: string }[];
   timeExplicit: boolean;
@@ -49,8 +54,11 @@ const URGENT_WEAK = /\b(quick(ly)?|fast|now|down|outage|losing|complain\w*|spik\
 
 const DAY_NAMES = (n: number) => (n === 1 ? 'day' : 'days');
 
-/** Parse a time window. Returns undefined when the text names none. */
-export function parseTime(text: string, now: number): { from: number; to: number; label: string; live?: boolean; rolling?: boolean } | undefined {
+/**
+ * Parse a time window. Returns undefined when the text names none. `day` is set for "today" / "yesterday":
+ * the calendar day itself, for data that comes in daily batches (settlements).
+ */
+export function parseTime(text: string, now: number): { from: number; to: number; label: string; day?: number; live?: boolean; rolling?: boolean } | undefined {
   const r = parseTimeRaw(text, now);
   // Windows that end at "now" keep sliding forward while live data streams in.
   // "Last …" windows roll (both ends move); "Today" / "This …" grow from a fixed start.
@@ -78,13 +86,25 @@ function rollingLabel(n: number, unit: Unit): string {
   }
 }
 
-function parseTimeRaw(text: string, now: number): { from: number; to: number; label: string } | undefined {
-  // "lastday" / "lastweek" / "pastmonth" / "last-year" read like their spaced forms.
-  const t = normalise(text).replace(/\b(last|past|previous|prior|this)[-\s]?(day|week|month|year|quarter|fortnight)(s?)\b/g, '$1 $2$3');
+/** Day words as people type them: "yesterdays'", "yday", "yesteday", "todays", "tdy"… */
+function dayWord(tok: string): 'today' | 'yesterday' | undefined {
+  if (/^(yesterdays?|yday|ydays|yest|ystrdy|ystday)$/.test(tok)) return 'yesterday';
+  if (/^(todays?|tdy|tday)$/.test(tok)) return 'today';
+  if (tok.length >= 7 && tok.startsWith('yes') && levenshtein(tok.replace(/s$/, ''), 'yesterday') <= 2) return 'yesterday';
+  if (tok.length >= 4 && tok.length <= 6 && tok.startsWith('to') && levenshtein(tok.replace(/s$/, ''), 'today') <= 1 && tok !== 'total') return 'today';
+  return undefined;
+}
+
+function parseTimeRaw(text: string, now: number): { from: number; to: number; label: string; day?: number } | undefined {
+  // "lastday" / "lastweek" / "pastmonth" / "last-year" read like their spaced forms; "this weeks'" like "this week".
+  const t = normalise(text)
+    .replace(/\b(last|past|previous|prior|this)[-\s]?(day|week|month|year|quarter|fortnight)(s?)\b/g, '$1 $2$3')
+    .replace(/\bthis (week|month|year)s\b/g, 'this $1')
+    .split(' ').map((tok) => dayWord(tok) ?? tok).join(' ');
   const sod = startOfDay(now);
-  if (/\byesterday\b/.test(t)) return { from: sod - DAY, to: sod - 1, label: 'Yesterday' };
+  if (/\byesterday\b/.test(t)) return { from: sod - DAY, to: sod - 1, label: 'Yesterday', day: sod - DAY };
   if (/\b(this morning|since morning)\b/.test(t)) return { from: sod + 6 * HOUR, to: now, label: 'Since 6 AM' };
-  if (/\btoday\b|\btonight\b/.test(t)) return todayWindow(now);
+  if (/\btoday\b|\btonight\b/.test(t)) return { ...todayWindow(now), day: sod };
   if (/\bthis week\b|\bwtd\b/.test(t)) {
     const d = new Date(sod);
     const back = (d.getDay() + 6) % 7; // Monday start
@@ -140,15 +160,43 @@ function parseAmount(t: string): { min?: number; max?: number } {
   return out;
 }
 
-/** Finds a known name in text; tolerant of case and one typo in names ≥ 5 letters. */
+/** Words that belong to tasks, not to names: "reconcile the books" must not pick the merchant Lumen Books. */
+const NOT_A_NAME = new Set(['books', 'bank', 'banks', 'payments', 'store', 'stores']);
+
+/**
+ * Finds known names in text, tolerant of case and of one typo in words of 5+ letters. A name also matches on
+ * its own distinctive word ("kitchen" → Saffron Kitchen) when no other name shares that word.
+ */
 function findNames(t: string, names: readonly string[]): string[] {
   const tokens = t.split(' ');
-  return names.filter((name) => {
+  const words = names.map((n) => n.toLowerCase().split(' '));
+  const shared = (w: string) => words.filter((ws) => ws.includes(w)).length > 1;
+  const close = (tok: string, w: string) => tok === w || (w.length >= 5 && tok.length >= 5 && levenshtein(tok, w) <= 1);
+  return names.filter((name, i) => {
     const lower = name.toLowerCase();
     if (t.includes(lower)) return true;
-    const first = lower.split(' ')[0];
-    return tokens.some((tok) => tok === first || (first.length >= 5 && tok.length >= 5 && levenshtein(tok, first) <= 1));
+    const [first, ...rest] = words[i];
+    if (tokens.some((tok) => close(tok, first))) return true;
+    return rest.some((w) => w.length >= 5 && !NOT_A_NAME.has(w) && !shared(w) && tokens.some((tok) => close(tok, w) || close(tok, w + 's')));
   });
+}
+
+/** How often a name is mentioned (to tell "card vs card" from "card vs upi"). */
+const mentionsOf = (t: string, name: string) => t.split(name.toLowerCase()).length - 1;
+
+const METHOD_TOKENS: [RegExp, PaymentMethod | null][] = [
+  [/^upi$/, 'UPI'], [/^(cards?|credit|debit|visa|mastercard|rupay)$/, 'Card'], [/^(netbanking|nb)$/, 'NetBanking'], [/^wallets?$/, 'Wallet'],
+  [/^(cash|cod|cheques?|checks?|crypto\w*|bitcoin|btc|ethereum|bnpl|paylater)$/, null],
+];
+/** Payment methods named in order, duplicates kept; null marks a method this console does not track. */
+function methodMentions(t: string): { term: string; method: PaymentMethod | null }[] {
+  const toks = t.replace(/\bnet banking\b/g, 'netbanking').replace(/\b(credit|debit) cards?\b/g, '$1').replace(/\bpay later\b/g, 'paylater').split(' ');
+  const out: { term: string; method: PaymentMethod | null }[] = [];
+  for (const tok of toks) {
+    const hit = METHOD_TOKENS.find(([re]) => re.test(tok));
+    if (hit) out.push({ term: tok, method: hit[1] });
+  }
+  return out;
 }
 
 export function extractEntities(text: string, now: number): Entities {
@@ -158,20 +206,23 @@ export function extractEntities(text: string, now: number): Entities {
 
   const time = parseTime(text, now);
   if (time) {
-    Object.assign(scope, { from: time.from, to: time.to, timeLabel: time.label, live: time.live, rolling: time.rolling });
+    Object.assign(scope, { from: time.from, to: time.to, timeLabel: time.label, live: time.live, rolling: time.rolling, ...(time.day !== undefined ? { day: time.day } : {}) });
     mentions.push({ key: 'timeLabel', label: time.label });
   }
 
   const methods = METHOD_WORDS.filter(([re]) => re.test(t)).map(([, m]) => m);
   if (methods.length) { scope.methods = methods; methods.forEach((m) => mentions.push({ key: 'methods', label: m, value: m })); }
 
+  const compareAsked = /\b(vs|versus|v|compare\w*|against|between)\b/.test(t);
   const ignored: NonNullable<Entities['ignored']> = [];
   let rest = t;
   for (const re of UNSUPPORTED_METHODS) {
     const m = rest.match(re);
     if (!m) continue;
     rest = rest.replace(re, ' '); // "cash on delivery" is reported once, not again as "cash"
-    ignored.push({ term: m[0], note: `“${m[0]}” isn't a tracked digital method — showing ${methods.length ? `${methods.join(' and ')} only` : 'all methods'}` });
+    ignored.push({ term: m[0], note: compareAsked
+      ? `“${m[0]}” isn't a payment method this console tracks (UPI, Card, NetBanking, Wallet)`
+      : `“${m[0]}” isn't a tracked digital method — showing ${methods.length ? `${methods.join(' and ')} only` : 'all methods'}` });
   }
 
   const regions = REGION_WORDS.filter(([re]) => re.test(t)).map(([, r]) => r);
@@ -199,16 +250,51 @@ export function extractEntities(text: string, now: number): Entities {
   const urgency: Urgency = strong.length || weak.length >= 2 ? 2 : weak.length ? 1 : 0;
   if (urgency) mentions.push({ key: 'urgency', label: urgency === 2 ? 'Urgent' : 'Time-sensitive' });
 
+  // Comparisons: two or more distinct values of one dimension. Prefer the dimension whose names sit around "vs".
   let compare: Entities['compare'];
-  const candidates: [CompareDim, string[]][] = [['method', methods], ['gateway', gateways], ['region', regions], ['bank', banks]];
-  const best = candidates.find(([, v]) => v.length >= 2);
-  if (best) compare = { dim: best[0], values: best[1] };
+  let compareIssue: Entities['compareIssue'];
+  const candidates: [CompareDim, string[]][] = [['method', methods], ['merchant', merchants], ['gateway', gateways], ['region', regions], ['bank', banks]];
+  const many = candidates.filter(([, v]) => v.length >= 2);
+  const vsAt = t.search(/\b(vs|versus|v|against)\b/);
+  const around = (vals: string[]) => vsAt >= 0 && vals.some((v) => t.lastIndexOf(v.toLowerCase(), vsAt) >= 0) && vals.some((v) => t.indexOf(v.toLowerCase(), vsAt) > vsAt);
+  const best = many.find(([, v]) => around(v)) ?? many[0];
+  // Values in the order they were typed: "Lumen Books vs Saffron Kitchen" shows Lumen Books first.
+  const at = (v: string) => {
+    const lower = v.toLowerCase();
+    const re = METHOD_WORDS.find(([, m]) => m === v)?.[0];
+    const i = re ? t.search(re) : t.indexOf(lower);
+    return i >= 0 ? i : Math.min(...lower.split(' ').map((w) => (t.indexOf(w) < 0 ? Infinity : t.indexOf(w))));
+  };
+  if (best) compare = { dim: best[0], values: [...best[1]].sort((a, b) => at(a) - at(b)) };
+  else if (compareAsked) {
+    const said = methodMentions(t);
+    const known = [...new Set(said.map((m) => m.method).filter((m): m is PaymentMethod => !!m))];
+    const untracked = said.filter((m) => !m.method).map((m) => m.term);
+    if (said.length >= 2 && untracked.length) compareIssue = { kind: 'unsupported', dim: 'method', terms: [...new Set(untracked)], known };
+    else if (said.length >= 2) compareIssue = { kind: 'duplicate', dim: 'method', terms: known, known };
+    else {
+      // One recognised name on one side of "vs": the same name twice, or an unknown second name.
+      const single = candidates.find(([, v]) => v.length === 1);
+      if (single && vsAt >= 0) {
+        const name = single[1][0];
+        compareIssue = { kind: mentionsOf(t, name.toLowerCase()) >= 2 || (single[0] === 'method' && said.length >= 2) ? 'duplicate' : 'single', dim: single[0], terms: [name], known: [name] };
+      }
+    }
+  }
 
   const tokens = tokenize(text);
   const areas = AREAS.filter((a) => tokens.some((tok) => a.roots.some((r) => matchRoot(tok, r) > 0))).map((a) => a.id);
   const focus = { areas, terms: [...new Set(tokens.filter((tok) => tok.length >= 4))] };
 
-  return { scope, urgency, urgencyTerms: [...strong, ...weak], compare, mentions, timeExplicit: !!time, ...(ignored.length ? { ignored } : {}), focus };
+  return { scope, urgency, urgencyTerms: [...strong, ...weak], compare, ...(compareIssue ? { compareIssue } : {}), mentions, timeExplicit: !!time, ...(ignored.length ? { ignored } : {}), focus };
+}
+
+/**
+ * Filters the page shows that a newer (possibly half-typed) request no longer has — "Yesterday" while the user
+ * is mid-way through retyping it. Live morph never applies such an edit; Enter does.
+ */
+export function droppedMentions(current: Entities, next: Entities): string[] {
+  return current.mentions.filter((m) => !next.mentions.some((n) => n.key === m.key)).map((m) => m.label);
 }
 
 /**
@@ -216,5 +302,5 @@ export function extractEntities(text: string, now: number): Entities {
  * timestamps, so "last week" → "last month" or "card" → "upi" is a change, but re-typing the same text is not.
  */
 export function entitySignature(e: Entities): string {
-  return JSON.stringify([e.mentions.map((m) => `${m.key}:${m.value ?? m.label}`).sort(), e.urgency, e.compare?.values ?? [], e.focus?.areas ?? []]);
+  return JSON.stringify([e.mentions.map((m) => `${m.key}:${m.value ?? m.label}`).sort(), e.urgency, e.compare?.values ?? [], e.compareIssue ? [e.compareIssue.kind, ...e.compareIssue.terms] : [], e.focus?.areas ?? []]);
 }

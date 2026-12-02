@@ -81,13 +81,19 @@ export function Kpi({ label, value, sub, delta, tone = 'neutral', invert = false
  * A small area trend with no axes. It has no height of its own: when its card is evened out with a taller
  * neighbour it grows into the spare space (and hides when that space is too small to read).
  */
-export function Sparkline({ values, label, color = 'var(--accent-fill)' }: { values: number[]; label: string; color?: string }) {
+export function Sparkline({ values, label, color = 'var(--accent-fill)', always, domain }: {
+  values: number[]; label: string; color?: string; always?: boolean;
+  /** Fixed value range (e.g. 80–100 % for success rates, so healthy lines sit calmly near the top). */
+  domain?: [number, number];
+}) {
   const gid = useId().replace(/:/g, '');
   if (values.length < 2) return null;
-  const W = 300, H = 60, max = Math.max(...values) * 1.1 || 1;
-  const pts = values.map((v, i) => `${((i / (values.length - 1)) * W).toFixed(1)},${(H - (v / max) * (H - 4)).toFixed(1)}`);
+  const W = 300, H = 60;
+  const lo = domain ? domain[0] : 0;
+  const max = domain ? domain[1] - domain[0] || 1 : Math.max(...values) * 1.1 || 1;
+  const pts = values.map((v, i) => `${((i / (values.length - 1)) * W).toFixed(1)},${(H - ((v - lo) / max) * (H - 4)).toFixed(1)}`);
   return (
-    <div className="sparkline" data-fill role="img" aria-label={label} style={{ '--series': color } as CSSProperties}>
+    <div className={`sparkline ${always ? 'always' : ''}`} data-fill role="img" aria-label={label} style={{ '--series': color } as CSSProperties}>
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden>
         <defs><linearGradient id={gid} x1="0" x2="0" y1="0" y2="1"><stop offset="0" className="chart-stop" stopOpacity="0.3" /><stop offset="1" className="chart-stop" stopOpacity="0" /></linearGradient></defs>
         <path d={`M${pts.join(' L')} L${W},${H} L0,${H} Z`} fill={`url(#${gid})`} />
@@ -137,10 +143,10 @@ export function BarList({ items, max, text }: { items: BarItem[]; max?: number; 
 export interface RowFillItem { key: string; label: ReactNode; value: number; display: string; secondary?: string; color: string; onClick?: () => void; title?: string }
 
 /** Ranked rows with a translucent proportional fill behind each one (label left, value right). */
-export function RowFills({ items, header }: { items: RowFillItem[]; header?: [string, string] }) {
+export function RowFills({ items, header, grow }: { items: RowFillItem[]; header?: [string, string]; /** More rows are available if the step has room. */ grow?: boolean }) {
   const max = Math.max(1, ...items.map((i) => i.value));
   return (
-    <div className="rowfills">
+    <div className="rowfills" {...(grow ? { 'data-grow': '' } : {})}>
       {header && <div className="rowfills-head"><span>{header[0]}</span><span>{header[1]}</span></div>}
       <ul>
         {items.map((i) => {

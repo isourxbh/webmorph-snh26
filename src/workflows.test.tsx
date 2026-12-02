@@ -150,7 +150,7 @@ describe('the incident record', () => {
     // Whatever ranks first now, the playbook still names the confirmed target.
     const html = render('resolution', scope, 'investigate_failures');
     expect(html).toContain(inc.label);
-    expect(html).toContain(`reroute Kestrel card traffic → ${inc.failover}`);
+    expect(html).toContain(`Reroute Kestrel card traffic → ${inc.failover}`);
   });
 
   it('actions on another gateway do not count, and “resolved” needs every step plus recovery evidence', () => {
@@ -180,6 +180,30 @@ describe('the incident record', () => {
     expect(done.evidence.rate!).toBeLessThanOrEqual(done.evidence.target);
     expect(derivedCompletion('investigate_failures', store.get(), scope)).toEqual(['root', 'resolve']);
     expect(render('incident_timeline', scope, 'investigate_failures')).toContain('Recovery verified');
+  });
+
+  it('a resolved incident keeps its record: later failures never reopen the steps, they are listed separately', () => {
+    store.reset();
+    const { inc } = confirm();
+    api.reroute(inc.gateway, inc.failover);
+    api.rollback(inc.gateway);
+    api.retryFailed(incidentStatus(store.get())!.recoverable.map((t) => t.id), { incident: true });
+    api.notifyMerchants(incidentStatus(store.get())!.merchants, { incident: true });
+    api.restoreRouting();
+    let t = Date.now();
+    for (let i = 0; i < 600 && !store.get().incident!.resolvedAt; i++) store.tick((t += 4000));
+    const db = store.get();
+    const resolved = db.incident!;
+    expect(resolved.resolvedAt).toBeDefined();
+    const template = db.transactions[0];
+    const late = { ...template, id: 'TX-LATE', ts: resolved.resolvedAt! + 60_000, gateway: resolved.dims.gateway ?? template.gateway, bank: resolved.dims.bank ?? template.bank,
+      method: (resolved.dims.method ?? template.method) as typeof template.method, status: 'failed' as const, errorCode: 'ISSUER_TIMEOUT', retried: undefined, retriedAt: undefined };
+    const st = incidentStatus({ ...db, transactions: [late, ...db.transactions] })!;
+    expect(st.resolved).toBe(true);
+    expect(Object.values(st.steps).every(Boolean)).toBe(true);
+    expect(st.evidence.n).toBe(resolved.verified!.n);
+    expect(st.since!.failed.map((x) => x.id)).toEqual(['TX-LATE']);
+    expect(st.since!.recoverable.map((x) => x.id)).toEqual(['TX-LATE']);
   });
 
   it('only transient failures in the confirmed segment are offered for retry, and a retry before the fix can be repeated after it', () => {

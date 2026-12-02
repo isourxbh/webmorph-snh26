@@ -9,6 +9,8 @@ export interface Scope {
   live?: boolean;
   /** A "last N" window: `from` slides too, so the window keeps its length. */
   rolling?: boolean;
+  /** "today" / "yesterday": the calendar day (start of day), for data that comes in daily batches. */
+  day?: number;
   statuses?: TxStatus[];
   methods?: PaymentMethod[];
   gateways?: string[];

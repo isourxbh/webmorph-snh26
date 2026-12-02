@@ -16,7 +16,7 @@ export interface FrameHandlers {
  * `stretch`: KPI cards in a row of KPIs keep equal heights. `minHeight`: set once per layout when a shorter
  * card with growable content shares a row with a taller one (its chart / sparkline takes the extra space).
  */
-export function WidgetFrame({ w, span, stretch, hero, minHeight, extra = 0, props, handlers, rated }: { w: PlannedWidget; span: number; stretch?: boolean; hero?: boolean; minHeight?: number; extra?: number; props: WidgetProps; handlers: FrameHandlers; rated?: number }) {
+export function WidgetFrame({ w, span, stretch, hero, minHeight, extra = 0, hideTitle, props, handlers, rated }: { w: PlannedWidget; span: number; stretch?: boolean; hero?: boolean; minHeight?: number; extra?: number; hideTitle?: boolean; props: WidgetProps; handlers: FrameHandlers; rated?: number }) {
   const [why, setWhy] = useState(false);
   const grow = useGrow();
   const Body = WIDGETS[w.id];
@@ -25,15 +25,15 @@ export function WidgetFrame({ w, span, stretch, hero, minHeight, extra = 0, prop
   const timed = META[w.id]?.timed && props.scope.timeLabel;
   return (
     <section
-      className={`widget kind-${w.kind} ${w.kind === 'kpi' && w.id !== 'impact_summary' && w.id !== 'merchant_profile' ? 'lift' : ''} ${w.primary ? 'primary' : ''} ${w.pinned ? 'pinned' : ''} ${w.half ? 'half' : ''} ${stretch ? 'stretch' : ''} ${minHeight ? 'filled' : ''} ${hero ? 'hero' : ''}`} data-wid={w.id}
+      className={`widget kind-${w.kind} ${w.kind === 'kpi' && w.id !== 'impact_summary' && w.id !== 'merchant_profile' ? 'lift' : ''} ${w.primary ? 'primary' : ''} ${w.pinned ? 'pinned' : ''} ${w.half ? 'half' : ''} ${stretch ? 'stretch' : ''} ${minHeight ? 'filled' : ''} ${hero ? 'hero' : ''} ${hideTitle ? 'no-title' : ''}`} data-wid={w.id}
       style={{ gridColumn: `span ${span}`, viewTransitionName: `w-${w.id}`, ...(minHeight ? { minHeight } : {}) } as React.CSSProperties}
       aria-labelledby={`h-${w.id}`}
       // Passive signal for implicit-intent suggestions only; it does not affect this widget's priority.
       onPointerDownCapture={() => handlers.onInteract(w.id)}
     >
       <header className="widget-head">
-        <div className="widget-titles">
-          <h3 id={`h-${w.id}`}>{w.title}</h3>
+        <div className={`widget-titles ${hideTitle ? 'sr-only' : ''}`}>
+          <h3 id={`h-${w.id}`} tabIndex={-1}>{w.title}</h3>
           {sub && props.variant !== 'compact' && <div className="widget-sub">{sub}{timed ? ` · ${timed}` : ''}</div>}
         </div>
         <div className="widget-tools" role="toolbar" aria-label={`${w.title} options`}>

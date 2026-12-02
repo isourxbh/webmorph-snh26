@@ -36,9 +36,11 @@ export interface IncidentStatus {
   remaining: number;
   /** Merchants with failed (or retried) payments in the segment. */
   merchants: string[];
-  /** Before / after on the affected path, measured on payments that arrived after the first fix. */
+  /** Before / after on the affected path, measured on payments that arrived after the first fix (frozen once resolved). */
   evidence: { n: number; failed: number; rate: number | null; before: number; target: number; pass: boolean };
   resolved: boolean;
+  /** After resolution: new failures in the segment, reported separately — they never reopen the closed record. */
+  since?: { failed: Transaction[]; recoverable: Transaction[] };
 }
 
 /**
@@ -49,12 +51,27 @@ export function incidentStatus(db: Database): IncidentStatus | undefined {
   const inc = db.incident;
   if (!inc) return undefined;
   const seg = inSegment(inc);
+  if (inc.resolvedAt && inc.verified) {
+    // A resolved incident is a historical record: all five steps were recorded and recovery was verified.
+    const after = since(db, inc.resolvedAt + 1).filter((t) => seg(t) && t.status === 'failed');
+    const v = inc.verified;
+    return {
+      inc, steps: { reroute: true, rollback: true, retry: true, notify: true, restore: true }, recoverable: [], remaining: v.remaining,
+      merchants: [...db.notifiedMerchants].sort(),
+      evidence: { n: v.n, failed: v.failed, rate: v.rate, before: v.before, target: Math.max(0.08, 2.5 * inc.baselineRate), pass: true },
+      resolved: true,
+      since: { failed: after, recoverable: after.filter((t) => !t.retried && TRANSIENT.includes(t.errorCode ?? '')) },
+    };
+  }
   const start = (inc.onset ?? inc.confirmedAt - 180 * MIN) - 15 * MIN;
-  const segTx = since(db, start).filter(seg);
+  // The incident's own payments run from the onset until the first fix; later failures are background noise
+  // that the recovery check measures — they never reopen Retry or Notify.
+  const until = inc.fixedAt ?? Infinity;
+  const segTx = since(db, start).filter((t) => seg(t) && t.ts < until);
   const failed = segTx.filter((t) => t.status === 'failed');
   // Retryable: transient failures not yet retried — or retried while the path was still broken (they get
   // one more attempt once it is fixed).
-  const recoverable = failed.filter((t) => TRANSIENT.includes(t.errorCode ?? '') && (!t.retried || (!!inc.fixedAt && (t.retriedAt ?? 0) < inc.fixedAt)));
+  const recoverable = failed.filter((t) => TRANSIENT.includes(t.errorCode ?? '') && (!t.retried || (!!inc.fixedAt && (t.retriedAt ?? 0) <= inc.fixedAt)));
   const merchants = [...new Set(segTx.filter((t) => t.status === 'failed' || t.retried).map((t) => t.merchant))].sort();
   const has = (k: StepKey) => inc.actions.some((a) => a.kind === k);
   const steps: Record<StepKey, boolean> = {

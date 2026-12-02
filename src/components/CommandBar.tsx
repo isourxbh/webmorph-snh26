@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent }
 import { detectIntent, type IntentResult } from '../engine/detect';
 import { INTENTS, INTENT_LIST, type IntentId } from '../engine/intents';
 import type { Learned } from '../engine/adaptation';
-import { entitySignature } from '../engine/entities';
+import { droppedMentions, entitySignature, type Entities } from '../engine/entities';
 import { Icon } from './Icons';
 
 const RECENT_KEY = 'webmorph.recent.v1';
@@ -26,11 +26,13 @@ interface SpeechRecognitionLike { lang: string; interimResults: boolean; onresul
  * examples when empty) opens on focus and collapses once a task is applied. Fully keyboard operable as a
  * combobox: ↑ / ↓ pick an option, Enter runs it, Escape closes the panel.
  */
-export function CommandBar({ learned, current, currentKey, sync, onSubmit, onLiveApply, liveMorph, setLiveMorph }: {
+export function CommandBar({ learned, current, currentKey, currentEntities, sync, onSubmit, onLiveApply, liveMorph, setLiveMorph }: {
   learned: Learned;
   current: IntentId;
   /** entitySignature() of what the canvas shows now; live morph fires when the typed request differs. */
   currentKey: string;
+  /** What the canvas is filtered by now: live morph never drops one of these mid-edit. */
+  currentEntities: Entities;
   /** Text set from outside (← Overview clears it; quick-start cards fill it). Applied whenever `n` changes. */
   sync: { text: string; n: number };
   onSubmit: (q: string) => void;
@@ -73,15 +75,20 @@ export function CommandBar({ learned, current, currentKey, sync, onSubmit, onLiv
     return () => clearTimeout(t);
   }, [text, learned]);
 
+  // Filters the page shows that the half-typed text no longer has ("yesterd…" mid-edit): live morph keeps the
+  // page as it is instead of snapping back to the default period; Enter applies the removal on purpose.
+  const dropped = preview?.intent === current ? droppedMentions(currentEntities, preview.entities) : [];
+
   // Live morph: once the user pauses (~300 ms) and we are confident, transform the UI without pressing Enter.
   // It fires when the task OR any filter / time window / topic changes ("last week" → "last month", "card" → "upi").
   useEffect(() => {
     if (!liveMorph || !preview?.intent || preview.needsClarification || preview.confidence < 0.62) return;
     if (preview.query.trim() === applied.current) return;
     if (preview.intent === current && entitySignature(preview.entities) === currentKey) return;
+    if (dropped.length) return;
     const t = setTimeout(() => { applied.current = preview.query.trim(); onLiveApply(preview); }, 300);
     return () => clearTimeout(t);
-  }, [preview, liveMorph, current, currentKey, onLiveApply]);
+  }, [preview, liveMorph, current, currentKey, onLiveApply, dropped.length]);
 
   const submit = (q = text) => {
     if (!q.trim()) return;
@@ -184,7 +191,7 @@ export function CommandBar({ learned, current, currentKey, sync, onSubmit, onLiv
               ) : preview ? (
                 <span className="muted small">No task recognised yet — keep typing, or pick an example.</span>
               ) : <span className="muted small">Reading…</span>}
-              <span className="cmd-hint muted small">Enter to {liveMorph ? 'apply now' : 'morph'}</span>
+              <span className="cmd-hint muted small">{dropped.length ? `Enter removes ${dropped.join(', ')}` : `Enter to ${liveMorph ? 'apply now' : 'morph'}`}</span>
             </div>
           ) : (
             <>

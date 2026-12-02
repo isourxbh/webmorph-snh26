@@ -128,8 +128,8 @@ export const INTENTS: Record<IntentId, IntentDef> = {
   },
   merchant_health: {
     id: 'merchant_health', label: 'Merchant health', verb: 'Reviewing a merchant', icon: 'store',
-    keywords: { merchant: 3, seller: 2, store: 1, partner: 1.5, client: 1, doing: 1 },
-    phrases: { 'how is': 1.5 },
+    keywords: { merchant: 3, seller: 2, store: 1, partner: 1.5, client: 1, doing: 1, perform: 1.5, stat: 1 },
+    phrases: { 'how is': 1.5, 'how are': 1, 'going on': 1.5, 'tell me about': 2, 'what about': 1, 'update on': 1.5, 'check on': 1.5, 'status of': 1.5, 'overview of': 1.5 },
     tags: ['merchants', 'failures', 'disputes', 'refunds'],
     stages: [
       { id: 'profile', label: 'Profile', hint: 'At-a-glance health and what just happened', widgets: ['merchant_profile', 'merchant_activity'] },

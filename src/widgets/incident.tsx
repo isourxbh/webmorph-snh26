@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import type { Scope } from '../data/query';
 import { inr, pct, timeOf } from '../data/query';
-import { api, store } from '../data/store';
+import { api } from '../data/store';
 import { ERROR_CODES } from '../data/generate';
 import { duration, incidentStatus, OBSERVE_MIN, type IncidentStatus } from '../data/incident';
 import type { Incident, Transaction } from '../data/types';
@@ -10,16 +10,19 @@ import { BrandName, Icon } from '../components/Icons';
 import { BarList, DataTable, Empty, Kpi, KpiRow, Pill } from './primitives';
 import { downloadCsv, rootCauseOf, useRootCause, useScoped, type W } from './shared';
 
+/** Still failing vs already recovered are separate numbers, so "7" and "53" can't be mistaken for each other. */
 export const impactSummary: W = ({ db, scope }) => {
   const tx = useScoped(db, scope);
   const failed = tx.filter((t) => t.status === 'failed');
+  const retried = tx.filter((t) => t.retried).length;
   const recovered = tx.filter((t) => t.retried && t.status === 'success').length;
+  const ever = failed.length + recovered;
   return (
     <KpiRow>
-      <Kpi label="Failed payments" value={failed.length.toLocaleString('en-IN')} tone="bad" />
-      <Kpi label="Revenue at risk" value={inr(failed.reduce((s, t) => s + t.amount, 0))} tone="bad" />
-      <Kpi label="Customers affected" value={String(new Set(failed.map((t) => t.customerId)).size)} />
-      <Kpi label="Recovered by retry" value={String(recovered)} tone={recovered ? 'good' : 'neutral'} />
+      <Kpi label="Still failed" value={failed.length.toLocaleString('en-IN')} tone="bad" sub={recovered ? `of ${ever.toLocaleString('en-IN')} that failed` : 'none recovered yet'} />
+      <Kpi label="Revenue still at risk" value={inr(failed.reduce((s, t) => s + t.amount, 0))} tone="bad" sub="excludes recovered payments" />
+      <Kpi label="Customers affected" value={String(new Set(failed.map((t) => t.customerId)).size)} sub="with a payment still failing" />
+      <Kpi label="Recovered by retry" value={String(recovered)} tone={recovered ? 'good' : 'neutral'} sub={retried ? `of ${retried} retried` : 'nothing retried yet'} />
     </KpiRow>
   );
 };
@@ -83,9 +86,9 @@ export const rootCause: W = ({ db, scope, refine, completeStage, variant }) => {
       <div className="callout tone-bad">
         <div className="eyebrow">{inc ? <><Icon name="lock" size={12} /> Confirmed incident {inc.id}</> : 'Most likely root cause'}</div>
         <div className="callout-title">{inc ? inc.label : top.label}</div>
-        {inc ? <p>{pct(inc.failRate, 0)} of payments in this segment were failing against a {pct(inc.baselineRate)} baseline when you confirmed it at {timeOf(inc.confirmedAt)}.</p> : <p>{describeCluster(top)}</p>}
+        {inc ? <p>{pct(inc.failRate, 0)} failing vs {pct(inc.baselineRate)} normally when you confirmed it at {timeOf(inc.confirmedAt)}.</p> : <p>{describeCluster(top)}</p>}
         {(inc?.onset ?? onset) && <p className="muted small">Change-point detected at <strong>{timeOf((inc?.onset ?? onset)!)}</strong> — failures in this segment jumped from baseline.</p>}
-        {drifted && <p className="small note-line"><Icon name="info" size={13} /> The top-ranked segment is now <strong>{top.label}</strong> (data changed after retries). The incident target stays <strong>{inc.label}</strong>.</p>}
+        {drifted && <p className="small note-line"><Icon name="info" size={13} /> Now ranked first: <strong>{top.label}</strong> (after retries). The incident stays on <strong>{inc.label}</strong>.</p>}
         <div className="row gap wrap">
           {inc ? <span className="pill tone-neutral"><Icon name="lock" size={11} /> Target locked {timeOf(inc.confirmedAt)}</span>
             : <button className="btn sm" onClick={() => { confirmFrom(db, scope); completeStage('root'); }}>Confirm root cause</button>}
@@ -122,20 +125,26 @@ export const relatedEvents: W = ({ db, scope, completeStage }) => {
 };
 
 const routeText = (r: Record<string, number>) => Object.entries(r).map(([g, v]) => `${g} ${Math.round(v * 100)}%`).join(' · ');
+const pathNoun = (inc: Incident) => (inc.dims.method ? `${inc.dims.method.toLowerCase()} payments` : `${inc.gateway} payments`);
 
 /** Five recorded steps, every one acting on the incident confirmed in Root Cause — never on whatever ranks first now. */
 export const resolution: W = ({ db, scope }) => {
   const st = incidentStatus(db);
   const { top } = useRootCause(db, scope);
   if (!st) {
+    // Not confirmed: show the plan it will run (locked), so the step says what happens next instead of sitting empty.
+    const gw = top?.dims.gateway ?? 'Kestrel';
+    const plan = [`Reroute ${gw} card traffic to a healthy gateway`, `Ask ${gw} to roll back the last deploy`, 'Retry the recoverable failures', 'Notify the affected merchants', 'Restore normal routing'];
     return (
       <div className="stack">
         <div className="callout">
-          <div className="eyebrow muted">Confirm the incident first</div>
-          <p>The playbook acts on one confirmed target, so retries or new data can never change which incident it claims to fix.</p>
-          {top ? <button className="btn sm self-start" onClick={() => confirmFrom(db, scope)}><Icon name="lock" size={13} /> Confirm {top.label}</button>
-            : <p className="muted small">No abnormal segment in this window.</p>}
+          <div className="eyebrow muted">Not confirmed yet</div>
+          <p>{top ? <>Most likely cause: <strong>{top.label}</strong>, {pct(top.failRate, 0)} failing vs {pct(top.baselineRate)} normally. Confirm it to unlock the playbook.</> : 'No abnormal segment in this window.'}</p>
+          {top && <button className="btn sm self-start" onClick={() => confirmFrom(db, scope)}><Icon name="lock" size={13} /> Confirm {top.label}</button>}
         </div>
+        <ol className="playbook locked" aria-label="Playbook (unlocks after confirmation)">
+          {plan.map((t, i) => <li key={t}><span className="step-dot" aria-hidden>{i + 1}</span><div className="grow"><strong>{t}</strong></div><Icon name="lock" size={13} className="muted" /></li>)}
+        </ol>
       </div>
     );
   }
@@ -143,19 +152,19 @@ export const resolution: W = ({ db, scope }) => {
   const resolved = !!inc.resolvedAt;
   const g = db.gateways.find((x) => x.name === inc.gateway);
   const unnotified = merchants.filter((m) => !db.notifiedMerchants.includes(m));
-  const lead = inc.suspect && inc.onset ? ` — it went out ${Math.max(1, Math.round((inc.onset - inc.suspect.ts) / 60_000))} min before the onset` : '';
+  const lead = inc.suspect && inc.onset ? `, ${Math.max(1, Math.round((inc.onset - inc.suspect.ts) / 60_000))} min before failures began` : '';
   const rows: { title: string; detail: ReactNode; done: boolean; action: ReactNode }[] = [
-    { title: `Stop the bleeding: reroute ${inc.gateway} card traffic → ${inc.failover}`, detail: 'New payments avoid the failing path within seconds.', done: steps.reroute,
+    { title: `Reroute ${inc.gateway} card traffic → ${inc.failover}`, detail: 'Stops new payments hitting the failing path', done: steps.reroute,
       action: <button className="btn sm" disabled={steps.reroute || resolved || (g?.routingShare ?? 0) === 0} onClick={() => api.reroute(inc.gateway, inc.failover)}>Reroute</button> },
-    { title: `Ask ${inc.gateway} to roll back the last deploy`, detail: inc.suspect ? `${inc.suspect.title}${lead}.` : 'The last change before the onset is the prime suspect.', done: steps.rollback,
+    { title: `Ask ${inc.gateway} to roll back the last deploy`, detail: inc.suspect ? `${inc.suspect.title}${lead}` : 'The last change before the failures began', done: steps.rollback,
       action: <button className="btn sm" disabled={steps.rollback || resolved} onClick={() => api.rollback(inc.gateway)}>Request rollback</button> },
     { title: steps.retry ? `Retried recoverable failures` : `Retry ${recoverable.length} recoverable failure${recoverable.length === 1 ? '' : 's'}`,
-      detail: inc.retried ? `${inc.recovered} of ${inc.retried} recovered so far. Only transient errors are retried; declines never are.` : 'Only transient errors (timeouts, TLS, network) in the confirmed segment; declines are never retried.',
+      detail: inc.retried ? `${inc.recovered} of ${inc.retried} recovered` : 'Timeouts, TLS and network errors only',
       done: steps.retry, action: <button className="btn sm" disabled={!recoverable.length || resolved} onClick={() => api.retryFailed(recoverable.map((t) => t.id), { incident: true })}>Retry {recoverable.length || ''}</button> },
     { title: unnotified.length && steps.notify === false && inc.actions.some((a) => a.kind === 'notify') ? `Notify ${unnotified.length} more affected merchant${unnotified.length === 1 ? '' : 's'}` : `Notify ${merchants.length} affected merchants`,
       detail: merchants.slice(0, 4).join(', ') + (merchants.length > 4 ? ` +${merchants.length - 4} more` : ''), done: steps.notify,
       action: <button className="btn sm" disabled={!unnotified.length || resolved} onClick={() => api.notifyMerchants(unnotified, { incident: true })}>Notify</button> },
-    { title: 'Restore normal routing', detail: `Back to ${routeText(inc.routeBefore)} once ${inc.gateway} is healthy.`, done: steps.restore,
+    { title: 'Restore normal routing', detail: `Back to ${routeText(inc.routeBefore)} once ${inc.gateway} is healthy`, done: steps.restore,
       action: <button className="btn sm" disabled={g?.status !== 'healthy' || steps.restore || resolved} onClick={() => api.restoreRouting()}>Restore</button> },
   ];
   const doneCount = rows.filter((s) => s.done).length;
@@ -179,10 +188,16 @@ export const resolution: W = ({ db, scope }) => {
         ))}
       </ol>
       {resolved ? (
-        <div className="callout tone-good"><Icon name="check" /> <strong>Resolved at {timeOf(inc.resolvedAt!)}.</strong> Every step is recorded against {inc.label}, and {ev.n} new payments on the affected path failed at {pct(ev.rate ?? 0)}.</div>
+        <div className="callout tone-good"><Icon name="check" /> <strong>Resolved at {timeOf(inc.resolvedAt!)}</strong> <span className="muted">— {ev.n} new {pathNoun(inc)} after the fix, {ev.failed} failed.</span></div>
       ) : doneCount === rows.length ? (
-        <div className="callout"><strong>Verifying recovery…</strong> <span className="muted">{Math.min(ev.n, OBSERVE_MIN)} of {OBSERVE_MIN} new payments observed on the affected path since the fix{ev.n ? `, ${ev.failed} failed` : ''}. Needs live data on.</span></div>
+        <div className="callout"><strong>Checking recovery…</strong> <span className="muted">{Math.min(ev.n, OBSERVE_MIN)} of {OBSERVE_MIN} new {pathNoun(inc)} seen since the fix{ev.n ? `, ${ev.failed} failed` : ''} (needs live payments).</span></div>
       ) : null}
+      {resolved && st.since && st.since.failed.length > 0 && (
+        <div className="since-note small">
+          <span><strong className="num">{st.since.failed.length}</strong> new failure{st.since.failed.length === 1 ? '' : 's'} in this segment since it was resolved — normal background noise, outside this incident.</span>
+          {st.since.recoverable.length > 0 && <button className="btn ghost sm" onClick={() => api.retryFailed(st.since!.recoverable.map((t) => t.id))}>Retry {st.since.recoverable.length}</button>}
+        </div>
+      )}
     </div>
   );
 };
@@ -196,7 +211,7 @@ function Outcomes({ st, now }: { st: IncidentStatus; now: number }) {
   return (
     <KpiRow>
       <Kpi label="Payments recovered" value={String(inc.recovered)} sub={inc.retried ? `of ${inc.retried} retried` : 'none retried yet'} tone={inc.recovered ? 'good' : 'neutral'} />
-      <Kpi label="Still failed" value={String(st.remaining)} sub="in the confirmed segment" tone={st.remaining ? 'bad' : 'good'} />
+      <Kpi label={inc.resolvedAt ? 'Still failed at resolution' : 'Still failed'} value={String(st.remaining)} sub="in the confirmed segment" tone={st.remaining ? 'bad' : 'good'} />
       <Kpi label="Time to mitigate" value={inc.fixedAt ? duration(inc.fixedAt - inc.confirmedAt) : '—'} sub="confirm → first fix" />
       <Kpi label={inc.resolvedAt ? 'Time to resolve' : 'Open for'} value={duration((inc.resolvedAt ?? now) - inc.confirmedAt)} sub={inc.resolvedAt ? 'confirm → verified' : 'since you confirmed'} />
     </KpiRow>
@@ -210,6 +225,9 @@ export const incidentTimeline: W = ({ db, scope }) => {
   const inc = st?.inc;
   const suspect = inc?.suspect ?? (() => { const e = events.find((x) => x.role === 'likely cause')?.event; return e && { title: e.title, ts: e.ts }; })();
   const entries: { ts: number; icon: string; title: string; detail: string; tone?: 'bad' | 'good' }[] = [];
+  // Alerts and changes around the onset (the evidence), before your own actions.
+  events.filter((e) => e.role !== 'likely cause' && e.event.title !== suspect?.title).slice(0, inc ? 2 : 3)
+    .forEach(({ event: e, role }) => entries.push({ ts: e.ts, icon: role === 'symptom' ? 'alert' : 'info', title: e.title, detail: `${e.source} · ${role}` }));
   const start = inc?.onset ?? onset;
   if (start) entries.push({ ts: start, icon: 'flag', title: 'Failures began', detail: inc ? `${inc.label} · ${pct(inc.failRate, 0)} failing vs ${pct(inc.baselineRate)} normally` : top ? `${top.label} · ${pct(top.failRate, 0)} failing` : '', tone: 'bad' });
   if (suspect) entries.push({ ts: suspect.ts, icon: 'alert', title: 'Suspected cause', detail: suspect.title });
@@ -233,21 +251,17 @@ export const incidentTimeline: W = ({ db, scope }) => {
       </ol>
       {inc && ev && (
         <div className="evidence" aria-label="Recovery evidence">
-          <div className="eyebrow muted">Recovery check · {path}</div>
+          <div className="eyebrow muted">Recovery check · {path}{inc.resolvedAt ? ' · at resolution' : ''}</div>
           <div className="evidence-row"><span>During the incident</span><div className="bar grow"><div className="bar-fill tone-bad" style={{ width: `${Math.min(100, ev.before * 100 * 2)}%` }} /></div><strong className="num">{pct(ev.before)}</strong></div>
           <div className="evidence-row"><span>Since the fix</span><div className="bar grow"><div className="bar-fill tone-accent" style={{ width: `${Math.min(100, (ev.rate ?? 0) * 100 * 2)}%` }} /></div><strong className="num">{ev.rate === null ? '—' : pct(ev.rate)}</strong></div>
           <div className="small muted">
             {!inc.fixedAt ? 'Starts with the first reroute or rollback.'
-              : ev.pass ? <><Icon name="check" size={12} /> {ev.n} payments observed, failing at or below the {pct(ev.target, 0)} target.</>
-                : `${Math.min(ev.n, OBSERVE_MIN)} of ${OBSERVE_MIN} payments observed${ev.n >= OBSERVE_MIN ? ` — still above the ${pct(ev.target, 0)} target` : ''}.`}
+              : ev.pass ? <><Icon name="check" size={12} /> Verified on {ev.n} payments (target ≤ {pct(ev.target, 0)}).</>
+                : `${Math.min(ev.n, OBSERVE_MIN)} of ${OBSERVE_MIN} payments seen${ev.n >= OBSERVE_MIN ? ` — still above ${pct(ev.target, 0)}` : ''}.`}
           </div>
         </div>
       )}
       {st && <Outcomes st={st} now={db.now} />}
-      <div className="row gap wrap scenario-row">
-        <button className="btn ghost sm" onClick={() => store.reset()}><Icon name="retry" size={13} /> Reset scenario</button>
-        <span className="muted small">Restarts the Kestrel incident from the beginning, so you can run it again.</span>
-      </div>
     </div>
   );
 };

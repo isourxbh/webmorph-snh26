@@ -1,13 +1,14 @@
 import { useState } from 'react';
-import { ago, applyScope, groupBy, inr, pct, rateText, summarize, timeOf } from '../data/query';
+import { ago, applyScope, dateOf, groupBy, inr, pct, rateText, summarize, timeOf } from '../data/query';
 import { api } from '../data/store';
-import { METHODS } from '../data/generate';
+import { BANKS, GATEWAYS, METHODS, REGIONS } from '../data/generate';
+import { copyText } from '../components/clipboard';
 import { compareSegments, isOpenDispute, scopedDisputes, scopedRefunds, type CompareDim } from '../data/scoped';
 import { BrandMark, BrandName, Icon } from '../components/Icons';
-import { DataTable, DonutChart, Empty, HatchBar, Kpi, KpiRow, LineChart, type DonutSlice } from './primitives';
+import { DataTable, DonutChart, HatchBar, Kpi, KpiRow, LineChart, RowFills, type DonutSlice } from './primitives';
 import { OTHER, seriesColor } from './palette';
 import {
-  DAY, SUCCESS_TARGET, StatusPill, actionScope, change, downloadCsv, latestReceipt, previousWindow, segRows, useScoped, useSeries, type W,
+  DAY, SUCCESS_TARGET, StatusPill, actionScope, change, dataStart, downloadCsv, latestReceipt, previousWindow, segRows, useScoped, useSeries, type W,
 } from './shared';
 
 // ---------- Revenue ----------
@@ -36,24 +37,51 @@ export const revenueBreakdown: W = ({ db, scope, variant }) => {
   );
 };
 
-export const reportExport: W = ({ db, scope }) => {
+/** The report step: period, headline figures, the summary sentence, the exports and what the CSV contains — together. */
+export const reportExport: W = ({ db, scope, variant }) => {
   const at = actionScope(scope, { time: true, empty: 'All payments' });
   const tx = useScoped(db, scope);
   const s = summarize(tx);
+  const prev = previousWindow(db, scope);
+  const p = prev && summarize(prev);
   const merchants = groupBy(tx, (t) => t.merchant).sort((a, b) => b.revenue - a.revenue);
-  const summary = `Revenue report (${at.scope}): ${inr(s.revenue)} net revenue from ${s.count.toLocaleString('en-IN')} payments, ${rateText(s.successRate)} success rate. Top merchant: ${merchants[0]?.key ?? '—'}.`;
+  const from = Math.max(scope.from ?? dataStart(db), dataStart(db));
+  const range = `${dateOf(from)} – ${dateOf(scope.to ?? db.now)}`;
+  const summary = `Revenue report (${at.scope}, ${range}): ${inr(s.revenue)} net revenue from ${s.count.toLocaleString('en-IN')} payments, ${rateText(s.successRate)} success rate. Top merchant: ${merchants[0]?.key ?? '—'}.`;
   const last = latestReceipt(db, 'report', at.scopeKey);
+  const [copy, setCopy] = useState<'idle' | 'ok' | 'failed'>('idle');
   return (
     <div className="stack">
-      <p className="summary-text">{summary}</p>
-      <div className="row gap wrap">
-        <button className="btn sm" onClick={() => { navigator.clipboard?.writeText(summary); api.recordReport(at, 'Copied the revenue summary'); }}><Icon name="copy" size={14} /> Copy summary</button>
-        <button className="btn ghost sm" onClick={() => {
-          downloadCsv('revenue-by-merchant.csv', [['merchant', 'revenue', 'payments', 'success_rate'], ...merchants.map((g) => [g.key, g.revenue, g.count, g.successRate === null ? '' : g.successRate.toFixed(4)])]);
-          api.recordReport(at, `Downloaded revenue by merchant (${merchants.length} rows)`);
-        }}><Icon name="download" size={14} /> Download CSV · {merchants.length} merchants</button>
-        {last && <span className="muted small"><Icon name="check" size={12} /> {last.detail} · {timeOf(last.ts)}</span>}
+      <div className="report-head">
+        <div>
+          <div className="eyebrow muted">Period</div>
+          <div className="report-period"><strong>{scope.timeLabel ?? 'All time'}</strong> <span className="muted num">{range}</span></div>
+        </div>
+        <div className="row gap wrap">
+          <button className="btn" onClick={async () => { const ok = await copyText(summary); setCopy(ok ? 'ok' : 'failed'); if (ok) api.recordReport(at, 'Copied the revenue summary'); }}>
+            <Icon name={copy === 'ok' ? 'check' : 'copy'} size={14} /> {copy === 'ok' ? 'Copied' : copy === 'failed' ? 'Copy failed — select the text below' : 'Copy summary'}
+          </button>
+          <button className="btn ghost" onClick={() => {
+            downloadCsv('revenue-by-merchant.csv', [['merchant', 'revenue', 'payments', 'success_rate'], ...merchants.map((g) => [g.key, g.revenue, g.count, g.successRate === null ? '' : g.successRate.toFixed(4)])]);
+            api.recordReport(at, `Downloaded revenue by merchant (${merchants.length} rows)`);
+          }}><Icon name="download" size={14} /> Download CSV</button>
+        </div>
       </div>
+      <KpiRow>
+        <Kpi label="Net revenue" value={inr(s.revenue)} delta={change(s.revenue, p?.revenue)} />
+        <Kpi label="Payments" value={s.count.toLocaleString('en-IN')} delta={change(s.count, p?.count)} />
+        <Kpi label="Success rate" value={rateText(s.successRate)} />
+        <Kpi label="Top merchant" value={merchants[0]?.key ?? '—'} sub={merchants[0] ? inr(merchants[0].revenue) : undefined} />
+      </KpiRow>
+      <p className="summary-text" tabIndex={copy === 'failed' ? 0 : undefined}>{summary}</p>
+      {variant !== 'compact' && (
+        <div>
+          <div className="eyebrow muted">In the CSV · {merchants.length} merchants</div>
+          <DataTable maxRows={5} columns={['Merchant', 'Net revenue', 'Payments', 'Success']}
+            rows={merchants.map((g) => [<BrandName name={g.key} />, inr(g.revenue), g.count.toLocaleString('en-IN'), rateText(g.successRate)])} />
+        </div>
+      )}
+      {last && <div className="muted small"><Icon name="check" size={12} /> {last.detail} · {timeOf(last.ts)}</div>}
     </div>
   );
 };
@@ -64,7 +92,38 @@ export const reportExport: W = ({ db, scope }) => {
  * Leads with the answer ("UPI leads Card by 0.6 percentage points"), then each segment's rate and sample
  * size, then the detail table. Only the compared dimension's filter is lifted; empty groups never win.
  */
-export const comparison: W = ({ db, scope, entities, variant }) => {
+const NOUN: Record<CompareDim, string> = { method: 'method', merchant: 'merchant', gateway: 'gateway', region: 'region', bank: 'bank' };
+
+/** "Card vs Card", "Cash vs Cash", "Saffron Kitchen vs Acme": say why, offer pairs that work. */
+function CompareIssue({ db, scope, entities, goIntent }: Pick<Parameters<W>[0], 'db' | 'scope' | 'entities' | 'goIntent'>) {
+  const iss = entities.compareIssue!;
+  const noun = NOUN[iss.dim];
+  const pool: string[] = iss.dim === 'method' ? METHODS : iss.dim === 'merchant'
+    ? groupBy(applyScope(db.transactions, { ...scope, merchants: undefined }, { ignoreStatus: true }), (t) => t.merchant).sort((a, b) => b.revenue - a.revenue).map((g) => g.key)
+    : iss.dim === 'gateway' ? [...GATEWAYS] : iss.dim === 'region' ? REGIONS : [...BANKS];
+  const first = iss.known[0];
+  const pairs = first ? pool.filter((v) => v !== first).slice(0, 4).map((v) => [first, v]) : [[pool[0], pool[1]], [pool[0], pool[2]], [pool[1], pool[3] ?? pool[2]]];
+  const when = entities.timeExplicit && scope.timeLabel ? ` ${scope.timeLabel.toLowerCase()}` : '';
+  const head = iss.kind === 'duplicate' ? `Choose a different second ${noun}`
+    : iss.kind === 'unsupported' ? `${iss.terms.map((t) => t[0].toUpperCase() + t.slice(1)).join(' and ')} isn't a payment method we track`
+      : `Compare ${first} with which ${noun}?`;
+  const why = iss.kind === 'duplicate' ? `“${first} vs ${first}” compares a ${noun} with itself.`
+    : iss.kind === 'unsupported' ? 'Tracked methods: UPI, Card, NetBanking and Wallet.' : `Only one ${noun} in your request was recognised.`;
+  return (
+    <div className="compare-issue" role="status">
+      <div className="eyebrow muted">Nothing to compare yet</div>
+      <div className="compare-headline">{head}</div>
+      <p className="muted">{why}</p>
+      <div className="chips">
+        {pairs.map(([a, b]) => <button key={`${a}-${b}`} className="chip on" onClick={() => goIntent('compare', `Compare ${a} vs ${b}${when}`)}>{a} vs {b}</button>)}
+        {iss.dim === 'method' && <button className="chip" onClick={() => goIntent('compare', `Compare all payment methods${when}`)}>All four methods</button>}
+      </div>
+    </div>
+  );
+}
+
+export const comparison: W = ({ db, scope, entities, variant, goIntent }) => {
+  if (entities.compareIssue) return <CompareIssue db={db} scope={scope} entities={entities} goIntent={goIntent} />;
   const cmp = entities.compare ?? { dim: 'method' as CompareDim, values: METHODS as string[] };
   const r = compareSegments(db, scope, cmp);
   const withData = r.rows.filter((x) => x.s.count);
@@ -178,13 +237,16 @@ export const merchantProfile: W = ({ db, scope, refine, variant }) => {
   const tx = useScoped(db, scope);
   const { s: buckets, labels, tips } = useSeries(db, scope);
   if (!m) {
+    // No merchant named: rank them all so the choice itself is informative.
+    const groups = groupBy(tx, (t) => t.merchant).sort((a, b) => b.revenue - a.revenue);
     return (
-      <label className="field">Which merchant?
-        <select defaultValue="" onChange={(e) => refine({ merchants: [e.target.value] })}>
-          <option value="" disabled>Choose a merchant…</option>
-          {db.merchants.map((x) => <option key={x}>{x}</option>)}
-        </select>
-      </label>
+      <div className="stack">
+        <div className="eyebrow muted">Pick a merchant · {scope.timeLabel ?? 'all time'}</div>
+        <RowFills header={['Merchant', 'Success · Net revenue']} items={groups.map((g) => ({
+          key: g.key, label: <BrandName name={g.key} size={20} />, value: g.revenue, display: inr(g.revenue), color: 'var(--accent-fill)',
+          secondary: rateText(g.successRate), title: `Show ${g.key}`, onClick: () => refine({ merchants: [g.key] }),
+        }))} />
+      </div>
     );
   }
   const s = summarize(tx);
@@ -212,20 +274,22 @@ export const merchantProfile: W = ({ db, scope, refine, variant }) => {
   );
 };
 
-/** Merchant health · Profile: what just happened for this merchant. Rows open the payment. */
+/** Merchant health · Profile: what just happened for this merchant (all merchants until one is picked). Rows open the payment. */
 export const merchantActivity: W = ({ db, scope, variant, openRecord }) => {
   const m = scope.merchants?.[0];
-  if (!m) return <Empty>Choose a merchant to see its latest payments.</Empty>;
-  const list = db.transactions.filter((t) => t.merchant === m).slice(0, 40);
-  const hour = list.filter((t) => db.now - t.ts < 3_600_000);
+  const mine = m ? db.transactions.filter((t) => t.merchant === m) : db.transactions;
+  const list = mine.slice(0, 40);
+  // Counted over every payment in the last hour, not just the rows on screen.
+  const hour = mine.filter((t) => db.now - t.ts < 3_600_000);
   return (
     <div className="stack">
       <div className="activity-head small muted">
-        <span><strong className="num">{hour.length}</strong> payments in the last hour</span>
+        <span><strong className="num">{hour.length.toLocaleString('en-IN')}</strong> payments in the last hour{m ? '' : ' · all merchants'}</span>
         <span><strong className="num">{hour.filter((t) => t.status === 'failed').length}</strong> failed</span>
       </div>
-      <DataTable maxRows={variant === 'compact' ? 4 : 7} columns={['Time', 'Method', 'Amount', 'Status']} onRow={(i) => openRecord({ kind: 'tx', id: list[i].id })} rowLabel={(i) => `Open payment ${list[i].id}`}
-        rows={list.map((t) => [timeOf(t.ts), <BrandName name={t.method} />, inr(t.amount), <StatusPill s={t.status} />])} />
+      <DataTable maxRows={variant === 'compact' ? 4 : 7} columns={m ? ['Time', 'Method', 'Amount', 'Status'] : ['Time', 'Merchant', 'Amount', 'Status']}
+        onRow={(i) => openRecord({ kind: 'tx', id: list[i].id })} rowLabel={(i) => `Open payment ${list[i].id}`}
+        rows={list.map((t) => [timeOf(t.ts), <BrandName name={m ? t.method : t.merchant} />, inr(t.amount), <StatusPill s={t.status} />])} />
     </div>
   );
 };

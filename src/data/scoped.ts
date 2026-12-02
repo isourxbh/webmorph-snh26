@@ -63,12 +63,15 @@ export function refundBatch(db: Database, scope: Scope) {
 
 // ---------------------------------------------------------------- settlements
 
-/** Batches whose settlement day overlaps the scope's window (and gateway filter). */
+/**
+ * Batches for the scope: the named calendar day for "today" / "yesterday" (batches are daily, so "today" just
+ * after midnight still means today's batches), otherwise every batch whose day overlaps the window.
+ */
 export function scopedSettlements(db: Database, scope: Scope): Settlement[] {
   return db.settlements.filter((s) =>
     (!scope.gateways?.length || scope.gateways.includes(s.gateway)) &&
-    (scope.from === undefined || s.date + DAY > scope.from) &&
-    (scope.to === undefined || s.date <= scope.to));
+    (scope.day !== undefined ? s.date === scope.day
+      : (scope.from === undefined || s.date + DAY > scope.from) && (scope.to === undefined || s.date <= scope.to)));
 }
 
 /** Mismatches inside the scope, plus the ones outside it (shown as a note, never acted on). */
@@ -76,7 +79,8 @@ export function settlementMismatches(db: Database, scope: Scope) {
   const inScope = scopedSettlements(db, scope);
   const mine = inScope.filter((s) => s.status === 'mismatch');
   const outside = db.settlements.filter((s) => s.status === 'mismatch' && !inScope.includes(s));
-  return { batches: inScope, mismatches: mine, outside, short: mine.reduce((a, s) => a + s.expected - s.settled, 0) };
+  const pending = inScope.filter((s) => s.status === 'pending');
+  return { batches: inScope, settled: inScope.filter((s) => s.status !== 'pending'), pending, mismatches: mine, outside, short: mine.reduce((a, s) => a + s.expected - s.settled, 0) };
 }
 
 // ---------------------------------------------------------------- fraud
@@ -104,8 +108,8 @@ export const decisionOf = (db: Database, customer: string): 'blocked' | 'allowed
 
 // ---------------------------------------------------------------- comparison
 
-export type CompareDim = 'method' | 'gateway' | 'region' | 'bank';
-const DIM_SCOPE: Record<CompareDim, keyof Scope> = { method: 'methods', gateway: 'gateways', region: 'regions', bank: 'banks' };
+export type CompareDim = 'method' | 'merchant' | 'gateway' | 'region' | 'bank';
+const DIM_SCOPE: Record<CompareDim, keyof Scope> = { method: 'methods', merchant: 'merchants', gateway: 'gateways', region: 'regions', bank: 'banks' };
 
 export interface CompareRow { v: string; s: Summary }
 

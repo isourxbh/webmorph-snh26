@@ -3,11 +3,11 @@ import { ERROR_CODES } from '../data/generate';
 import { isOpenDispute, refundBatch, scopedDisputes, scopedRefunds, scopedSettlements } from '../data/scoped';
 import type { IntentId } from '../engine/intents';
 import { BrandName } from '../components/Icons';
-import { DataTable, DonutChart, Empty, Kpi, LineChart, Pill, RadialGauge, RowFills, VerticalBarChart, type TipRow } from './primitives';
+import { DataTable, DonutChart, Empty, Kpi, LineChart, Pill, RadialGauge, RowFills, Sparkline, VerticalBarChart, type TipRow } from './primitives';
 import { OTHER, seriesColor, severityColor } from './palette';
 import { extraRows, useGrow } from './space';
 import {
-  DAY, LATENCY_SLO, SUCCESS_TARGET, StatusPill, change, previousWindow, segRows, statusTone, useRootCause, useScoped, useSeries, type W,
+  DAY, LATENCY_SLO, SUCCESS_TARGET, StatusPill, change, previousWindow, segRows, seriesOf, statusTone, useRootCause, useScoped, useSeries, type W,
 } from './shared';
 
 /** Hatched bar against the previous period: fills to cur/prev, with a marker where the previous period ended. */
@@ -113,13 +113,25 @@ export const regionBreakdown: W = ({ db, scope, variant }) => {
     items={groups.map((g) => ({ key: g.key, label: g.key, value: g.volume, display: inr(g.volume), color: seriesColor(g.key), rows: segRows(g, g.volume / total) }))} />;
 };
 
+/** Success rate per bucket over a 3-bucket window, so a quiet hour with one failure doesn't read as an outage. */
+const smoothRate = (buckets: { count: number; failed: number }[]) => buckets.map((_, i) => {
+  const w = buckets.slice(Math.max(0, i - 2), i + 1);
+  const n = w.reduce((a, b) => a + b.count, 0), f = w.reduce((a, b) => a + b.failed, 0);
+  return n ? 1 - f / n : 1;
+});
+
+/**
+ * One tile per gateway, identical structure so the same numbers line up: name and status, success gauge,
+ * latency / card share / payments, and the gateway's own success-rate trend — which also takes any spare height
+ * when the card sits beside a taller one, instead of leaving the tiles half empty.
+ */
 export const gatewayStatus: W = ({ db, scope, variant }) => {
   const tx = useScoped(db, { ...scope, gateways: undefined });
-  const rows = db.gateways.map((g) => ({ g, s: summarize(tx.filter((t) => t.gateway === g.name)) }));
+  const rows = db.gateways.map((g) => ({ g, s: summarize(tx.filter((t) => t.gateway === g.name)), trend: seriesOf(db, { ...scope, gateways: [g.name] }).s }));
   if (variant === 'text') return <DataTable columns={['Gateway', 'Status', 'Success', 'Latency', 'Card share']} rows={rows.map(({ g, s }) => [g.name, g.status, rateText(s.successRate), s.count ? `${Math.round(s.avgLatency)} ms` : '—', pct(g.routingShare, 0)])} />;
   return (
     <div className="gateway-grid">
-      {rows.map(({ g, s }) => (
+      {rows.map(({ g, s, trend }) => (
         <div key={g.name} className={`gateway lift tone-${statusTone[g.status]}`}>
           <div className="gateway-head"><BrandName name={g.name} size={20} /><StatusPill s={g.status} /></div>
           <div className="gateway-body">
@@ -130,6 +142,11 @@ export const gatewayStatus: W = ({ db, scope, variant }) => {
               <div><dt>Payments</dt><dd className="num">{s.count.toLocaleString('en-IN')}</dd></div>
             </dl>
           </div>
+          <div className="gateway-trend">
+            <span className="muted small">Success rate</span>
+            <Sparkline always values={smoothRate(trend)} domain={[Math.min(0.8, ...smoothRate(trend)), 1]}
+              label={`${g.name} success rate over the period`} color={statusTone[g.status] === 'good' ? 'var(--t3)' : 'var(--bad)'} />
+          </div>
         </div>
       ))}
     </div>
@@ -137,9 +154,12 @@ export const gatewayStatus: W = ({ db, scope, variant }) => {
 };
 
 export const topMerchants: W = ({ db, scope, variant, goIntent }) => {
-  const groups = groupBy(useScoped(db, { ...scope, merchants: undefined }), (t) => t.merchant).sort((a, b) => b.revenue - a.revenue).slice(0, 6);
+  const grow = useGrow();
+  const all = groupBy(useScoped(db, { ...scope, merchants: undefined }), (t) => t.merchant).sort((a, b) => b.revenue - a.revenue);
+  // Six by default; a step with room shows more of the ranking instead of empty space.
+  const groups = all.slice(0, 6 + extraRows(grow, 40));
   if (variant === 'text') return <DataTable columns={['Merchant', 'Revenue', 'Success']} rows={groups.map((g) => [g.key, inr(g.revenue), rateText(g.successRate)])} />;
-  return <RowFills header={['Merchant', variant === 'compact' ? 'Revenue' : 'Success · Net revenue']} items={groups.map((g) => ({
+  return <RowFills grow={all.length > groups.length - extraRows(grow, 40)} header={['Merchant', variant === 'compact' ? 'Revenue' : 'Success · Net revenue']} items={groups.map((g) => ({
     key: g.key, label: <BrandName name={g.key} size={20} />, value: g.revenue, display: inr(g.revenue), color: 'var(--accent-fill)',
     secondary: variant === 'compact' ? undefined : rateText(g.successRate), title: `Open merchant health for ${g.key}`,
     onClick: () => goIntent('merchant_health', `How is ${g.key} doing?`),
