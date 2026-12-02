@@ -9,8 +9,10 @@ navigate. This is a different structure for each task, not the same page resized
 
 | Dark | Light |
 |---|---|
+| ![Overview: the live incident comes first, dark](docs/screenshots/overview-dark.png) | ![Overview: the live incident comes first, light](docs/screenshots/overview-light.png) |
 | ![Investigate workflow, dark](docs/screenshots/investigate-dark.png) | ![Investigate workflow, light](docs/screenshots/investigate-light.png) |
-| ![Compare workflow, step 2, dark](docs/screenshots/compare-dark.png) | ![Compare workflow, step 2, light](docs/screenshots/compare-light.png) |
+| ![Resolution: playbook on the confirmed incident, timeline and verified recovery, dark](docs/screenshots/incident-dark.png) | ![Resolution, light](docs/screenshots/incident-light.png) |
+| ![Compare leads with the answer, dark](docs/screenshots/compare-dark.png) | ![Compare leads with the answer, light](docs/screenshots/compare-light.png) |
 | ![Custom workspace, dark](docs/screenshots/custom-dark.png) | ![Custom workspace, light](docs/screenshots/custom-light.png) |
 
 ---
@@ -33,11 +35,11 @@ widgets that are irrelevant to the job at hand.
 | Rubric item (SNH-WD-02) | How WebMorph does it |
 |---|---|
 | **Intent detection** | An explainable classifier for 10 tasks. It uses typo-tolerant keyword roots, phrases, entity evidence and vocabulary it learns from you, and reports a confidence score. Below 55 % confidence, or when the only evidence is a weak typo-match, it asks you instead of guessing and says why. A request that mixes topics from several areas ("latency, error codes and refunds for Meridian Bank") becomes a **custom workspace** instead of being forced into one of the ten tasks. It also infers intent **implicitly** from what you click. |
-| **Dynamic UI generation** | A layout planner turns *intent + entities + context* into a `LayoutPlan`: workflow stages, which widgets go where, how wide each one is, which variant it uses (full, compact or text), density, column count and navigation. For free-form requests it scores all 42 widgets against your words and filters and packs the best 4–8 into a bento grid. |
+| **Dynamic UI generation** | A layout planner turns *intent + entities + context* into a `LayoutPlan`: workflow stages, which widgets go where, how wide each one is, which variant it uses (full, compact or text), density, column count and navigation. For free-form requests it scores all 43 widgets against your words and filters and packs the best 4–8 into a bento grid. Every action a page offers is **scoped to what you asked for**: "process refunds for Saffron Kitchen" previews and processes only Saffron Kitchen's refunds, and "yesterday's settlements" reconciles and exports only yesterday's batches. |
 | **Component prioritisation** | Every widget gets a relevance score made of explicit, visible reasons: task topics, what you mentioned, your 👍/👎 and pins, urgency, device and accessibility. Low scorers go to the **Hidden** drawer, grouped into *Hidden by you* and *Auto-hidden for this task* with the reason for each, so nothing is lost. Merely clicking inside a widget never reshuffles the layout. |
-| **Task-specific navigation** | The generic menu is replaced by the task's own workflow, e.g. **Failed Transactions → Root Cause → Related Events → Resolution**. On desktop, a sticky stepper with clickable step pills shows **one step at a time** with **← Previous step / Next step →**; a **Step view / All steps** toggle switches to one scrolling page. On a phone you get one step at a time with bottom navigation. |
-| **Real-time interface transformation** | A live intent preview updates as you type, with optional *live morph*, which re-plans when the task **or any filter or time window** changes ("last week" → "last month", "card" → "upi"). Layout changes animate with the View Transitions API (skipped when reduced motion is on). Removing a filter chip re-plans the page instantly. |
-| **User feedback & adaptation** | You can pin, hide or 👍/👎 any widget for a given task. Layout feedback ("too cluttered" or "something's missing") changes how many widgets are shown. Correcting a misread intent teaches WebMorph the words you used. Everything persists in `localStorage`. |
+| **Task-specific navigation** | The generic menu is replaced by the task's own workflow, e.g. **Failed Transactions → Root Cause → Related Events → Resolution**. On desktop, a sticky stepper with clickable step pills shows **one step at a time** with **← Previous step / Next step →**; a **Step view / All steps** toggle switches to one scrolling page and keeps the active step's heading where it was. Checkmarks on action steps come from what was actually done (receipts, the incident record), never from a click. Records open in a side panel (payment, refund, dispute, settlement batch) and closing it returns you to the same step, filters and scroll position. On a phone you get one step at a time with bottom navigation. |
+| **Real-time interface transformation** | A live intent preview updates as you type, with optional *live morph*, which re-plans when the task **or any filter or time window** changes ("last week" → "last month", "card" → "upi"). Layout changes animate with the View Transitions API: the header stays put, cards that persist move to their new place, and leaving / arriving content fades out and in without overlapping (skipped when reduced motion is on). Live payments keep arriving, so the incident's recovery is measured as it happens. |
+| **User feedback & adaptation** | You can pin, hide or 👍/👎 any widget for a given task; pins live in a collapsible *Pinned for this task* section after the step controls. Layout feedback ("too cluttered" or "something's missing") changes how many widgets are shown. Correcting a misread intent teaches WebMorph the words you used. **Saved workspaces** keep a task with its scope, step, pins, notes and a snapshot of the data, with a plain-text handoff for a colleague. Everything persists in `localStorage`. |
 
 ### Context signals that change the interface
 
@@ -49,20 +51,30 @@ widgets that are irrelevant to the job at hand.
 
 ## 4. Key features (try these)
 
-1. **The challenge example.** Type `Investigate today's failed transactions`. The 20-widget dashboard becomes a 4-step workflow. **Root Cause** runs a real segment analysis and finds *Kestrel · Meridian Bank · Card* failing at roughly 15× its baseline. A change-point detector dates the onset, and **Related Events** marks the Kestrel v4.12 deploy as the *likely cause*. **Resolution** is a working playbook: reroute → roll back → retry → notify → restore. Each step changes the data.
-2. `URGENT: card payments failing on Kestrel!`: urgency mode.
-3. `reconcle the setlements` (with typos): reconciliation workflow.
-4. `Compare UPI vs card success rate last week`: comparison layout.
-5. `show me the leaky bucket`: a clarification card appears. Pick *Investigate failures*, then type `leaky bucket` again and it is understood. Out-of-scope requests such as `schedule the tpending taks` also ask rather than morphing into the wrong workflow.
-6. `show latency, error codes and refunds for Meridian Bank` or `top merchants and open disputes in South`: a custom workspace with topic chips you can remove. `failed cash payments today` explains that cash isn't tracked instead of silently ignoring it. Time windows are read as written — `last day`, `lastday`, `last month`, `last year`, `previous quarter`, `7d`, `this year` — and a window older than the demo data says so.
-7. **Context → Phone**, **Critical**, or **Screen-reader friendly**: watch the plan change.
-8. **Why this layout?** explains the detected intent, its evidence, the context signals, every planner decision and each widget's score breakdown.
+1. **The challenge example, end to end.** The overview opens with the live incident and one action: **Investigate now**. The 20-widget dashboard becomes a 4-step workflow. **Root Cause** runs a real segment analysis and finds *Kestrel · Meridian Bank · Card* failing at many times its baseline; a change-point detector dates the onset. **Confirm root cause** locks that target as incident `INC-…` — later retries change the data, but never which incident the playbook acts on. **Related Events** marks the Kestrel v4.12 deploy as the *likely cause*. **Resolution** is a working playbook (reroute → roll back → retry → notify → restore) beside an **incident timeline**. It only says *Resolved* once every step is recorded against the confirmed target **and** new live payments on the affected path have stayed healthy since the fix. It then shows the outcome: payments recovered, payments still failed, time to mitigate and time to resolve. **Reset scenario** restarts the incident.
+2. **Scoped actions.** `Process pending refunds for Saffron Kitchen` → step 3 previews exactly the refunds it will process (scope, count, total and the records), processes those IDs only and leaves a receipt. `Reconcile yesterday's settlements` shows, reconciles and exports only yesterday's batches and notes the older mismatch it leaves alone. Reload the page: receipts, decisions and checkmarks are still there, because the simulation is saved with the workflow.
+3. `URGENT: card payments failing on Kestrel!`: urgency mode.
+4. `reconcle the setlements` (with typos): reconciliation workflow.
+5. `Compare UPI vs card success rate last week`: leads with the answer (e.g. "UPI leads Card by 2.8 percentage points"), the two rates with their sample sizes, and whether the gap is beyond normal variation. `Compare UPI vs Card in South` keeps the South filter. A segment with no settled payments shows "—", never 100 %.
+6. `show me the leaky bucket`: a clarification card appears. Pick *Investigate failures*, then type `leaky bucket` again and it is understood. Out-of-scope requests such as `schedule the tpending taks` also ask rather than morphing into the wrong workflow.
+7. `show latency, error codes and refunds for Meridian Bank` or `top merchants and open disputes in South`: a custom workspace with topic chips you can remove. `failed cash payments today` explains that cash isn't tracked instead of silently ignoring it. Time windows are read as written — `last day`, `lastday`, `last month`, `last year`, `previous quarter`, `7d`, `this year` — and a window older than the demo data says so.
+8. **Keyboard only.** Ctrl/Cmd+K, then ↑ ↓ and Enter in the command bar; Tab moves through a drawer without leaving it; Escape closes it and returns focus to where you were. Click any table row (or press Enter on its first cell) to open the record.
+9. **Context → Phone**, **Critical**, or **Screen-reader friendly**: watch the plan change.
+10. **Why this layout?** explains the detected intent, its evidence, the context signals, every planner decision and each widget's score breakdown.
+
+| Root cause locked as an incident | Scoped refund: preview → receipt | Close-out: only yesterday's batches | Fraud: customer, reason, evidence and decision together |
+|---|---|---|---|
+| ![](docs/screenshots/root-cause-confirmed-dark.png) | ![](docs/screenshots/refunds-preview-dark.png) ![](docs/screenshots/refunds-receipt-light.png) | ![](docs/screenshots/closeout-light.png) | ![](docs/screenshots/fraud-decide-light.png) |
+
+| Record drill-down | Saved workspaces + handoff | Command bar by keyboard | 200 % zoom |
+|---|---|---|---|
+| ![](docs/screenshots/record-dark.png) | ![](docs/screenshots/workspaces-light.png) | ![](docs/screenshots/command-keyboard-dark.png) | ![](docs/screenshots/zoom-200-light.png) |
 
 | Overview (masonry, no holes) | Merchant health · Profile | Merchant health · Performance (fills the screen) | Handle disputes |
 |---|---|---|---|
-| ![](docs/screenshots/overview-dark.png) ![](docs/screenshots/overview-light.png) ![](docs/screenshots/overview-full-dark.png) | ![](docs/screenshots/merchant-dark.png) ![](docs/screenshots/merchant-light.png) | ![](docs/screenshots/merchant-performance-dark.png) ![](docs/screenshots/merchant-performance-light.png) | ![](docs/screenshots/disputes-dark.png) ![](docs/screenshots/disputes-light.png) |
+| ![](docs/screenshots/overview-full-dark.png) | ![](docs/screenshots/merchant-dark.png) ![](docs/screenshots/merchant-light.png) | ![](docs/screenshots/merchant-performance-dark.png) ![](docs/screenshots/merchant-performance-light.png) | ![](docs/screenshots/disputes-dark.png) ![](docs/screenshots/disputes-light.png) |
 
-| Frauds by UPI (filter-aware empty states) | Brought-back widgets land in the main canvas | "Last year" past the demo data | Unsupported filter |
+| Frauds by UPI (filter-aware empty states) | Pins: after the step controls, collapsible | "Last year" past the demo data | Unsupported filter |
 |---|---|---|---|
 | ![](docs/screenshots/fraud-upi-dark.png) | ![](docs/screenshots/fraud-pinned-light.png) | ![](docs/screenshots/revenue-last-year-dark.png) | ![](docs/screenshots/unsupported-filter-light.png) |
 
@@ -77,10 +89,11 @@ widgets that are irrelevant to the job at hand.
 ### Design
 
 - **Dark and light themes.** The dark theme uses Zinc/Obsidian tones and the light theme is a crisp off-white. The first visit follows your OS setting. **Context → Theme** switches themes, and your choice is remembered. An inline script applies the theme before first paint, so there is no flash.
-- **One accent, many tones.** Charts, highlights and the logo use tonal shades of a single accent: warm **Amber-Orange** by default, or **Emerald** / **Indigo** from **Context → Accent** (remembered, applied before first paint). Neighbouring slices and columns alternate light and deep shades, and every chart has a legend or direct labels, so identity never depends on colour alone. **Status stays in the same family** — no red, green or yellow: healthy reads neutral, warnings take a pale tint of the accent and failures the vivid accent, always with a label (Failed, Degraded, Mismatch…).
+- **One accent, many tones.** Charts, highlights and the logo use tonal shades of a single accent: warm **Amber-Orange** by default, or **Emerald** / **Indigo** from **Context → Accent** (remembered, applied before first paint). Neighbouring slices and columns alternate light and deep shades, and every chart has a legend or direct labels, so identity never depends on colour alone. **Status stays in the same family** — no red, green or yellow — and its meaning comes from shape, so it reads the same in every accent: *failing* is a solid pill, *warning* a tinted pill with a dot, *healthy* a neutral outline with a check, and a *critical incident* is an inverted ink banner with a CRITICAL tag.
 - **Cards with depth.** Every card carries a faint glow of the accent in one corner, and the lead card of a dashboard a stronger tint (deep in one corner, fading out), so surfaces feel lit rather than flat.
 - **Charts, hand-built in SVG and HTML.** An interactive **donut** (method mix, revenue breakdown): hovering or clicking a slice pops it outward with an accent ring, dims the rest, updates the centre metric and shows exact ₹ volume, count, share and success rate; wide cards add legend columns. Thick, rounded **columns** with value labels (regions; error codes in fading rose, long tail folded into *Other*). **Radial gauges** coloured by health for gateway cards and compare. Area charts have a crosshair tooltip.
-- **No dead space.** Half-width cards flow in a two-column **masonry** (balanced by measured heights), so a short card is followed by the next one instead of a hole, and expanding a table only lengthens its own column. Single pairs stretch to equal height. In step view, a short step **fills the screen**: charts grow taller, tables show more rows and timelines more events, and the side rail is trimmed to the height of the main column. Numbers scale with the card's width.
+- **No dead space, no stretched numbers.** Half-width cards flow in a two-column **masonry** (balanced by measured heights), so a short card is followed by the next one instead of a hole, and expanding a table only lengthens its own column. When cards share a row, the shorter one is evened out once per layout and fills the space with real content: a chart grows, a KPI card grows a trend sparkline, a table shows more rows. KPI cells never stretch (the merchant profile's four metrics keep their natural height in every mode). In step view, a short step **fills the screen** the same way, and the side rail is trimmed to the main column.
+- **Hierarchy.** One compact header per task: a 24 px task title with its scope chips and layout controls, joined to the step bar. Step headings are 20 px, card headings 16 px, supporting text 13 px. The command sits inline in the top bar; its live preview and examples open when you focus it and collapse once a task is applied.
 - **KPI cards** have top-right trend pills and, on the key four (success rate, volume, revenue, latency), a diagonal-hatched progress bar against a target, the previous period or the latency SLO.
 - **Brand.** A hexagon mark with a morphing cut-out in the active accent and an all-lowercase `webmorph` wordmark. Merchants, payment methods and gateways have their own emblem tiles in calm, tonal colours.
 - **Pills.** Primary actions (Morph, Investigate now, Next step) are solid invert pills (white on dark, black on light); secondary actions (Context, Hidden, Why this layout?, Overview, Previous step) are outlined pills that invert on hover.
@@ -94,6 +107,7 @@ widgets that are irrelevant to the job at hand.
 - **Live data stream.** New payments arrive every 4 seconds (pause with **Live** in the header). Their outcome depends on the current gateway state, so after **Reroute** or **Rollback** you can watch the failure rate fall in real time. Windows that end "now" slide forward automatically: *Last 24h* or *last 7 days* roll and keep their length, while *Today* keeps its start of day.
 - **Undo.** Hiding a widget shows a toast with an **Undo** button.
 - **Recent commands.** Your last five requests appear in the command bar for one-click reuse.
+- **Persistence.** The simulation (payments, your actions, receipts, decisions, the incident) is saved in the browser together with the workflow, so a reload never keeps a checkmark while losing the work behind it. A saved simulation older than six hours starts fresh, so a returning visitor gets the live incident again.
 
 ## 5. Technical implementation
 
@@ -131,19 +145,28 @@ widgets that are irrelevant to the job at hand.
 - **Widget score** = baseline + task-topic overlap + entity overlap + explicit feedback weight (👍/👎) + urgency, device and accessibility adjustments + pin. Passive clicks are deliberately excluded. Every term is stored as a reason, which is what the explain panel shows.
 - **Root cause**: scans 1-, 2- and 3-dimension segments (gateway, bank, method, region, merchant) and ranks them by `share of failures × log2(1 + lift)`, with a small bonus for specificity. Redundant generalisations are removed.
 - **Onset**: a binomial change-point that maximises the log-likelihood gain of a two-rate model, then takes the latest boundary within a 2-nat interval. This makes it robust to low-traffic noise.
-- **Pure, tested core**: the engine has no React dependency and is covered by 45 unit tests, including the live stream reacting to operator actions, the out-of-scope typo regression, custom workspaces, unsupported filters, live-morph fingerprints, row packing, step view, chart pairing and the Hidden-drawer grouping.
+- **Shared scoped queries** (`data/scoped.ts`): refunds, disputes, settlements, fraud clusters and comparisons are selected by one set of functions that both the display and the actions use, so a table, its count, its preview, its button and its CSV always agree. Refunds and disputes honour method / gateway / bank / region filters through their payment. A comparison lifts only the compared dimension's filter.
+- **Incident record** (`data/incident.ts`): confirming the root cause stores the target, failover gateway, onset, suspected cause and the routing to restore. Playbook steps are recorded actions against that target; *resolved* additionally needs ≥ 8 new payments on the affected path since the first fix, failing at most max(8 %, 2.5 × baseline). Retries made before the fix can be repeated after it.
+- **Derived progress** (`data/progress.ts`): action steps are complete only when receipts or the incident record say so, for the current scope and simulation; navigation steps remember your clicks, but only for the simulation they were made in.
+- **Scale**: the live feed keeps a 15-day retention window with a hard cap, and root-cause analysis indexes the baseline by segment once per dimension combo instead of rescanning it for every segment.
+- **Tested across the boundaries**: 62 tests. 45 engine tests (intent detection, entities, planner, adaptation, root cause, live data) plus 17 workflow tests that go from a typed request to the planned scope, render the real widget, run the same action its button runs and check the resulting state — e.g. a merchant-scoped refund changes only the previewed IDs, retries cannot rename the incident, a success rate over zero payments is "—", the simulation reloads from its snapshot, and pinned widgets never freeze a one-column layout.
 
 ### Project structure
 
 ```
 src/
-├── data/        types.ts · generate.ts (seeded dataset) · query.ts (scoping/aggregation) · store.ts (mock API)
+├── data/        types.ts · generate.ts (seeded dataset) · query.ts (scoping/aggregation) · store.ts (mock API,
+│                persistence, receipts, retention) · scoped.ts (shared scoped queries) · incident.ts (incident status)
+│                progress.ts (derived step completion) · workspaces.ts (saved workspaces)
 ├── engine/      text.ts · entities.ts · intents.ts · catalog.ts · detect.ts · planner.ts
 │                adaptation.ts · analysis.ts · context.ts · engine.test.ts
-├── widgets/     primitives.tsx (KPI + trend pill, area chart, donut, columns, radial gauge, row fills, table)
-│                palette.ts (accent tones, health colours) · registry.tsx (42 widgets)
-├── components/  CommandBar (+ quick-start strip) · Canvas (+WorkflowNav, step view) · WidgetFrame
-│                Panels (explain, context, Hidden drawer, clarify) · Icons (icon set + brand marks)
+├── widgets/     primitives.tsx (KPI + sparkline, area chart, donut, columns, radial gauge, row fills, table)
+│                shared.tsx (scoped helpers, action preview, receipt) · dashboard.tsx · incident.tsx
+│                operations.tsx · analytics.tsx · registry.tsx (43 widgets) · palette.ts · space.ts
+├── components/  CommandBar (+ quick-start strip) · Canvas (+WorkflowNav, step view, row evening) · WidgetFrame
+│                Panels (drawer, task header, incident banner, workspaces, explain, context, Hidden, clarify)
+│                RecordPanel (record drill-down) · Icons (icon set + brand marks)
+├── workflows.test.tsx  request → scope → rendered widget → action → resulting state
 ├── hooks/       useEnvironment.ts (viewport, pointer, prefers-* media queries)
 ├── styles/      global.css (dark/light tokens, density modes, high contrast, view transitions)
 └── App.tsx      state, morph orchestration, session persistence
@@ -161,7 +184,7 @@ src/
 ```bash
 npm install
 npm run dev      # http://localhost:5173
-npm test         # 45 unit tests
+npm test         # 62 tests (engine + workflows)
 npm run build    # type-check + production build to dist/
 ```
 
@@ -177,7 +200,7 @@ The repository includes a GitHub Pages workflow (`.github/workflows/deploy.yml`)
 
 ## 9. Honest scope notes
 
-- All data is **synthetic and generated in the browser** (seeded). Merchants, gateways and banks are fictional. Actions change the in-memory store, and **Reset demo data** restores it.
+- All data is **synthetic and generated in the browser** (seeded). Merchants, gateways and banks are fictional. Actions change the in-browser store, which is saved in `localStorage` with the workflow for up to six hours; **Reset scenario** (overview banner, Resolution step, or Context) starts a fresh run.
 - Intent detection is **deterministic and rule-based by design**: it is explainable, works offline and responds instantly. **No LLM or external AI API is called at runtime.** An LLM could be added as an extra signal for open-ended phrasing.
 - Learning is stored per browser in `localStorage`.
 
