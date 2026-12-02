@@ -52,8 +52,10 @@ export function TrendPill({ delta, invert = false }: { delta: number; invert?: b
 /** A KPI's hatched progress bar: fill 0..1, an optional marker (target or previous period) and a caption. */
 export interface KpiProgress { value: number; marker?: number; caption: string; warn?: boolean; label: string }
 
-export function Kpi({ label, value, sub, delta, tone = 'neutral', invert = false, progress }: {
+export function Kpi({ label, value, sub, delta, tone = 'neutral', invert = false, progress, spark }: {
   label: string; value: string; sub?: string; delta?: number; tone?: Tone; invert?: boolean; progress?: KpiProgress;
+  /** Trend over the window. Takes no space by default; fills the card when its row gives it spare height. */
+  spark?: { values: number[]; label: string };
 }) {
   return (
     <div className={`kpi tone-${tone}`}>
@@ -70,6 +72,27 @@ export function Kpi({ label, value, sub, delta, tone = 'neutral', invert = false
           {delta !== undefined && !progress && <span className="vs">vs previous period</span>}
         </div>
       )}
+      {spark && <Sparkline values={spark.values} label={spark.label} />}
+    </div>
+  );
+}
+
+/**
+ * A small area trend with no axes. It has no height of its own: when its card is evened out with a taller
+ * neighbour it grows into the spare space (and hides when that space is too small to read).
+ */
+export function Sparkline({ values, label, color = 'var(--accent-fill)' }: { values: number[]; label: string; color?: string }) {
+  const gid = useId().replace(/:/g, '');
+  if (values.length < 2) return null;
+  const W = 300, H = 60, max = Math.max(...values) * 1.1 || 1;
+  const pts = values.map((v, i) => `${((i / (values.length - 1)) * W).toFixed(1)},${(H - (v / max) * (H - 4)).toFixed(1)}`);
+  return (
+    <div className="sparkline" data-fill role="img" aria-label={label} style={{ '--series': color } as CSSProperties}>
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden>
+        <defs><linearGradient id={gid} x1="0" x2="0" y1="0" y2="1"><stop offset="0" className="chart-stop" stopOpacity="0.3" /><stop offset="1" className="chart-stop" stopOpacity="0" /></linearGradient></defs>
+        <path d={`M${pts.join(' L')} L${W},${H} L0,${H} Z`} fill={`url(#${gid})`} />
+        <path d={`M${pts.join(' L')}`} className="line" vectorEffect="non-scaling-stroke" />
+      </svg>
     </div>
   );
 }
@@ -180,13 +203,13 @@ export function LineChart({ values, labels, tips, format = (v) => v.toFixed(0), 
   const hy = hover !== null ? (y(values[hover]) / H) * 100 : 0;
 
   return (
-    <figure className="linechart" data-grow style={{ '--series': color } as CSSProperties}>
+    <figure className="linechart" data-grow data-fill style={{ '--series': color } as CSSProperties}>
       <div className="chart-meta">
         <span className="muted small">peak <span className="num">{format(peak)}</span></span>
         <span className="small">now <strong className="num">{format(last)}</strong></span>
       </div>
       <div
-        ref={ref} className="chart-plot" style={{ height: H }} tabIndex={0}
+        ref={ref} className="chart-plot" style={{ '--plot-h': `${H}px` } as CSSProperties} tabIndex={0}
         role="img" aria-label={`${title}: latest ${format(last)}, peak ${format(peak)}. Use arrow keys to inspect points.`}
         onPointerMove={pick} onPointerDown={pick} onPointerLeave={() => setHover(null)} onKeyDown={onKey} onBlur={() => setHover(null)}
       >
@@ -351,8 +374,8 @@ export function VerticalBarChart({ items, title, valueHeader = 'Value', text, he
   const item = hover && items.find((i) => i.key === hover.key);
   const plotW = plotRef.current?.clientWidth ?? 0;
   return (
-    <figure className="vbar viz" data-grow aria-label={`${title}: ${items.map((i) => `${i.label} ${i.display}`).join(', ')}`}>
-      <div ref={plotRef} className="vbar-plot" style={{ height }} onPointerLeave={() => setHover(null)}>
+    <figure className="vbar viz" data-grow data-fill aria-label={`${title}: ${items.map((i) => `${i.label} ${i.display}`).join(', ')}`}>
+      <div ref={plotRef} className="vbar-plot" style={{ '--plot-h': `${height}px` } as CSSProperties} onPointerLeave={() => setHover(null)}>
         <div className="vbar-grid" aria-hidden><span /><span /><span /><span /></div>
         {items.map((i) => {
           const h = Math.max(1.5, (i.value / max) * 100);
@@ -385,7 +408,7 @@ function columnTip(h: { x: number; y: number; w: number }, plotW: number, plotH:
 
 // ---------------------------------------------------------------- radial gauge
 
-/** Arc gauge coloured by health (emerald ≥ 95 %, amber 85–94.9 %, rose below) with a tabular value in the middle. */
+/** Arc gauge in accent tones by health (quiet when healthy, vivid when failing) with a tabular value in the middle. */
 export function RadialGauge({ value, size = 72, sweep = 270, thickness = 9, display, label, color }: {
   value: number; size?: number; sweep?: 270 | 180; thickness?: number; display: string; label?: string; color?: string;
 }) {
@@ -411,8 +434,10 @@ export function RadialGauge({ value, size = 72, sweep = 270, thickness = 9, disp
 
 // ---------------------------------------------------------------- tables & bits
 
-export function DataTable({ columns, rows, maxRows, caption, onRow }: {
-  columns: string[]; rows: ReactNode[][]; maxRows?: number; caption?: string; onRow?: (i: number) => void;
+export function DataTable({ columns, rows, maxRows, caption, onRow, rowLabel }: {
+  columns: string[]; rows: ReactNode[][]; maxRows?: number; caption?: string;
+  /** Opens the row's record; the first cell becomes a button so keyboard users can reach it too. */
+  onRow?: (i: number) => void; rowLabel?: (i: number) => string;
 }) {
   const [expanded, setExpanded] = useState(false);
   // In a short step the table fills the free space with more rows before asking you to expand.
@@ -429,7 +454,11 @@ export function DataTable({ columns, rows, maxRows, caption, onRow }: {
         <tbody>
           {shown.map((r, i) => (
             <tr key={i} onClick={onRow ? () => onRow(i) : undefined} className={onRow ? 'clickable' : undefined}>
-              {r.map((c, j) => <td key={j}>{c}</td>)}
+              {r.map((c, j) => (
+                <td key={j}>{onRow && j === 0
+                  ? <button type="button" className="row-open" aria-label={rowLabel?.(i) ?? 'Open details'} onClick={(e) => { e.stopPropagation(); onRow(i); }}>{c}</button>
+                  : c}</td>
+              ))}
             </tr>
           ))}
           {!rows.length && <tr><td colSpan={columns.length} className="muted">Nothing here — all clear.</td></tr>}

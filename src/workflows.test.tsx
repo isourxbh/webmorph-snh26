@@ -1,0 +1,262 @@
+import { describe, expect, it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { api, fromSnapshot, store, toSnapshot } from './data/store';
+import { applyScope, summarize, type Scope } from './data/query';
+import { compareSegments, refundBatch, scopeKey, scopedRefunds, settlementMismatches, suspiciousCustomers, txById } from './data/scoped';
+import { incidentStatus, OBSERVE_MIN, TRANSIENT } from './data/incident';
+import { derivedCompletion } from './data/progress';
+import { detectIntent } from './engine/detect';
+import { packPinned, planLayout, type PlannedWidget } from './engine/planner';
+import { DEFAULT_CONTEXT } from './engine/context';
+import { emptyLearned, togglePin } from './engine/adaptation';
+import { WIDGETS, rootCauseOf, type WidgetProps } from './widgets/registry';
+import type { IntentId } from './engine/intents';
+
+/**
+ * End-to-end through the boundaries that matter: typed request → planned scope → the records a widget shows
+ * → the button's action → the resulting state. Widgets are rendered to markup with the real components.
+ */
+const request = (q: string) => {
+  const db = store.get();
+  const r = detectIntent(q, undefined, db.now);
+  const plan = planLayout({ intent: r.intent ?? 'overview', entities: r.entities, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now: db.now });
+  return { r, plan, scope: plan.scope };
+};
+const noop = () => undefined;
+const render = (id: string, scope: Scope, intent: IntentId = 'overview', entities = detectIntent('', undefined, store.get().now).entities) => {
+  const props: WidgetProps = { db: store.get(), scope, variant: 'full', intent, entities, refine: noop, completeStage: noop, goIntent: noop, widen: noop, openRecord: noop };
+  const W = WIDGETS[id];
+  return renderToStaticMarkup(<W {...props} />);
+};
+
+describe('scoped actions act on exactly what they show', () => {
+  it('a merchant-scoped bulk refund previews and processes only that merchant’s refunds', () => {
+    store.reset();
+    const { r, scope } = request('Process pending refunds for Saffron Kitchen');
+    // A merchant name filters the task; it must not drag "process refunds" into a clarification.
+    expect(r).toMatchObject({ intent: 'process_refunds', needsClarification: false });
+    expect(scope.merchants).toEqual(['Saffron Kitchen']);
+    const batch = refundBatch(store.get(), scope);
+    expect(batch.ready.every((x) => x.merchant === 'Saffron Kitchen')).toBe(true);
+    const othersPending = store.get().refunds.filter((x) => x.merchant !== 'Saffron Kitchen' && x.status === 'pending').map((x) => x.id);
+    expect(othersPending.length).toBeGreaterThan(0);
+
+    // The preview shows the same records the button will process.
+    const html = render('refund_bulk', scope, 'process_refunds');
+    if (batch.ids.length) expect(html).toContain(`Process ${batch.ids.length} refund`);
+    batch.ids.forEach((id) => expect(html).toContain(id));
+    othersPending.forEach((id) => expect(html).not.toContain(`>${id}<`));
+
+    const at = { scopeKey: scopeKey(scope), scope: 'Saffron Kitchen' };
+    const res = api.processRefunds(batch.ids, at);
+    expect(res.ids.sort()).toEqual([...batch.ids].sort());
+    const after = store.get().refunds;
+    // Only the previewed IDs changed; every other merchant's pending refund is untouched.
+    othersPending.forEach((id) => expect(after.find((x) => x.id === id)!.status).toBe('pending'));
+    batch.ids.forEach((id) => expect(after.find((x) => x.id === id)!.status).toBe('processed'));
+    expect(store.get().receipts[0]).toMatchObject({ kind: 'refunds', ids: res.ids, scopeKey: at.scopeKey });
+    expect(derivedCompletion('process_refunds', store.get(), scope)).toContain('process');
+  });
+
+  it('refunds honour filters through their payment (e.g. method), not just merchant', () => {
+    store.reset();
+    const db = store.get();
+    const upi = scopedRefunds(db, { methods: ['UPI'] });
+    expect(upi.every((x) => txById(db).get(x.txId)?.method === 'UPI')).toBe(true);
+    expect(upi.length).toBeLessThan(db.refunds.length);
+  });
+
+  it('“yesterday’s settlements” shows, reconciles and exports only yesterday’s batches', () => {
+    store.reset();
+    const { r, scope } = request("Reconcile yesterday's settlements");
+    expect(r).toMatchObject({ intent: 'reconcile_settlements', needsClarification: false });
+    expect(scope.timeLabel).toBe('Yesterday');
+    const m = settlementMismatches(store.get(), scope);
+    expect(m.mismatches.map((s) => s.gateway)).toEqual(['Nimbus']);
+    expect(m.outside.length).toBeGreaterThan(0); // the older Aurora mismatch is noted, not acted on
+    const day = m.mismatches[0].date;
+    expect(m.batches.every((s) => s.date === day)).toBe(true);
+
+    const html = render('settlement_mismatches', scope, 'reconcile_settlements');
+    expect(html).toContain(m.mismatches[0].id);
+    expect(html).toContain('outside Yesterday');
+
+    api.reconcileSettlements(m.mismatches.map((s) => s.id), { scopeKey: scopeKey(scope), scope: 'Yesterday' });
+    const db = store.get();
+    m.outside.forEach((s) => expect(db.settlements.find((x) => x.id === s.id)!.status).toBe('mismatch'));
+    expect(settlementMismatches(db, scope).mismatches).toHaveLength(0);
+
+    // Close-out exports exactly the batches in the window.
+    const close = render('closeout', scope, 'reconcile_settlements');
+    expect(close).toContain(`Export ${m.batches.length} batches`);
+    expect(derivedCompletion('reconcile_settlements', db, scope)).not.toContain('close');
+    api.closeOut(m.batches.map((s) => s.id), 0, { scopeKey: scopeKey(scope), scope: 'Yesterday' });
+    expect(derivedCompletion('reconcile_settlements', store.get(), scope)).toContain('close');
+  });
+});
+
+describe('metrics never answer for the wrong population', () => {
+  it('“Compare UPI vs Card in South” keeps the South filter and only lifts the method', () => {
+    store.reset();
+    const { r, scope } = request('Compare UPI vs Card in South');
+    expect(r).toMatchObject({ intent: 'compare', needsClarification: false });
+    expect(r.entities.compare).toEqual({ dim: 'method', values: ['UPI', 'Card'] });
+    const db = store.get();
+    const south = compareSegments(db, scope, r.entities.compare!);
+    const all = compareSegments(db, { ...scope, regions: undefined }, r.entities.compare!);
+    const expected = applyScope(db.transactions, { ...scope, methods: ['UPI'] }, { ignoreStatus: true }).length;
+    expect(south.rows[0].s.count).toBe(expected);
+    expect(south.rows[0].s.count).toBeLessThan(all.rows[0].s.count);
+    expect(south.kept).toContain('South');
+    const html = render('comparison', scope, 'compare', r.entities);
+    expect(html).toContain('leads');
+    expect(html).toContain('South region');
+  });
+
+  it('a success rate over zero settled payments is “—”, never 100 %', () => {
+    expect(summarize([]).successRate).toBeNull();
+    const empty: Scope = { from: store.get().now + 86_400_000, to: store.get().now + 2 * 86_400_000 };
+    const html = render('kpi_success', empty);
+    expect(html).toContain('No settled payments');
+    expect(html).not.toContain('100.0%');
+  });
+
+  it('empty groups never win a comparison', () => {
+    store.reset();
+    const db = store.get();
+    const c = compareSegments(db, { from: db.now - 3_600_000, to: db.now }, { dim: 'region', values: ['North', 'Atlantis'] });
+    expect(c.rows[1].s.successRate).toBeNull();
+    expect(c.ranked.map((x) => x.v)).not.toContain('Atlantis');
+    expect(c.runner).toBeUndefined();
+  });
+});
+
+describe('the incident record', () => {
+  const confirm = () => {
+    const { scope } = request("Investigate today's failed transactions");
+    const { top, onset } = rootCauseOf(store.get(), scope);
+    const inc = api.confirmIncident({ dims: top.dims, label: top.label, gateway: top.dims.gateway ?? 'Kestrel', failRate: top.failRate, baselineRate: top.baselineRate, onset });
+    return { scope, inc };
+  };
+
+  it('retrying payments cannot rename the confirmed incident', () => {
+    store.reset();
+    const { scope, inc } = confirm();
+    expect(inc.gateway).toBe('Kestrel');
+    const st = incidentStatus(store.get())!;
+    expect(st.recoverable.length).toBeGreaterThan(0);
+    api.retryFailed(st.recoverable.map((t) => t.id), { incident: true });
+    expect(store.get().incident).toMatchObject({ id: inc.id, label: inc.label, gateway: 'Kestrel', failover: inc.failover });
+    // Whatever ranks first now, the playbook still names the confirmed target.
+    const html = render('resolution', scope, 'investigate_failures');
+    expect(html).toContain(inc.label);
+    expect(html).toContain(`reroute Kestrel card traffic → ${inc.failover}`);
+  });
+
+  it('actions on another gateway do not count, and “resolved” needs every step plus recovery evidence', () => {
+    store.reset();
+    const { scope, inc } = confirm();
+    api.reroute('Aurora', 'Nimbus'); // not the incident's gateway
+    expect(incidentStatus(store.get())!.steps.reroute).toBe(false);
+    api.restoreRouting();
+
+    api.reroute(inc.gateway, inc.failover);
+    api.rollback(inc.gateway);
+    api.retryFailed(incidentStatus(store.get())!.recoverable.map((t) => t.id), { incident: true });
+    api.notifyMerchants(incidentStatus(store.get())!.merchants, { incident: true });
+    api.restoreRouting();
+    const st = incidentStatus(store.get())!;
+    expect(Object.values(st.steps).every(Boolean)).toBe(true);
+    // Every step is recorded, but nothing has been observed after the fix yet: not resolved.
+    expect(st.evidence.n).toBeLessThan(OBSERVE_MIN);
+    expect(store.get().incident!.resolvedAt).toBeUndefined();
+    expect(derivedCompletion('investigate_failures', store.get(), scope)).not.toContain('resolve');
+
+    let t = Date.now();
+    for (let i = 0; i < 600 && !store.get().incident!.resolvedAt; i++) store.tick((t += 4000));
+    const done = incidentStatus(store.get())!;
+    expect(store.get().incident!.resolvedAt).toBeDefined();
+    expect(done.evidence.n).toBeGreaterThanOrEqual(OBSERVE_MIN);
+    expect(done.evidence.rate!).toBeLessThanOrEqual(done.evidence.target);
+    expect(derivedCompletion('investigate_failures', store.get(), scope)).toEqual(['root', 'resolve']);
+    expect(render('incident_timeline', scope, 'investigate_failures')).toContain('Recovery verified');
+  });
+
+  it('only transient failures in the confirmed segment are offered for retry, and a retry before the fix can be repeated after it', () => {
+    store.reset();
+    const { inc } = confirm();
+    const st = incidentStatus(store.get())!;
+    expect(st.recoverable.every((t) => TRANSIENT.includes(t.errorCode!) && !t.retried && t.gateway === 'Kestrel')).toBe(true);
+    api.retryFailed(st.recoverable.map((t) => t.id), { incident: true }); // path still broken: ~30 % recover
+    const stillFailed = incidentStatus(store.get())!;
+    expect(stillFailed.recoverable).toHaveLength(0); // nothing to retry again until the path is fixed
+    api.reroute(inc.gateway, inc.failover);
+    const afterFix = incidentStatus(store.get())!;
+    expect(afterFix.recoverable.length).toBeGreaterThan(0);
+    api.retryFailed(afterFix.recoverable.map((t) => t.id), { incident: true });
+    expect(incidentStatus(store.get())!.recoverable).toHaveLength(0);
+  });
+
+  it('the simulation module initialises from a saved snapshot (no temporal-dead-zone fallback)', async () => {
+    store.reset();
+    api.allowCustomer('CUS-TEST');
+    const snap = JSON.stringify(toSnapshot(store.get()));
+    const mem = new Map([['webmorph.sim.v1', snap]]);
+    const g = globalThis as unknown as { localStorage?: Storage };
+    g.localStorage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v), removeItem: (k: string) => void mem.delete(k), clear: () => mem.clear(), key: () => null, length: 0 };
+    try {
+      const fresh = await import('./data/store?restore' as string) as typeof import('./data/store');
+      expect(fresh.store).not.toBe(store); // a separate module instance that booted from the snapshot
+      expect(fresh.store.get()).not.toBe(store.get());
+      expect(fresh.store.get().simId).toBe(store.get().simId);
+      expect(fresh.store.get().allowedCustomers).toContain('CUS-TEST');
+    } finally { delete g.localStorage; }
+  });
+});
+
+describe('progress belongs to the simulation it was made in', () => {
+  it('a saved snapshot rebuilds the same simulation: data, actions, receipts and the incident', () => {
+    store.reset();
+    const { scope } = request('Process pending refunds');
+    api.processRefunds(refundBatch(store.get(), scope).ids, { scopeKey: scopeKey(scope), scope: 'All merchants' });
+    const fraud = suspiciousCustomers(store.get(), {})[0];
+    api.allowCustomer(fraud.customer);
+    for (let i = 0; i < 20; i++) store.tick(Date.now() + i * 4000);
+    const before = store.get();
+    const back = fromSnapshot(JSON.parse(JSON.stringify(toSnapshot(before))));
+    expect(back.simId).toBe(before.simId);
+    expect(back.refunds).toEqual(before.refunds);
+    expect(back.receipts).toEqual(before.receipts);
+    expect(back.allowedCustomers).toEqual([fraud.customer]);
+    expect(back.transactions.length).toBe(before.transactions.length);
+    expect(derivedCompletion('process_refunds', back, scope)).toContain('process');
+  });
+
+  it('a reset is a new simulation: derived checkmarks disappear with the work', () => {
+    const { scope } = request('Process pending refunds');
+    const id = store.get().simId;
+    store.reset();
+    expect(store.get().simId).not.toBe(id);
+    expect(derivedCompletion('process_refunds', store.get(), scope)).toEqual([]);
+  });
+});
+
+describe('pinned widgets pack without freezing', () => {
+  const w = (id: string, kind: PlannedWidget['kind']) => ({ id, title: id, kind, span: 1, variant: 'full', score: 1, reasons: [], pinned: true, primary: false }) as PlannedWidget;
+  const kpis = (n: number) => Array.from({ length: n }, (_, i) => w(`k${i}`, 'kpi'));
+  it.each([1, 2, 3, 4])('emits every pin exactly once in %i column(s), for 0, 1, 2 and several pins', (cols) => {
+    for (const ws of [[], kpis(1), kpis(2), [...kpis(2), w('c', 'chart')], [...kpis(5), w('t', 'table'), w('c', 'chart')], kpis(9)]) {
+      const out = packPinned(ws, cols);
+      expect(out.map((x) => x.id).sort()).toEqual(ws.map((x) => x.id).sort());
+      expect(out.every((x) => x.span >= 1 && x.span <= cols)).toBe(true);
+    }
+  });
+
+  it('two pinned KPIs taken into phone view plan normally', () => {
+    const learned = togglePin(togglePin(emptyLearned(), 'investigate_failures', 'kpi_revenue'), 'investigate_failures', 'kpi_volume');
+    const r = detectIntent("Investigate today's failed transactions");
+    const p = planLayout({ intent: 'investigate_failures', entities: r.entities, ctx: { ...DEFAULT_CONTEXT, device: 'mobile', width: 390 }, learned, now: Date.now() });
+    expect(p.pinned.map((x) => x.id).sort()).toEqual(['kpi_revenue', 'kpi_volume']);
+    expect(p.columns).toBe(1);
+  });
+});

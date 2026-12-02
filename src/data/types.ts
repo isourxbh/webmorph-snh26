@@ -20,6 +20,8 @@ export interface Transaction {
   riskScore: number; // 0..100
   customerId: string;
   retried?: boolean;
+  /** When it was last retried (so a retry made before a fix can be repeated once the path works). */
+  retriedAt?: number;
 }
 
 export type EventKind = 'deploy' | 'config' | 'alert' | 'incident' | 'bank_notice' | 'traffic' | 'action';
@@ -74,7 +76,65 @@ export interface GatewayState {
   status: 'healthy' | 'degraded' | 'down';
 }
 
+/** One step an operator took against a confirmed incident (recorded, never inferred from the data). */
+export interface IncidentAction {
+  kind: 'reroute' | 'rollback' | 'retry' | 'notify' | 'restore';
+  ts: number;
+  detail: string;
+}
+
+export type SegmentDim = 'gateway' | 'bank' | 'method' | 'region' | 'merchant';
+
+/**
+ * The incident as confirmed by the operator. Its target is captured once at confirmation and never
+ * re-derived from later data, so retrying payments (which changes the failure ranking) cannot rename it.
+ */
+export interface Incident {
+  id: string;
+  dims: Partial<Record<SegmentDim, string>>;
+  label: string;
+  /** Gateway the playbook acts on, and the healthy gateway chosen for failover — both fixed at confirmation. */
+  gateway: string;
+  failover: string;
+  onset?: number;
+  confirmedAt: number;
+  /** Segment failure rate when confirmed, and its normal baseline. */
+  failRate: number;
+  baselineRate: number;
+  /** Card routing shares at confirmation ("normal routing" to restore). */
+  routeBefore: Record<string, number>;
+  suspect?: { title: string; ts: number };
+  actions: IncidentAction[];
+  /** First reroute or rollback: recovery is observed from here on. */
+  fixedAt?: number;
+  /** Set once every step is recorded and new payments on the affected path are back to normal. */
+  resolvedAt?: number;
+  retried: number;
+  recovered: number;
+}
+
+export type ReceiptKind = 'refunds' | 'reconcile' | 'closeout' | 'report' | 'dispute' | 'routing' | 'block' | 'allow';
+
+/** What an action actually did, for exactly which records, under which scope. */
+export interface Receipt {
+  id: string;
+  kind: ReceiptKind;
+  ts: number;
+  /** Stable key of the scope the action ran under (see data/scoped.ts scopeKey). */
+  scopeKey: string;
+  /** Readable scope, e.g. "Saffron Kitchen" or "Yesterday · Nimbus". */
+  scope: string;
+  ids: string[];
+  amount?: number;
+  detail: string;
+}
+
 export interface Database {
+  /** Identifies one simulation run; workflow progress is only valid for the run it was made in. */
+  simId: string;
+  /** Generation time and seed: the seeded base data can be rebuilt exactly from these two. */
+  genNow: number;
+  seed: number;
   now: number;
   transactions: Transaction[];
   events: OpsEvent[];
@@ -85,5 +145,8 @@ export interface Database {
   merchants: string[];
   banks: string[];
   blockedCustomers: string[];
+  allowedCustomers: string[];
   notifiedMerchants: string[];
+  incident?: Incident;
+  receipts: Receipt[];
 }

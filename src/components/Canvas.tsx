@@ -128,15 +128,73 @@ function Masonry({ ws, render }: { ws: PlannedWidget[]; render: (w: PlannedWidge
   );
 }
 
-// ------------------------------------------------------------------ canvas
+/**
+ * Grid rows. KPI-only rows keep equal heights (comparable cards). In other rows with several cards, a shorter
+ * card is evened out ONCE per layout to the row's height, and it fills that space with real content: charts
+ * and KPI sparklines (marked data-fill) grow into it, tables and timelines show more rows. KPI cells never
+ * stretch, and because the measurement happens once per layout, a neighbour expanding later ("Show all")
+ * never stretches anything.
+ */
+function GridRows({ rows, cols, layoutKey, render }: {
+  rows: PlannedWidget[][]; cols: number; layoutKey: string;
+  render: (w: PlannedWidget, opts: { stretch?: boolean; minHeight?: number; extra?: number }) => ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const key = `${layoutKey}|${cols}|${rows.map((r) => r.map((w) => w.id).join('+')).join('/')}`;
+  const [even, setEven] = useState<{ key: string; min: Record<string, number>; extra: Record<string, number> }>({ key: '', min: {}, extra: {} });
+  useLayoutEffect(() => {
+    if (even.key === key) return;
+    const el = ref.current;
+    if (!el) return;
+    const min: Record<string, number> = {}, extra: Record<string, number> = {};
+    for (const r of rows) {
+      if (r.length < 2 || r.every((w) => w.kind === 'kpi')) continue;
+      const cards = r.map((w) => el.querySelector<HTMLElement>(`[data-wid="${w.id}"]`)).filter((c): c is HTMLElement => !!c);
+      const tallest = Math.max(...cards.map((c) => c.offsetHeight));
+      for (const c of cards) {
+        const gap = tallest - c.offsetHeight;
+        if (gap <= 8) continue;
+        min[c.dataset.wid!] = tallest;
+        // Without a growable chart, the spare height becomes extra table / timeline rows (if there are any).
+        if (!c.querySelector('[data-fill]')) extra[c.dataset.wid!] = gap;
+      }
+    }
+    setEven({ key, min, extra });
+  });
+  const cur = even.key === key ? even : { min: {} as Record<string, number>, extra: {} as Record<string, number> };
+  return (
+    <div className="grid" ref={ref}>
+      {rows.flatMap((r) => r.map((w) => render(w, {
+        stretch: r.length > 1 && r.every((x) => x.kind === 'kpi'),
+        minHeight: cur.min[w.id],
+        extra: cur.extra[w.id],
+      })))}
+    </div>
+  );
+}
+
+const PINS_KEY = 'webmorph.pins.open';
+
+/** Puts a step's heading just below the sticky step bar when it is out of view (or at `keepTop` if given). */
+export function anchorStage(stageId: string, keepTop?: number) {
+  const head = document.getElementById(`stage-${stageId}`)?.closest('.stage') as HTMLElement | null;
+  if (!head) return;
+  const nav = document.querySelector<HTMLElement>('.nav-top');
+  const below = (nav ? nav.getBoundingClientRect().bottom : 0) + 8;
+  const top = head.getBoundingClientRect().top;
+  if (keepTop !== undefined) { window.scrollBy({ top: top - Math.max(below, keepTop), behavior: 'instant' as ScrollBehavior }); return; }
+  if (top < below || top > window.innerHeight * 0.6) window.scrollBy({ top: top - below, behavior: 'instant' as ScrollBehavior });
+}
 
 export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, completed, setStage, completeStage, reducedMotion }: CanvasProps) {
   const refs = useRef<(HTMLElement | null)[]>([]);
   const mainRef = useRef<HTMLElement>(null);
   const railRef = useRef<HTMLElement>(null);
-  const first = useRef(true);
-  const skipScroll = useRef(false);
-  const select = (i: number, scroll: boolean) => { skipScroll.current = !scroll; setStage(i); };
+  const lastStage = useRef({ stage: activeStage, step: plan.oneStageAtATime, intent: plan.intent });
+  /** Set when a click inside a step selects it: that must highlight the step, not scroll the page. */
+  const quiet = useRef(false);
+  const [pinsOpen, setPinsOpen] = useState(() => localStorage.getItem(PINS_KEY) !== '0');
+  const togglePins = () => setPinsOpen((o) => { try { localStorage.setItem(PINS_KEY, o ? '0' : '1'); } catch { /* ignore */ } return !o; });
   const [viewport, setViewport] = useState({ w: window.innerWidth, h: window.innerHeight });
   useEffect(() => {
     const on = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
@@ -144,18 +202,18 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
     return () => window.removeEventListener('resize', on);
   }, []);
 
-  // Navigating steps: scroll the step into view (all-steps), or back to the top of the canvas (step view).
+  // All-steps page: picking a step scrolls to it. (Step view anchors inside the morph itself, so it never scrolls mid-animation.)
   useEffect(() => {
-    if (first.current || skipScroll.current) { first.current = false; skipScroll.current = false; return; }
-    const behavior = reducedMotion ? 'auto' : 'smooth';
-    if (!plan.oneStageAtATime) { refs.current[activeStage]?.scrollIntoView({ behavior, block: 'start' }); return; }
-    const top = mainRef.current?.getBoundingClientRect().top ?? 0;
-    if (top < 0) window.scrollTo({ top: window.scrollY + top - 72, behavior });
-  }, [activeStage, plan.oneStageAtATime, reducedMotion]);
+    const prev = lastStage.current;
+    lastStage.current = { stage: activeStage, step: plan.oneStageAtATime, intent: plan.intent };
+    if (quiet.current) { quiet.current = false; return; }
+    if (plan.oneStageAtATime || prev.step !== plan.oneStageAtATime || prev.intent !== plan.intent || prev.stage === activeStage) return;
+    refs.current[activeStage]?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+  }, [activeStage, plan.oneStageAtATime, plan.intent, reducedMotion]);
 
   // ---- fit to the screen (workflows): trim the rail to the main column, then let a short step grow to fill ----
   const fitKey = [plan.intent, plan.stages.map((s) => s.widgets.map((w) => w.id).join('+')).join('/'), plan.supporting.map((w) => w.id).join(','),
-    plan.pinned.map((w) => w.id).join(','), activeStage, plan.oneStageAtATime, plan.density, plan.columns, viewport.w, viewport.h].join('|');
+    plan.pinned.map((w) => w.id).join(','), activeStage, plan.oneStageAtATime, plan.density, plan.columns, viewport.w, viewport.h, pinsOpen].join('|');
   const [fit, setFit] = useState({ key: '', phase: 'measure' as 'measure' | 'done', rail: Infinity, grow: 0, more: false });
   const live = fit.key === fitKey ? fit : { key: fitKey, phase: 'measure' as const, rail: Infinity, grow: 0, more: false };
   useLayoutEffect(() => {
@@ -164,11 +222,13 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
     if (fit.phase !== 'measure') return;
     const main = mainRef.current;
     if (!main) return;
+    const stageEl = main.querySelector<HTMLElement>('.stage.active') ?? main;
     const mainTop = main.getBoundingClientRect().top + window.scrollY;
     const avail = window.innerHeight - mainTop - 20;
-    const mainH = main.offsetHeight;
+    // The step itself (pins below the step controls are extra and never count as content to stretch).
+    const mainH = plan.oneStageAtATime ? stageEl.offsetHeight : main.offsetHeight;
     // Rows that can use free height (charts, long tables, timelines).
-    const rows = new Set([...main.querySelectorAll<HTMLElement>('[data-grow]')].map((n) => (n.closest('[data-wid]') as HTMLElement | null)?.offsetTop ?? -1));
+    const rows = new Set([...stageEl.querySelectorAll<HTMLElement>('[data-grow]')].map((n) => (n.closest('[data-wid]') as HTMLElement | null)?.offsetTop ?? -1));
     rows.delete(-1);
     const canGrow = plan.oneStageAtATime && rows.size > 0;
     // Rail: keep the ranked cards that fit beside the main column — or the first screen when the step can grow to meet it.
@@ -177,7 +237,7 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
     if (railEl) {
       const top = railEl.getBoundingClientRect().top;
       const cards = [...railEl.querySelectorAll<HTMLElement>('[data-wid]')];
-      const limit = (canGrow ? Math.max(mainH, avail) : mainH) + 32;
+      const limit = (canGrow ? Math.max(mainH, avail) : main.offsetHeight) + 32;
       rail = 0;
       for (const c of cards) {
         const bottom = c.getBoundingClientRect().bottom - top;
@@ -190,23 +250,17 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
     const grow = canGrow && extra > 24 ? Math.min(380, Math.floor(extra / rows.size)) : 0;
     setFit({ ...fit, phase: 'done', rail, grow });
   });
+  const layoutKey = `${live.grow}|${viewport.w}|${plan.density}`;
 
-  const frame = (w: PlannedWidget, cols: number, opts: { stretch?: boolean; hero?: boolean } = {}) => (
-    <WidgetFrame key={w.id} w={w} span={tracks(w, cols)} stretch={opts.stretch} hero={opts.hero}
+  const frame = (w: PlannedWidget, cols: number, opts: { stretch?: boolean; hero?: boolean; minHeight?: number; extra?: number } = {}) => (
+    <WidgetFrame key={w.id} w={w} span={tracks(w, cols)} stretch={opts.stretch} hero={opts.hero} minHeight={opts.minHeight} extra={opts.extra}
       props={{ ...widgetProps, variant: w.variant }} handlers={handlers} rated={ratings[w.id]} />
   );
   /** Renders a packed widget list as grid rows and masonry blocks. */
   const layout = (ws: PlannedWidget[], cols: number, heroFirst = false) => toBlocks(ws, cols).map((b, i) => b.kind === 'masonry'
     ? <Masonry key={`m${i}`} ws={b.ws} render={(w) => frame(w, cols)} />
-    : (
-      <div key={`g${i}`} className="grid">
-        {b.rows.flatMap((r) => r.map((w) => frame(w, cols, {
-          // KPI rows keep equal heights; a single pair stretches so both cards end together.
-          stretch: (w.kind === 'kpi' && r.every((x) => x.kind === 'kpi')) || (r.length === 2 && r.every((x) => tracks(x, cols) === 6)) || (w.kind === 'kpi' && r.length > 1),
-          hero: heroFirst && w === ws[0] && w.kind === 'kpi',
-        })))}
-      </div>
-    ));
+    : <GridRows key={`g${i}`} rows={b.rows} cols={cols} layoutKey={layoutKey}
+      render={(w, o) => frame(w, cols, { ...o, hero: heroFirst && w === ws[0] && w.kind === 'kpi' })} />);
 
   if (plan.mode !== 'workflow') {
     return <main id="main" className="canvas"><div className="blocks">{layout(plan.stages[0].widgets, plan.columns, true)}</div></main>;
@@ -216,10 +270,15 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
   const stages = plan.oneStageAtATime ? [plan.stages[activeStage]].filter(Boolean) : plan.stages;
   const bottomNav = plan.navigation === 'stepper-bottom';
   const rail = plan.supporting.slice(0, live.more ? undefined : live.rail);
+  // Your pins live in one persistent, collapsible section after the step controls, so the step and its action come first.
   const pinnedBlock = plan.pinned.length > 0 && (
     <section className="pinned-block" aria-label="Pinned for this task">
-      <div className="pinned-title small muted"><Icon name="pin" size={13} /> Pinned for this task · brought back by you</div>
-      <div className="blocks">{layout(plan.pinned, plan.columns)}</div>
+      <button type="button" className="pinned-toggle" aria-expanded={pinsOpen} onClick={togglePins}>
+        <Icon name="pin" size={13} /> Pinned for this task <span className="count num">{plan.pinned.length}</span>
+        <span className="muted small">{pinsOpen ? 'brought back by you · hide' : 'show'}</span>
+        <Icon name={pinsOpen ? 'caretUp' : 'caretDown'} size={12} />
+      </button>
+      {pinsOpen && <div className="blocks">{layout(plan.pinned, plan.columns)}</div>}
     </section>
   );
   return (
@@ -233,22 +292,21 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
             const prev = plan.stages[i - 1];
             return (
               <section key={s.id} ref={(el) => { refs.current[i] = el; }} className={`stage ${i === activeStage ? 'active' : ''} ${done ? 'done' : ''} ${s.actionable ? 'actionable' : ''}`}
-                aria-labelledby={`stage-${s.id}`} style={{ viewTransitionName: `stage-${i}` } as React.CSSProperties} onPointerDownCapture={() => i !== activeStage && select(i, false)}>
+                aria-labelledby={`stage-${s.id}`} onPointerDownCapture={() => { if (i !== activeStage && !plan.oneStageAtATime) { quiet.current = true; setStage(i); } }}>
                 <header className="stage-head">
                   <span className="stage-num" aria-hidden>{done ? <Icon name="check" size={14} /> : i + 1}</span>
                   <div className="grow">
                     {plan.oneStageAtATime && <div className="stage-count small num">Step {i + 1} of {n}</div>}
-                    <h2 id={`stage-${s.id}`}>{s.label}</h2>
+                    <h2 id={`stage-${s.id}`} tabIndex={-1}>{s.label}</h2>
                     <p className="muted small">{s.hint}</p>
                   </div>
                   {next && !plan.oneStageAtATime && (
-                    <button className="btn ghost sm" onClick={() => { completeStage(s.id); setStage(i + 1); }}>{done ? 'Next' : 'Mark done'}: {next.label} <Icon name="arrowRight" size={14} /></button>
+                    <button className="btn ghost sm" onClick={() => { if (!s.actionable) completeStage(s.id); setStage(i + 1); }}>{done || s.actionable ? 'Next' : 'Mark done'}: {next.label} <Icon name="arrowRight" size={14} /></button>
                   )}
                 </header>
                 <div className="blocks">{layout(s.widgets, plan.columns)}</div>
-                {plan.oneStageAtATime && pinnedBlock}
                 {plan.oneStageAtATime && bottomNav && next && (
-                  <button className="btn wide" onClick={() => { completeStage(s.id); setStage(i + 1); }}>Continue to {next.label} <Icon name="arrowRight" size={14} /></button>
+                  <button className="btn wide" onClick={() => { if (!s.actionable) completeStage(s.id); setStage(i + 1); }}>Continue to {next.label} <Icon name="arrowRight" size={14} /></button>
                 )}
                 {plan.oneStageAtATime && !bottomNav && (
                   <footer className="step-footer">
@@ -259,14 +317,14 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
                       {prev ? <>Back to <strong>{prev.label}</strong></> : 'First step'}{' · '}{next ? <>then <strong>{next.label}</strong></> : 'last step'}
                     </span>
                     {next
-                      ? <button className="btn" onClick={() => { completeStage(s.id); setStage(i + 1); }}>Next step <Icon name="arrowRight" size={14} /></button>
+                      ? <button className="btn" onClick={() => { if (!s.actionable) completeStage(s.id); setStage(i + 1); }}>Next step <Icon name="arrowRight" size={14} /></button>
                       : <span className={`pill ${done ? 'tone-good' : 'tone-neutral'}`}><span className="pill-dot" aria-hidden />{done ? 'Workflow complete' : 'Final step'}</span>}
                   </footer>
                 )}
               </section>
             );
           })}
-          {!plan.oneStageAtATime && pinnedBlock}
+          {pinnedBlock}
         </main>
       </GrowContext.Provider>
       {plan.supporting.length > 0 && (

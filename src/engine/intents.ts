@@ -56,7 +56,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
       { id: 'failed', label: 'Failed Transactions', hint: 'What failed, and how much it costs', widgets: ['impact_summary', 'failed_tx', 'error_codes'] },
       { id: 'root', label: 'Root Cause', hint: 'Which segment is abnormal, and since when', widgets: ['root_cause', 'failure_trend'] },
       { id: 'events', label: 'Related Events', hint: 'Changes and alerts around the onset', widgets: ['related_events', 'gateway_status'] },
-      { id: 'resolve', label: 'Resolution', hint: 'Fix, recover, and communicate', widgets: ['resolution'], actionable: true },
+      { id: 'resolve', label: 'Resolution', hint: 'Fix, recover, and verify the recovery', widgets: ['resolution', 'incident_timeline'], actionable: true },
     ],
     defaultWindow: 'today', density: 'comfortable',
     examples: ["Investigate today's failed transactions", 'Why are card payments failing?'],
@@ -103,7 +103,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
   process_refunds: {
     id: 'process_refunds', label: 'Process refunds', verb: 'Processing refunds', icon: 'undo',
     keywords: { refund: 4, reimburs: 3, return: 1.5, cancel: 1, approv: 1 },
-    phrases: { 'money back': 3, 'pay back': 2 },
+    phrases: { 'money back': 3, 'pay back': 2, 'pending refund': 2, 'process refund': 2 },
     tags: ['refunds'],
     stages: [
       { id: 'queue', label: 'Refund Queue', hint: 'Pending requests', widgets: ['refund_summary', 'refunds_queue'] },

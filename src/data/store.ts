@@ -1,25 +1,162 @@
 import { useSyncExternalStore } from 'react';
 import { generateDatabase } from './generate';
-import type { Database, OpsEvent, PaymentMethod, Region, Transaction } from './types';
+import { incidentStatus } from './incident';
+import type {
+  Database, Dispute, Incident, IncidentAction, OpsEvent, PaymentMethod, Receipt, Refund, Region, Settlement, Transaction,
+} from './types';
 
 /**
  * In-browser "API": a single immutable database snapshot plus mutation functions.
  * Each mutation produces a new snapshot so React re-renders via useSyncExternalStore.
  * The shape mirrors what a REST backend would expose, so it can be swapped for fetch() calls.
+ *
+ * The simulation persists with the workflow: the seeded base data is rebuilt from (genNow, seed)
+ * and everything that changed since — actions, receipts, decisions, the incident, live payments —
+ * is saved alongside, so a reload never keeps a checkmark while losing the work behind it.
  */
-let db: Database = generateDatabase();
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const SIM_KEY = 'webmorph.sim.v1';
+/** A saved simulation older than this starts fresh, so a returning visitor gets the live incident again. */
+const MAX_AGE = 6 * HOUR;
+/** Retention: payments older than this window (or beyond the cap) are dropped as the live feed grows. */
+const RETAIN = 15 * DAY;
+const MAX_TX = 60_000;
+/** Live payments kept in a saved snapshot (newest first). */
+const SNAP_LIVE = 4000;
+
+const hasStorage = () => typeof localStorage !== 'undefined';
+
+/** Sequence for live payment ids (TXL…); restored snapshots continue after their highest id. */
+let liveSeq = 0;
+/** The running simulation. Initialised at the end of this module, once every helper below exists. */
+let db: Database;
 const listeners = new Set<() => void>();
 
-function commit(next: Database) {
-  db = next;
-  listeners.forEach((l) => l());
+function initial(): Database {
+  if (hasStorage()) {
+    try {
+      const snap = JSON.parse(localStorage.getItem(SIM_KEY) ?? 'null') as SimSnapshot | null;
+      if (snap?.v === 1 && Date.now() - snap.savedAt < MAX_AGE) return fromSnapshot(snap);
+    } catch { /* corrupt or old: start fresh */ }
+  }
+  return generateDatabase();
 }
+
+// ---------------------------------------------------------------- persistence
+
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+let lastSave = 0;
+function scheduleSave(soon: boolean) {
+  if (!hasStorage()) return;
+  if (saveTimer) { if (!soon) return; clearTimeout(saveTimer); }
+  const wait = soon ? 250 : Math.max(250, 15_000 - (Date.now() - lastSave));
+  saveTimer = setTimeout(saveNow, wait);
+}
+function saveNow() {
+  saveTimer = undefined;
+  lastSave = Date.now();
+  try { localStorage.setItem(SIM_KEY, JSON.stringify(toSnapshot(db))); } catch { /* quota: keep running in memory */ }
+}
+if (typeof window !== 'undefined') window.addEventListener('pagehide', () => { if (saveTimer) { clearTimeout(saveTimer); saveNow(); } });
+
+function commit(next: Database, opts: { save?: 'soon' | 'later' } = { save: 'soon' }) {
+  db = settleIncident(next);
+  listeners.forEach((l) => l());
+  if (opts.save) scheduleSave(opts.save === 'soon');
+}
+
+/** Stamps the moment recovery is verified (every step recorded + healthy payments observed after the fix). */
+function settleIncident(d: Database): Database {
+  if (!d.incident || d.incident.resolvedAt) return d;
+  const st = incidentStatus(d);
+  if (!st?.resolved) return d;
+  const ev = st.evidence;
+  const incident = { ...d.incident, resolvedAt: Math.max(Date.now(), d.now) };
+  return {
+    ...d, incident,
+    events: logAction(d, `Recovery verified · ${incident.id}`, `${ev.n} payments on the affected path since the fix, ${ev.failed} failed (${Math.round((ev.rate ?? 0) * 1000) / 10}%). Incident resolved.`),
+  };
+}
+
+type TxTuple = [string, number, number, PaymentMethod, Transaction['status'], string, string, string, Region, string | null, number, number, string, number];
+function packTx(t: Transaction): TxTuple {
+  return [t.id, t.ts, t.amount, t.method, t.status, t.merchant, t.gateway, t.bank, t.region, t.errorCode ?? null, t.latencyMs, t.riskScore, t.customerId, t.retried ? t.retriedAt ?? 1 : 0];
+}
+function unpackTx(a: TxTuple): Transaction {
+  return {
+    id: a[0], ts: a[1], amount: a[2], method: a[3], status: a[4], merchant: a[5], gateway: a[6], bank: a[7], region: a[8],
+    errorCode: a[9] ?? undefined, latencyMs: a[10], riskScore: a[11], customerId: a[12], ...(a[13] ? { retried: true, retriedAt: a[13] } : {}),
+  };
+}
+
+/** Everything needed to rebuild a simulation exactly: seed + generation time, and what changed since. */
+export interface SimSnapshot {
+  v: 1;
+  savedAt: number;
+  simId: string;
+  genNow: number;
+  seed: number;
+  gateways: Database['gateways'];
+  settlements: Settlement[];
+  disputes: Dispute[];
+  refunds: Refund[];
+  blockedCustomers: string[];
+  allowedCustomers: string[];
+  notifiedMerchants: string[];
+  incident?: Incident;
+  receipts: Receipt[];
+  actions: OpsEvent[];
+  /** Base payments changed by retries: id, status, error code, retried at. */
+  patches: [string, Transaction['status'], string | null, number?][];
+  live: TxTuple[];
+}
+
+export function toSnapshot(d: Database): SimSnapshot {
+  return {
+    v: 1, savedAt: Date.now(), simId: d.simId, genNow: d.genNow, seed: d.seed,
+    gateways: d.gateways, settlements: d.settlements, disputes: d.disputes, refunds: d.refunds,
+    blockedCustomers: d.blockedCustomers, allowedCustomers: d.allowedCustomers, notifiedMerchants: d.notifiedMerchants,
+    incident: d.incident, receipts: d.receipts, actions: d.events.filter((e) => e.kind === 'action'),
+    patches: d.transactions.filter((t) => t.retried && !t.id.startsWith('TXL')).map((t) => [t.id, t.status, t.errorCode ?? null, t.retriedAt]),
+    live: d.transactions.filter((t) => t.id.startsWith('TXL')).slice(0, SNAP_LIVE).map(packTx),
+  };
+}
+
+export function fromSnapshot(s: SimSnapshot): Database {
+  const base = generateDatabase(s.genNow, s.seed);
+  const patch = new Map(s.patches.map(([id, status, code, at]) => [id, { status, code, at }]));
+  const patched = base.transactions.map((t) => {
+    const p = patch.get(t.id);
+    return p ? { ...t, status: p.status, errorCode: p.code ?? undefined, retried: true, retriedAt: p.at } : t;
+  });
+  const live = s.live.map(unpackTx);
+  liveSeq = Math.max(liveSeq, ...live.map((t) => parseInt(t.id.slice(3), 36) || 0));
+  const transactions = [...live, ...patched].sort((a, b) => b.ts - a.ts);
+  return retain({
+    ...base, simId: s.simId, now: Date.now(), transactions,
+    events: [...s.actions, ...base.events].sort((a, b) => b.ts - a.ts),
+    gateways: s.gateways, settlements: s.settlements, disputes: s.disputes, refunds: s.refunds,
+    blockedCustomers: s.blockedCustomers, allowedCustomers: s.allowedCustomers ?? [], notifiedMerchants: s.notifiedMerchants,
+    incident: s.incident, receipts: s.receipts ?? [],
+  });
+}
+
+/** Drop payments older than the retention window, and cap the array so a long live session stays fast. */
+function retain(d: Database): Database {
+  const cutoff = d.now - RETAIN;
+  let end = d.transactions.length;
+  while (end > 0 && d.transactions[end - 1].ts < cutoff) end--;
+  end = Math.min(end, MAX_TX);
+  return end === d.transactions.length ? d : { ...d, transactions: d.transactions.slice(0, end) };
+}
+
+// ---------------------------------------------------------------- live stream
 
 function logAction(d: Database, title: string, detail: string, severity: OpsEvent['severity'] = 'info'): OpsEvent[] {
   return [{ id: `EV-A${Date.now()}${Math.random().toString(36).slice(2, 5)}`, ts: Date.now(), kind: 'action', source: 'You', title, detail, severity }, ...d.events];
 }
 
-let liveSeq = 0;
 const pick = <T,>(xs: readonly T[]) => xs[Math.floor(Math.random() * xs.length)];
 const weighted = <T,>(items: [T, number][]) => {
   let r = Math.random() * items.reduce((s, [, w]) => s + w, 0);
@@ -53,40 +190,81 @@ function livePayment(d: Database, ts: number): Transaction {
 export const store = {
   get: () => db,
   /** Append 1–3 live payments and advance the clock (called on an interval by the UI). */
-  tick() {
-    const now = Date.now();
+  tick(now = Date.now()) {
     const fresh = Array.from({ length: 1 + Math.floor(Math.random() * 3) }, (_, i) => livePayment(db, now - i * 400));
-    commit({ ...db, now, transactions: [...fresh, ...db.transactions] });
+    commit(retain({ ...db, now, transactions: [...fresh, ...db.transactions] }), { save: 'later' });
   },
   subscribe(l: () => void) {
     listeners.add(l);
     return () => listeners.delete(l);
   },
+  /** A fresh run of the Kestrel incident scenario (new simulation id, so old progress no longer applies). */
   reset() { commit(generateDatabase()); },
+  snapshot: () => toSnapshot(db),
+  /** Replace the running simulation with a saved one (opening a saved workspace). */
+  restore(s: SimSnapshot) { commit(fromSnapshot(s)); },
 };
 
 export function useDb() {
   return useSyncExternalStore(store.subscribe, store.get);
 }
 
-// ---------------- Mutations ("API calls") ----------------
+// ---------------------------------------------------------------- Mutations ("API calls")
+
+/** Where an action ran: receipts and derived workflow progress are keyed by this. */
+export interface ActionScope { scopeKey: string; scope: string }
+
+function receipt(d: Database, r: Omit<Receipt, 'id' | 'ts'>): Receipt[] {
+  return [{ id: `RC-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 4).toUpperCase()}`, ts: Date.now(), ...r }, ...d.receipts].slice(0, 200);
+}
+
+/** Records a playbook step on the confirmed incident — only when it targets the confirmed gateway. */
+function onIncident(d: Database, a: IncidentAction, gateway?: string): Incident | undefined {
+  const inc = d.incident;
+  if (!inc || inc.resolvedAt || (gateway !== undefined && gateway !== inc.gateway)) return inc;
+  const fixes = a.kind === 'reroute' || a.kind === 'rollback';
+  return { ...inc, actions: [...inc.actions, a], fixedAt: inc.fixedAt ?? (fixes ? a.ts : undefined) };
+}
 
 export const api = {
-  /** Retries failed transactions. Recovery is much higher once traffic is off the broken path. */
-  retryFailed(ids: string[]) {
+  /**
+   * Locks the incident target. Later retries change which segment ranks first; the incident keeps the
+   * target, failover gateway and "normal" routing captured here.
+   */
+  confirmIncident(c: { dims: Incident['dims']; label: string; gateway: string; failRate: number; baselineRate: number; onset?: number; suspect?: { title: string; ts: number } }): Incident {
     const d = db;
-    const kestrel = d.gateways.find((g) => g.name === 'Kestrel')!;
-    const fixed = kestrel.status === 'healthy' || kestrel.routingShare === 0;
+    if (d.incident && !d.incident.resolvedAt) return d.incident;
+    const failover = d.gateways.filter((g) => g.name !== c.gateway && g.status === 'healthy').sort((a, b) => a.routingShare - b.routingShare)[0]?.name ?? 'Aurora';
+    const incident: Incident = {
+      id: `INC-${(Date.now() % 100_000).toString().padStart(5, '0')}`, dims: c.dims, label: c.label, gateway: c.gateway, failover,
+      onset: c.onset, confirmedAt: Date.now(), failRate: c.failRate, baselineRate: c.baselineRate,
+      routeBefore: Object.fromEntries(d.gateways.map((g) => [g.name, g.routingShare])), suspect: c.suspect,
+      actions: [], retried: 0, recovered: 0,
+    };
+    commit({ ...d, incident, events: logAction(d, `Confirmed incident ${incident.id}`, `${c.label}: ${Math.round(c.failRate * 100)}% failing vs ${(c.baselineRate * 100).toFixed(1)}% normally.`, 'warn') });
+    return incident;
+  },
+  /** Retries failed transactions. Recovery is much higher once traffic is off the broken path. */
+  retryFailed(ids: string[], opts: { incident?: boolean } = {}) {
+    const d = db;
+    const kestrel = d.gateways.find((g) => g.name === (d.incident?.gateway ?? 'Kestrel'));
+    const fixed = !kestrel || kestrel.status === 'healthy' || kestrel.routingShare === 0;
     let recovered = 0;
     const set = new Set(ids);
+    const at = Date.now();
     const transactions = d.transactions.map((t) => {
       if (!set.has(t.id) || t.status !== 'failed') return t;
       const transient = ['ISSUER_TIMEOUT', 'TLS_HANDSHAKE_FAILED', 'NETWORK_ERROR'].includes(t.errorCode ?? '');
       const p = transient ? (fixed ? 0.93 : 0.3) : 0.08;
-      if (Math.random() < p) { recovered++; return { ...t, status: 'success' as const, retried: true, errorCode: undefined }; }
-      return { ...t, retried: true };
+      if (Math.random() < p) { recovered++; return { ...t, status: 'success' as const, retried: true, retriedAt: at, errorCode: undefined }; }
+      return { ...t, retried: true, retriedAt: at };
     });
-    commit({ ...d, transactions, events: logAction(d, `Retried ${ids.length} failed transactions`, `${recovered} recovered (${Math.round((recovered / Math.max(1, ids.length)) * 100)}%).${fixed ? '' : ' Root cause still active — consider rerouting first.'}`, recovered / Math.max(1, ids.length) > 0.5 ? 'info' : 'warn') });
+    let incident = d.incident;
+    if (opts.incident && incident && !incident.resolvedAt) {
+      incident = onIncident(d, { kind: 'retry', ts: Date.now(), detail: `${recovered} of ${ids.length} recovered` });
+      if (incident) incident = { ...incident, retried: incident.retried + ids.length, recovered: incident.recovered + recovered };
+    }
+    commit({ ...d, transactions, incident, events: logAction(d, `Retried ${ids.length} failed transactions`, `${recovered} recovered (${Math.round((recovered / Math.max(1, ids.length)) * 100)}%).${fixed ? '' : ' Root cause still active — consider rerouting first.'}`, recovered / Math.max(1, ids.length) > 0.5 ? 'info' : 'warn') });
     return recovered;
   },
   reroute(from: string, to: string) {
@@ -94,27 +272,46 @@ export const api = {
     const share = d.gateways.find((g) => g.name === from)?.routingShare ?? 0;
     const gateways = d.gateways.map((g) =>
       g.name === from ? { ...g, routingShare: 0 } : g.name === to ? { ...g, routingShare: g.routingShare + share } : g);
-    commit({ ...d, gateways, events: logAction(d, `Rerouted card traffic ${from} → ${to}`, `${Math.round(share * 100)}% of card volume moved to ${to}.`) });
+    const detail = `${Math.round(share * 100)}% of card volume moved to ${to}.`;
+    commit({
+      ...d, gateways, incident: onIncident(d, { kind: 'reroute', ts: Date.now(), detail: `${from} → ${to}` }, from),
+      receipts: receipt(d, { kind: 'routing', scopeKey: 'routing', scope: `${from} → ${to}`, ids: [from], detail }),
+      events: logAction(d, `Rerouted card traffic ${from} → ${to}`, detail),
+    });
   },
   rollback(gateway: string) {
     const d = db;
     const gateways = d.gateways.map((g) => (g.name === gateway ? { ...g, status: 'healthy' as const } : g));
-    commit({ ...d, gateways, events: logAction(d, `Requested rollback of ${gateway} v4.12`, `${gateway} confirmed rollback to v4.11; error rate returning to baseline.`) });
+    commit({ ...d, gateways, incident: onIncident(d, { kind: 'rollback', ts: Date.now(), detail: `${gateway} v4.12 → v4.11` }, gateway),
+      events: logAction(d, `Requested rollback of ${gateway} v4.12`, `${gateway} confirmed rollback to v4.11; error rate returning to baseline.`) });
   },
+  /** Restores the routing captured when the incident was confirmed (or the defaults without one). */
   restoreRouting() {
     const d = db;
-    const gateways = d.gateways.map((g) => ({ ...g, routingShare: g.name === 'Kestrel' ? 0.5 : 0.25 }));
-    commit({ ...d, gateways, events: logAction(d, 'Restored default routing', 'Kestrel 50% · Nimbus 25% · Aurora 25%.') });
+    const before = d.incident && !d.incident.resolvedAt ? d.incident.routeBefore : undefined;
+    const gateways = d.gateways.map((g) => ({ ...g, routingShare: before?.[g.name] ?? (g.name === 'Kestrel' ? 0.5 : 0.25) }));
+    const text = gateways.map((g) => `${g.name} ${Math.round(g.routingShare * 100)}%`).join(' · ');
+    commit({ ...d, gateways, incident: onIncident(d, { kind: 'restore', ts: Date.now(), detail: text }),
+      events: logAction(d, before ? 'Restored routing from before the incident' : 'Restored default routing', `${text}.`) });
   },
-  notifyMerchants(merchants: string[]) {
+  notifyMerchants(merchants: string[], opts: { incident?: boolean } = {}) {
     const d = db;
-    commit({ ...d, notifiedMerchants: [...new Set([...d.notifiedMerchants, ...merchants])], events: logAction(d, `Notified ${merchants.length} merchants`, merchants.join(', ')) });
+    const incident = opts.incident ? onIncident(d, { kind: 'notify', ts: Date.now(), detail: `${merchants.length} merchants` }) : d.incident;
+    commit({ ...d, incident, notifiedMerchants: [...new Set([...d.notifiedMerchants, ...merchants])], events: logAction(d, `Notified ${merchants.length} merchants`, merchants.join(', ')) });
   },
-  processRefunds(ids: string[]) {
+  /** Processes exactly these refunds (only those still pending) and returns what changed. */
+  processRefunds(ids: string[], at?: ActionScope) {
     const d = db;
     const set = new Set(ids);
-    const refunds = d.refunds.map((r) => (set.has(r.id) && r.status === 'pending' ? { ...r, status: 'processed' as const } : r));
-    commit({ ...d, refunds, events: logAction(d, `Processed ${ids.length} refunds`, ids.join(', ')) });
+    const done = d.refunds.filter((r) => set.has(r.id) && r.status === 'pending');
+    const doneIds = new Set(done.map((r) => r.id));
+    const refunds = d.refunds.map((r) => (doneIds.has(r.id) ? { ...r, status: 'processed' as const } : r));
+    const amount = done.reduce((a, r) => a + r.amount, 0);
+    commit({
+      ...d, refunds, events: logAction(d, `Processed ${done.length} refund${done.length === 1 ? '' : 's'}${at ? ` · ${at.scope}` : ''}`, done.map((r) => r.id).join(', ')),
+      receipts: at ? receipt(d, { kind: 'refunds', ...at, ids: [...doneIds], amount, detail: `Processed ${done.length} refund${done.length === 1 ? '' : 's'}` }) : d.receipts,
+    });
+    return { ids: [...doneIds], amount };
   },
   rejectRefund(id: string) {
     const d = db;
@@ -124,16 +321,55 @@ export const api = {
     const d = db;
     commit({ ...d, disputes: d.disputes.map((x) => (x.id === id ? { ...x, evidence: [...new Set([...x.evidence, doc])], status: x.status === 'open' ? 'evidence' as const : x.status } : x)) });
   },
-  submitDispute(id: string) {
+  submitDispute(id: string, at?: ActionScope) {
     const d = db;
-    commit({ ...d, disputes: d.disputes.map((x) => (x.id === id ? { ...x, status: 'submitted' as const } : x)), events: logAction(d, `Submitted response for ${id}`, 'Evidence sent to card network.') });
+    const x = d.disputes.find((y) => y.id === id);
+    commit({
+      ...d, disputes: d.disputes.map((y) => (y.id === id ? { ...y, status: 'submitted' as const } : y)), events: logAction(d, `Submitted response for ${id}`, 'Evidence sent to card network.'),
+      receipts: at ? receipt(d, { kind: 'dispute', ...at, ids: [id], amount: x?.amount, detail: `Submitted ${id} with ${x?.evidence.length ?? 0} documents` }) : d.receipts,
+    });
   },
-  resolveSettlement(id: string) {
+  /** Reconciles exactly these batches (only those still mismatched). */
+  reconcileSettlements(ids: string[], at?: ActionScope) {
     const d = db;
-    commit({ ...d, settlements: d.settlements.map((s) => (s.id === id ? { ...s, settled: s.expected, status: 'matched' as const } : s)), events: logAction(d, `Reconciled settlement ${id}`, 'Missing records re-requested from gateway and matched.') });
+    const set = new Set(ids);
+    const fixed = d.settlements.filter((s) => set.has(s.id) && s.status === 'mismatch');
+    const fixedIds = new Set(fixed.map((s) => s.id));
+    const amount = fixed.reduce((a, s) => a + s.expected - s.settled, 0);
+    commit({
+      ...d, settlements: d.settlements.map((s) => (fixedIds.has(s.id) ? { ...s, settled: s.expected, status: 'matched' as const } : s)),
+      events: logAction(d, `Reconciled ${fixed.map((s) => s.id).join(', ') || 'no batches'}`, 'Missing records re-requested from the gateway and matched.'),
+      receipts: at ? receipt(d, { kind: 'reconcile', ...at, ids: [...fixedIds], amount, detail: `Reconciled ${fixed.length} batch${fixed.length === 1 ? '' : 'es'}` }) : d.receipts,
+    });
+    return { ids: [...fixedIds], amount };
   },
-  blockCustomer(id: string) {
+  /** Records the close-out export of exactly these batches (the CSV itself is downloaded by the caller). */
+  closeOut(ids: string[], amount: number, at: ActionScope) {
     const d = db;
-    commit({ ...d, blockedCustomers: [...new Set([...d.blockedCustomers, id])], events: logAction(d, `Blocked customer ${id}`, 'Added to risk denylist.', 'warn') });
+    commit({
+      ...d, events: logAction(d, `Signed off settlements · ${at.scope}`, `Exported ${ids.length} batches (${ids.join(', ')}).`),
+      receipts: receipt(d, { kind: 'closeout', ...at, ids, amount, detail: `Exported and signed off ${ids.length} batches` }),
+    });
+  },
+  recordReport(at: ActionScope, detail: string) {
+    const d = db;
+    commit({ ...d, receipts: receipt(d, { kind: 'report', ...at, ids: [], detail }) });
+  },
+  blockCustomer(id: string, at?: ActionScope) {
+    const d = db;
+    commit({
+      ...d, blockedCustomers: [...new Set([...d.blockedCustomers, id])], allowedCustomers: d.allowedCustomers.filter((c) => c !== id),
+      events: logAction(d, `Blocked customer ${id}`, 'Added to risk denylist.', 'warn'),
+      receipts: at ? receipt(d, { kind: 'block', ...at, ids: [id], detail: `Blocked ${id}` }) : d.receipts,
+    });
+  },
+  allowCustomer(id: string, at?: ActionScope) {
+    const d = db;
+    commit({
+      ...d, allowedCustomers: [...new Set([...d.allowedCustomers, id])], events: logAction(d, `Allowed customer ${id}`, 'Reviewed and marked as legitimate.'),
+      receipts: at ? receipt(d, { kind: 'allow', ...at, ids: [id], detail: `Allowed ${id}` }) : d.receipts,
+    });
   },
 };
+
+db = initial();

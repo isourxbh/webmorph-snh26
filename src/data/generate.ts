@@ -232,12 +232,13 @@ export function generateDatabase(now = Date.now(), seed = 2026): Database {
   });
 
   return {
+    simId: `SIM-${seed}-${now.toString(36)}`, genNow: now, seed,
     now, transactions: tx, events, settlements, disputes, refunds,
     gateways: [
       { name: 'Kestrel', routingShare: 0.5, status: 'degraded' },
       { name: 'Nimbus', routingShare: 0.25, status: 'healthy' },
       { name: 'Aurora', routingShare: 0.25, status: 'healthy' },
     ],
-    merchants: [...MERCHANTS], banks: [...BANKS], blockedCustomers: [], notifiedMerchants: [],
+    merchants: [...MERCHANTS], banks: [...BANKS], blockedCustomers: [], allowedCustomers: [], notifiedMerchants: [], receipts: [],
   };
 }

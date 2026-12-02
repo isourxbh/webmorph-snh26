@@ -1,4 +1,10 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { Database } from '../data/types';
+import { ago, inr, type Scope } from '../data/query';
+import { todayWindow } from '../data/generate';
+import { duration, incidentStatus } from '../data/incident';
+import type { SavedWorkspace } from '../data/workspaces';
+import { rootCauseOf } from '../widgets/registry';
 import type { IntentResult } from '../engine/detect';
 import { INTENTS, INTENT_LIST, type IntentId } from '../engine/intents';
 import type { LayoutPlan, PlannedWidget } from '../engine/planner';
@@ -10,11 +16,41 @@ export type Theme = 'dark' | 'light';
 export type Accent = 'amber' | 'emerald' | 'indigo';
 export const ACCENTS: [Accent, string][] = [['amber', 'Amber'], ['emerald', 'Emerald'], ['indigo', 'Indigo']];
 
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Modal side panel. Focus moves in (to Close), Tab and Shift+Tab stay inside, Escape closes from anywhere,
+ * and on close focus returns to whatever opened it — so keyboard users resume exactly where they were.
+ */
 export function Drawer({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  // Captured during the first render — before autoFocus moves focus to Close — so it is the real opener.
+  const [opener] = useState(() => (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null));
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = ref.current;
+      if (!el) return;
+      if (e.key === 'Escape') { e.preventDefault(); close.current(); return; }
+      if (e.key !== 'Tab') return;
+      const items = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.offsetParent !== null || x === document.activeElement);
+      if (!items.length) return;
+      const first = items[0], last = items[items.length - 1];
+      const inside = el.contains(document.activeElement);
+      if (e.shiftKey && (!inside || document.activeElement === first)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (!inside || document.activeElement === last)) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('keydown', onKey, true);
+      // Only when the drawer really closes (not a dev-mode remount) and focus would otherwise be lost.
+      requestAnimationFrame(() => { if (!ref.current?.isConnected && opener?.isConnected && !document.querySelector('.drawer')) opener.focus({ preventScroll: true }); });
+    };
+  }, [opener]);
   return (
     <div className="drawer-backdrop" onClick={onClose}>
-      <aside className="drawer" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      <aside ref={ref} className="drawer" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}>
         <header className="drawer-head"><h2>{title}</h2><button className="icon-btn" onClick={onClose} aria-label="Close" autoFocus><Icon name="x" /></button></header>
         <div className="drawer-body">{children}</div>
       </aside>
@@ -122,8 +158,9 @@ export function SimulatorPanel({ sim, setSim, env, theme, setTheme, accent, setA
         <legend>Reset</legend>
         <div className="row gap wrap">
           <button className="btn ghost sm" onClick={onResetLearning}>Forget what I taught it</button>
-          <button className="btn ghost sm" onClick={onResetData}>Reset demo data</button>
+          <button className="btn ghost sm" onClick={onResetData}>Reset scenario & demo data</button>
         </div>
+        <p className="small muted">The simulation (payments, your actions, receipts, the incident) is saved in this browser and survives reloads for 6 hours.</p>
       </fieldset>
     </Drawer>
   );
@@ -185,33 +222,40 @@ export function ClarifyCard({ query, result, onPick, onDismiss, reason }: {
   );
 }
 
-export function ContextBar({ plan, entities, confidence, notices = [], onRemoveMention, onExplain, onHome, onRate, rated }: {
+/**
+ * The task header: what you're doing (24 px title), its scope (removable chips), and the layout controls.
+ * Together with the step bar right below it, this is one compact header.
+ */
+export function ContextBar({ plan, entities, confidence, notices = [], onRemoveMention, onExplain, onHome, onRate, rated, onSave }: {
   plan: LayoutPlan; entities: Entities; confidence: number | null; notices?: string[];
   onRemoveMention: (i: number) => void; onExplain: () => void; onHome: () => void;
-  onRate: (v: 1 | -1, reason?: 'cluttered' | 'missing' | 'wrong-task') => void; rated: 1 | -1 | 0;
+  onRate: (v: 1 | -1, reason?: 'cluttered' | 'missing' | 'wrong-task') => void; rated: 1 | -1 | 0; onSave: () => void;
 }) {
   const [asking, setAsking] = useState(false);
+  const size = plan.mode === 'workflow' ? `${plan.stages.length} steps` : `${plan.stages[0]?.widgets.length ?? 0} widgets`;
   return (
     <div className={`contextbar urgency-${plan.urgency}`}>
       <div className="ctx-main">
-        <span className="ctx-icon" aria-hidden><Icon name={plan.icon} size={18} /></span>
-        <div>
-          <div className="ctx-headline">{plan.headline}</div>
-          <div className="chips">
-            {plan.mode !== 'dashboard' && plan.scope.timeLabel && !entities.timeExplicit && <span className="chip static" title="Default window for this task">{plan.scope.timeLabel} (default)</span>}
+        <span className="ctx-icon" aria-hidden><Icon name={plan.icon} size={20} /></span>
+        <div className="ctx-text">
+          <h1 className="ctx-title">{plan.verb}</h1>
+          <div className="chips ctx-meta">
+            {plan.scope.timeLabel && !entities.timeExplicit && <span className="chip static" title={plan.mode === 'dashboard' ? 'Window' : 'Default window for this task'}><Icon name="clock" size={12} /> {plan.scope.timeLabel}{plan.mode !== 'dashboard' ? ' (default)' : ''}</span>}
             {entities.mentions.map((m, i) => (
               <button key={i} className="chip removable" onClick={() => onRemoveMention(i)} aria-label={`Remove filter ${m.label}`}>{m.label} <Icon name="x" size={12} /></button>
             ))}
-            {confidence !== null && <span className="small muted">{confidence < 0 ? 'task chosen by you' : `intent confidence ${(confidence * 100).toFixed(0)}%`}</span>}
+            <span className="meta-text">{size}</span>
+            {confidence !== null && <span className="meta-text">{confidence < 0 ? 'task chosen by you' : `intent ${(confidence * 100).toFixed(0)}%`}</span>}
           </div>
           {[...(entities.ignored?.map((n) => n.note) ?? []), ...notices].map((n) => <div key={n} className="ctx-notice" role="note"><Icon name="info" size={14} /> {n}</div>)}
         </div>
       </div>
       <div className="ctx-actions">
         {plan.intent !== 'overview' && <button className="btn ghost sm" onClick={onHome}><Icon name="arrowLeft" size={14} /> Overview</button>}
-        <button className="btn ghost sm" onClick={onExplain}>Why this layout?</button>
+        <button className="btn ghost sm save-btn" onClick={onSave} title="Save this workspace with its scope, step, pins, notes and data"><Icon name="bookmark" size={14} /> <span className="hide-tab">Save</span></button>
+        <button className="btn ghost sm" onClick={onExplain}><Icon name="help" size={14} /> <span className="hide-tab">Why this layout?</span></button>
         <span className="rate" role="group" aria-label="Rate this layout">
-          <span className="small muted hide-sm">Layout helpful?</span>
+          <span className="small muted hide-md">Helpful?</span>
           <button className={`tool ${rated === 1 ? 'on' : ''}`} onClick={() => { onRate(1); setAsking(false); }} aria-label="Layout helpful"><Icon name="thumbUp" /></button>
           <button className={`tool ${rated === -1 ? 'on' : ''}`} onClick={() => setAsking(!asking)} aria-expanded={asking} aria-label="Layout not helpful"><Icon name="thumbDown" /></button>
         </span>
@@ -224,5 +268,91 @@ export function ContextBar({ plan, entities, confidence, notices = [], onRemoveM
         )}
       </div>
     </div>
+  );
+}
+
+const todayScope = (now: number): Scope => { const w = todayWindow(now); return { from: w.from, to: w.to, timeLabel: w.label, live: true }; };
+
+/**
+ * The incident comes first on the overview: what is failing, what it costs, and the one action to take.
+ * Critical is shown as an inverted ink banner with a "Critical" tag (its meaning never depends on the accent);
+ * once the operator has verified recovery it turns into a quiet "Resolved" summary with the outcome.
+ */
+export function IncidentBanner({ db, onInvestigate, onReset }: { db: Database; onInvestigate: () => void; onReset: () => void }) {
+  const st = incidentStatus(db);
+  if (st?.inc.resolvedAt) {
+    const inc = st.inc;
+    return (
+      <section className="incident resolved" aria-label="Resolved incident">
+        <span className="incident-tag"><Icon name="check" size={13} /> Resolved</span>
+        <div className="incident-text">
+          <strong>{inc.id} · {inc.label}</strong>
+          <span className="incident-sub">{inc.recovered} payments recovered · verified {duration(inc.resolvedAt! - inc.confirmedAt)} after you confirmed it · {st.evidence.n} new payments on the path, {st.evidence.failed} failed</span>
+        </div>
+        <div className="incident-actions">
+          <button className="btn ghost sm" onClick={onInvestigate}>View timeline</button>
+          <button className="btn ghost sm" onClick={onReset}><Icon name="retry" size={13} /> Run the scenario again</button>
+        </div>
+      </section>
+    );
+  }
+  const critical = db.events.find((e) => e.severity === 'critical' && db.now - e.ts < 4 * 3_600_000);
+  if (!critical || db.gateways.every((g) => g.status === 'healthy')) return null;
+  const { top, segTx, onset } = rootCauseOf(db, todayScope(db.now));
+  const failed = segTx.filter((t) => t.status === 'failed');
+  const done = st ? Object.values(st.steps).filter(Boolean).length : 0;
+  return (
+    <section className="incident critical" aria-label="Critical incident">
+      <span className="incident-tag"><span className="incident-pulse" aria-hidden /> Critical</span>
+      <div className="incident-text">
+        <strong>{critical.title}</strong>
+        <span className="incident-sub num">
+          {top ? `${failed.length} failed payments in ${top.label} · ${inr(failed.reduce((a, t) => a + t.amount, 0))} at risk` : critical.detail}
+          {onset ? ` · started ${ago(onset, db.now)}` : ''}{st ? ` · ${st.inc.id} confirmed, ${done} of 5 steps done` : ''}
+        </span>
+      </div>
+      <div className="incident-actions">
+        <button className="btn" onClick={onInvestigate}>{st ? 'Continue the incident' : 'Investigate now'} <Icon name="arrowRight" size={14} /></button>
+        <button className="btn ghost sm hide-tab" onClick={onReset} title="Restart the Kestrel incident scenario from the beginning">Reset scenario</button>
+      </div>
+    </section>
+  );
+}
+
+/** Saved workspaces: scope, step, pins, notes and a data snapshot — reopened exactly as they were. */
+export function WorkspacesPanel({ items, defaultName, onSave, onOpen, onDelete, onClose, error }: {
+  items: SavedWorkspace[]; defaultName: string; onSave: (name: string, notes: string) => void; onOpen: (w: SavedWorkspace) => void;
+  onDelete: (id: string) => void; onClose: () => void; error?: string;
+}) {
+  const [name, setName] = useState(defaultName);
+  const [notes, setNotes] = useState('');
+  const [copied, setCopied] = useState('');
+  return (
+    <Drawer title={`Workspaces · ${items.length}`} onClose={onClose}>
+      <p className="small muted">Save the current task with its scope, active step, pins, notes and a snapshot of the simulation. Opening it rebuilds the exact state that produced its numbers and checkmarks — useful for handing an incident to a colleague.</p>
+      <form className="save-form" onSubmit={(e) => { e.preventDefault(); if (name.trim()) { onSave(name.trim(), notes.trim()); setNotes(''); } }}>
+        <label className="field">Name<input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} required /></label>
+        <label className="field">Notes for whoever picks this up<textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. Rolled back Kestrel at 14:04; waiting on Meridian Bank to confirm" /></label>
+        <button className="btn self-start" type="submit"><Icon name="bookmark" size={14} /> Save current workspace</button>
+        {error && <p className="small tone-bad" role="alert">{error}</p>}
+      </form>
+      <h3>Saved</h3>
+      {items.length ? (
+        <ul className="ws-list">
+          {items.map((w) => (
+            <li key={w.id} className="ws-item">
+              <div className="row between"><strong>{w.name}</strong><span className="muted small">{ago(w.savedAt, Date.now())}</span></div>
+              <div className="muted small">{w.summary.task} · {w.summary.scope} · {w.summary.step}</div>
+              {w.notes && <p className="small ws-notes">{w.notes}</p>}
+              <div className="row gap wrap">
+                <button className="btn sm" onClick={() => onOpen(w)}>Open</button>
+                <button className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(w.handoff); setCopied(w.id); }}><Icon name={copied === w.id ? 'check' : 'copy'} size={13} /> {copied === w.id ? 'Copied' : 'Copy handoff'}</button>
+                <button className="btn ghost sm" onClick={() => onDelete(w.id)} aria-label={`Delete ${w.name}`}>Delete</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="small muted">Nothing saved yet.</p>}
+    </Drawer>
   );
 }

@@ -3,6 +3,7 @@ import type { PlannedWidget } from '../engine/planner';
 import { WIDGETS, type WidgetProps } from '../widgets/registry';
 import { META } from '../engine/catalog';
 import { Icon } from './Icons';
+import { GrowContext, useGrow } from '../widgets/space';
 
 export interface FrameHandlers {
   onInteract: (id: string) => void;
@@ -11,17 +12,21 @@ export interface FrameHandlers {
   onRate: (id: string, delta: number) => void;
 }
 
-/** `stretch`: KPI cards in a row of KPIs keep equal heights; every other card keeps its own height. */
-export function WidgetFrame({ w, span, stretch, hero, props, handlers, rated }: { w: PlannedWidget; span: number; stretch?: boolean; hero?: boolean; props: WidgetProps; handlers: FrameHandlers; rated?: number }) {
+/**
+ * `stretch`: KPI cards in a row of KPIs keep equal heights. `minHeight`: set once per layout when a shorter
+ * card with growable content shares a row with a taller one (its chart / sparkline takes the extra space).
+ */
+export function WidgetFrame({ w, span, stretch, hero, minHeight, extra = 0, props, handlers, rated }: { w: PlannedWidget; span: number; stretch?: boolean; hero?: boolean; minHeight?: number; extra?: number; props: WidgetProps; handlers: FrameHandlers; rated?: number }) {
   const [why, setWhy] = useState(false);
+  const grow = useGrow();
   const Body = WIDGETS[w.id];
   const top = [...w.reasons].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).slice(0, 5);
   const sub = META[w.id]?.sub;
   const timed = META[w.id]?.timed && props.scope.timeLabel;
   return (
     <section
-      className={`widget kind-${w.kind} ${w.kind === 'kpi' && w.id !== 'impact_summary' && w.id !== 'merchant_profile' ? 'lift' : ''} ${w.primary ? 'primary' : ''} ${w.pinned ? 'pinned' : ''} ${w.half ? 'half' : ''} ${stretch ? 'stretch' : ''} ${hero ? 'hero' : ''}`} data-wid={w.id}
-      style={{ gridColumn: `span ${span}`, viewTransitionName: `w-${w.id}` } as React.CSSProperties}
+      className={`widget kind-${w.kind} ${w.kind === 'kpi' && w.id !== 'impact_summary' && w.id !== 'merchant_profile' ? 'lift' : ''} ${w.primary ? 'primary' : ''} ${w.pinned ? 'pinned' : ''} ${w.half ? 'half' : ''} ${stretch ? 'stretch' : ''} ${minHeight ? 'filled' : ''} ${hero ? 'hero' : ''}`} data-wid={w.id}
+      style={{ gridColumn: `span ${span}`, viewTransitionName: `w-${w.id}`, ...(minHeight ? { minHeight } : {}) } as React.CSSProperties}
       aria-labelledby={`h-${w.id}`}
       // Passive signal for implicit-intent suggestions only; it does not affect this widget's priority.
       onPointerDownCapture={() => handlers.onInteract(w.id)}
@@ -45,7 +50,10 @@ export function WidgetFrame({ w, span, stretch, hero, props, handlers, rated }: 
           <ul>{top.map((r) => <li key={r.label} className="small"><span className={r.delta >= 0 ? 'tone-good' : 'tone-bad'}>{r.delta >= 0 ? '+' : ''}{r.delta}</span> {r.label}</li>)}</ul>
         </div>
       )}
-      <div className="widget-body">{Body ? <Body {...props} /> : <em>Unknown widget</em>}</div>
+      <div className="widget-body">
+        {/* Extra height from evening out a row turns into more table / timeline rows for this card only. */}
+        <GrowContext.Provider value={grow + extra}>{Body ? <Body {...props} /> : <em>Unknown widget</em>}</GrowContext.Provider>
+      </div>
     </section>
   );
 }

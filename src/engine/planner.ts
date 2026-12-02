@@ -142,7 +142,8 @@ export function scoreWidget(id: string, intent: IntentId, e: Entities, ctx: UICo
 const plan1 = (w: PlannedWidget, cols: number) => (w.kind === 'kpi' ? 1 : cols);
 
 /** Charts that read well at half width. */
-const PAIRABLE = new Set(['method_mix', 'region_breakdown', 'error_codes', 'top_merchants', 'volume_trend', 'failure_trend', 'revenue_breakdown', 'merchant_profile', 'merchant_activity']);
+const PAIRABLE = new Set(['method_mix', 'region_breakdown', 'error_codes', 'top_merchants', 'volume_trend', 'failure_trend', 'revenue_breakdown',
+  'merchant_profile', 'merchant_activity', 'resolution', 'incident_timeline']);
 
 /**
  * Bento pairing: consecutive full-width charts in a stage sit side by side instead of stacking
@@ -372,18 +373,23 @@ function planCustom(entities: Entities, cols: number, hidden: Set<string>, make:
 }
 
 /**
- * Packs widgets you brought back: KPIs share rows (up to four), a lone KPI sits beside the first
- * other card instead of stretching, and the rest pair up in halves (an odd one out takes the full row).
+ * Packs widgets you brought back: KPIs share rows (up to four, never leaving one alone), a lone KPI
+ * sits beside the first other card instead of stretching, and the rest pair up in halves (an odd one
+ * out takes the full row). One column has nothing to pack: every pin is emitted once, full width.
  */
 export function packPinned(ws: PlannedWidget[], cols: number): PlannedWidget[] {
   const kpis = ws.filter((w) => w.kind === 'kpi'), rest = ws.filter((w) => w.kind !== 'kpi');
+  if (cols <= 1) return [...kpis, ...rest].map((w) => ({ ...w, span: 1, half: false, share: undefined }));
   const out: PlannedWidget[] = [];
-  const per = cols === 1 ? 1 : 4;
+  const per = 4;
   let i = 0;
-  while (kpis.length - i >= 2 || (cols === 1 && i < kpis.length)) {
-    const chunk = kpis.slice(i, i + Math.min(per, kpis.length - i === per + 1 ? per - 1 : per));
-    chunk.forEach((w) => out.push({ ...w, span: 1, half: false, share: cols === 1 ? undefined : 1 / chunk.length }));
-    i += chunk.length;
+  while (kpis.length - i >= 2) {
+    const left = kpis.length - i;
+    // Five left → 3 + 2 (never a lone KPI); otherwise up to four per row. Always ≥ 2, so the loop advances.
+    const n = left === per + 1 ? per - 1 : Math.min(per, left);
+    const chunk = kpis.slice(i, i + n);
+    chunk.forEach((w) => out.push({ ...w, span: 1, half: false, share: 1 / chunk.length }));
+    i += n;
   }
   if (i < kpis.length) {
     out.push({ ...kpis[i], span: 1, half: false, share: undefined });

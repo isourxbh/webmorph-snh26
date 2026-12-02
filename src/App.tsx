@@ -13,12 +13,21 @@ import {
   saveLearned, setHidden, togglePin, type Learned,
 } from './engine/adaptation';
 import { CommandBar, IntentStrip } from './components/CommandBar';
-import { Canvas, WorkflowNav, type StepView } from './components/Canvas';
-import { ClarifyCard, ContextBar, ExplainPanel, SimulatorPanel, TrayPanel, type Accent, type SimState, type Theme } from './components/Panels';
+import { Canvas, WorkflowNav, anchorStage, type StepView } from './components/Canvas';
+import {
+  ClarifyCard, ContextBar, ExplainPanel, IncidentBanner, SimulatorPanel, TrayPanel, WorkspacesPanel, type Accent, type SimState, type Theme,
+} from './components/Panels';
+import { RecordPanel } from './components/RecordPanel';
 import { Icon, LogoMark } from './components/Icons';
 import { META } from './engine/catalog';
-import { dataStart } from './widgets/registry';
-import { dateOf } from './data/query';
+import { dataStart, type RecordRef } from './widgets/registry';
+import { dateOf, timeOf } from './data/query';
+import type { Database } from './data/types';
+import { derivedCompletion } from './data/progress';
+import { scopeLabel } from './data/scoped';
+import { incidentStatus } from './data/incident';
+import { loadWorkspaces, storeWorkspaces, type SavedWorkspace } from './data/workspaces';
+import type { LayoutPlan } from './engine/planner';
 
 const THEME_KEY = 'webmorph.theme';
 /** First visit follows the OS preference; an explicit choice is remembered. */
@@ -42,7 +51,10 @@ interface Session {
   entities: Entities;
   result: IntentResult | null;
   stage: number;
+  /** Steps marked done by navigation. Action steps are never stored here: they are derived from the simulation. */
   completed: string[];
+  /** The simulation this progress belongs to; a different simulation means the progress no longer applies. */
+  simId?: string;
 }
 
 const SESSION_KEY = 'webmorph.session.v1';
@@ -56,6 +68,28 @@ function loadSession(): Session {
 }
 
 const SIM_SIZES = { mobile: 390, tablet: 820, desktop: 1440 } as const;
+const INVESTIGATE = "Investigate today's failed transactions";
+
+/** Plain-text handoff for a saved workspace: task, scope, progress, incident record, recent actions, notes. */
+function handoffText(name: string, notes: string, plan: LayoutPlan, completed: string[], db: Database) {
+  const lines = [`WebMorph handoff — ${name}`, `Saved ${new Date().toLocaleString()}`, `Task: ${plan.verb}`, `Scope: ${scopeLabel(plan.scope, { time: true, empty: 'everything' })}`];
+  if (plan.mode === 'workflow') lines.push(`Progress: ${plan.stages.map((s) => `${completed.includes(s.id) ? '✓' : '○'} ${s.label}`).join('  ')}`);
+  const st = incidentStatus(db);
+  if (st) {
+    const inc = st.inc;
+    lines.push(`Incident ${inc.id}: ${inc.label} — confirmed ${timeOf(inc.confirmedAt)}${inc.onset ? `, failures since ${timeOf(inc.onset)}` : ''}`);
+    inc.actions.forEach((a) => lines.push(`  ${timeOf(a.ts)}  ${a.kind}: ${a.detail}`));
+    lines.push(inc.resolvedAt
+      ? `  Resolved ${timeOf(inc.resolvedAt)}: ${st.evidence.n} payments observed after the fix, ${st.evidence.failed} failed. ${inc.recovered} payments recovered.`
+      : `  Open: ${Object.values(st.steps).filter(Boolean).length} of 5 steps recorded, ${st.remaining} payments still failed.`);
+  }
+  if (db.receipts.length) {
+    lines.push('Recent actions:');
+    db.receipts.slice(0, 6).forEach((r) => lines.push(`  ${timeOf(r.ts)}  ${r.detail} · ${r.scope} [${r.id}]`));
+  }
+  if (notes) lines.push(`Notes: ${notes}`);
+  return lines.join('\n');
+}
 
 export default function App() {
   const db = useDb();
@@ -63,7 +97,11 @@ export default function App() {
   const [learned, setLearned] = useState<Learned>(loadLearned);
   const [session, setSession] = useState<Session>(loadSession);
   const [sim, setSim] = useState<SimState>({ device: 'auto', urgency: 'auto', density: 'auto', a11y: {} });
-  const [panel, setPanel] = useState<'none' | 'explain' | 'context' | 'tray'>('none');
+  const [panel, setPanel] = useState<'none' | 'explain' | 'context' | 'tray' | 'workspaces'>('none');
+  /** Record drill-down: a stack, so related records open in place and Back returns. */
+  const [records, setRecords] = useState<RecordRef[]>([]);
+  const [workspaces, setWorkspaces] = useState<SavedWorkspace[]>(loadWorkspaces);
+  const [wsError, setWsError] = useState<string>();
   const [clarify, setClarify] = useState<{ query: string; result: IntentResult | null; reason: 'unsure' | 'wrong' } | null>(null);
   const [liveMorph, setLiveMorph] = useState(false);
   const [suggestSince, setSuggestSince] = useState(() => Date.now());
@@ -100,6 +138,12 @@ export default function App() {
     return () => clearTimeout(t);
   }, [undo]);
   useEffect(() => { try { localStorage.setItem(SESSION_KEY, JSON.stringify(session)); } catch { /* ignore */ } }, [session]);
+  // A different simulation (reset, or a fresh one after the saved one expired) invalidates progress made in the old one.
+  useEffect(() => {
+    if (session.simId === db.simId) return;
+    setSession((s) => (s.simId === db.simId ? s : { ...s, simId: db.simId, completed: [], stage: 0 }));
+    setRecords([]);
+  }, [db.simId, session.simId]);
   useEffect(() => { try { localStorage.setItem(STEP_KEY, stepView); } catch { /* ignore */ } }, [stepView]);
   useEffect(() => {
     document.documentElement.dataset.accent = accent;
@@ -126,21 +170,40 @@ export default function App() {
   );
 
   // ---- real-time transformation: animate between layouts with the View Transitions API ----
-  const morph = useCallback((fn: () => void) => {
+  // `after` runs once the new DOM is in place but before the new view is captured, so scroll anchoring and
+  // focus moves happen inside the transition instead of scrolling mid-animation.
+  const morph = useCallback((fn: () => void, after?: () => void) => {
     const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown };
-    if (!doc.startViewTransition || ctx.a11y.reducedMotion) { fn(); return; }
-    doc.startViewTransition(() => flushSync(fn));
+    const run = () => { flushSync(fn); after?.(); };
+    if (!doc.startViewTransition || ctx.a11y.reducedMotion) { run(); return; }
+    doc.startViewTransition(run);
   }, [ctx.a11y.reducedMotion]);
 
   const setTheme = (t: Theme) => morph(() => setThemeState(t));
-  const setStepView = (v: StepView) => morph(() => setStepViewState(v));
   const setAccent = (a: Accent) => morph(() => setAccentState(a));
-  // Moving between steps morphs too (one step swaps for the next in step view).
-  const goStage = (i: number) => morph(() => setSession((s) => ({ ...s, stage: i })));
+  const stageId = (i: number) => plan.stages[Math.max(0, Math.min(i, plan.stages.length - 1))]?.id;
+  // Switching Step view ↔ All steps keeps the active step's heading where it was on screen (or just below the
+  // sticky step bar), and keyboard focus stays on the toggle.
+  const setStepView = (v: StepView) => {
+    const id = stageId(session.stage);
+    const top = id ? document.getElementById(`stage-${id}`)?.closest('.stage')?.getBoundingClientRect().top : undefined;
+    morph(() => setStepViewState(v), () => id && anchorStage(id, top !== undefined && top > 0 && top < window.innerHeight * 0.8 ? top : undefined));
+  };
+  // Moving between steps morphs too; the new step's heading is brought into view and takes focus if the
+  // control that moved us (e.g. "Next step" inside the old step) is gone.
+  const goStage = (i: number) => {
+    const before = document.activeElement as HTMLElement | null;
+    morph(() => setSession((s) => ({ ...s, stage: i })), () => {
+      const id = stageId(i);
+      if (!id) return;
+      anchorStage(id);
+      if (!before || before === document.body || !before.isConnected) document.getElementById(`stage-${id}`)?.focus({ preventScroll: true });
+    });
+  };
 
-  const apply = useCallback((intent: IntentId, entities: Entities, query: string, result: IntentResult | null) => {
+  const apply = useCallback((intent: IntentId, entities: Entities, query: string, result: IntentResult | null, stage = 0) => {
     morph(() => {
-      setSession({ query, intent, entities, result, stage: 0, completed: [] });
+      setSession({ query, intent, entities, result, stage, completed: [], simId: store.get().simId });
       setClarify(null);
       setLayoutRated(0);
       setSuggestSince(Date.now());
@@ -155,9 +218,10 @@ export default function App() {
   }, [learned, apply]);
 
   /** Navigation that bypasses the command bar (← Overview, banners, quick-start cards) also resets its text. */
-  const goIntent = useCallback((intent: IntentId, query: string) => {
+  const goIntent = useCallback((intent: IntentId, query: string, stage = 0) => {
     syncCommand(query);
-    apply(intent, extractEntities(query, Date.now()), query, detectIntent(query, learned));
+    setRecords([]);
+    apply(intent, extractEntities(query, Date.now()), query, detectIntent(query, learned), stage);
   }, [apply, learned, syncCommand]);
   const runQuery = useCallback((q: string) => { syncCommand(q); submit(q); }, [syncCommand, submit]);
 
@@ -208,10 +272,10 @@ export default function App() {
   const completeStage = useCallback((id: string) => {
     setSession((s) => {
       if (s.completed.includes(id)) return s;
-      const completed = [...s.completed, id];
+      const completed = [...(s.simId === store.get().simId ? s.completed : []), id];
       const idx = INTENTS[s.intent].stages.findIndex((st) => st.id === id);
       const nextOpen = INTENTS[s.intent].stages.findIndex((st, i) => i > idx && !completed.includes(st.id));
-      return { ...s, completed, stage: idx === s.stage && nextOpen >= 0 ? nextOpen : s.stage };
+      return { ...s, completed, simId: store.get().simId, stage: idx === s.stage && nextOpen >= 0 ? nextOpen : s.stage };
     });
   }, []);
 
@@ -236,11 +300,56 @@ export default function App() {
     morph(() => setLearned((l) => rateLayout(l, session.intent, v, reason, plan.supporting.length || 4)));
   };
 
-  // Proactive nudge: a live critical alert while the user sits on the generic dashboard.
-  const critical = db.events.find((e) => e.severity === 'critical' && db.now - e.ts < 4 * 3_600_000);
-  const kestrelOk = db.gateways.every((g) => g.status === 'healthy');
+  // Progress: navigation marks plus action steps derived from what was actually done in THIS simulation.
+  const derived = useMemo(() => derivedCompletion(session.intent, db, plan.scope), [session.intent, db, plan.scope]);
+  const completed = useMemo(() => {
+    const actionable = new Set(INTENTS[session.intent].stages.filter((s) => s.actionable).map((s) => s.id));
+    const nav = session.simId === db.simId ? session.completed.filter((id) => !actionable.has(id)) : [];
+    return [...new Set([...nav, ...derived])];
+  }, [session.intent, session.simId, session.completed, db.simId, derived]);
 
-  const widgetProps = { db, scope: plan.scope, intent: session.intent, entities: session.entities, refine, completeStage, goIntent, widen };
+  const openRecord = useCallback((r: RecordRef) => setRecords((st) => [...st, r]), []);
+  const widgetProps = { db, scope: plan.scope, intent: session.intent, entities: session.entities, refine, completeStage, goIntent, widen, openRecord };
+
+  const resetScenario = () => {
+    morph(() => { store.reset(); setRecords([]); });
+    setAnnounce('Scenario reset: the Kestrel incident starts again.');
+  };
+  const investigate = () => {
+    const st = incidentStatus(db);
+    goIntent('investigate_failures', INVESTIGATE, st ? INTENTS.investigate_failures.stages.findIndex((x) => x.id === 'resolve') : 0);
+  };
+
+  const activeStage = Math.min(session.stage, plan.stages.length - 1);
+  const saveWorkspace = (name: string, notes: string) => {
+    const st = plan.stages[activeStage];
+    const ws: SavedWorkspace = {
+      id: `WS-${Date.now().toString(36).toUpperCase()}`, name, notes, savedAt: Date.now(), intent: session.intent, query: session.query,
+      entities: session.entities, stage: session.stage, completed, stepView,
+      pinned: learned.pinned[session.intent] ?? [], hidden: learned.hidden[session.intent] ?? [],
+      summary: { task: plan.label, scope: scopeLabel(plan.scope, { time: true, empty: 'everything' }), step: plan.mode === 'workflow' ? `step ${activeStage + 1} of ${plan.stages.length} · ${st.label}` : `${plan.stages[0].widgets.length} widgets` },
+      handoff: handoffText(name, notes, plan, completed, db), sim: store.snapshot(),
+    };
+    const { kept, ok } = storeWorkspaces([ws, ...workspaces]);
+    setWorkspaces(kept);
+    setWsError(ok ? undefined : 'Browser storage is full — the oldest workspaces were removed to make room.');
+    setAnnounce(`Saved workspace “${name}”.`);
+  };
+  /** Rebuilds the saved state: its simulation snapshot, task, scope, step, progress and pins. */
+  const openWorkspace = (w: SavedWorkspace) => {
+    setPanel('none');
+    setRecords([]);
+    syncCommand(w.query);
+    morph(() => {
+      store.restore(w.sim);
+      setLearned((l) => ({ ...l, pinned: { ...l.pinned, [w.intent]: w.pinned }, hidden: { ...l.hidden, [w.intent]: w.hidden } }));
+      setStepViewState(w.stepView);
+      setSession({ query: w.query, intent: w.intent, entities: w.entities, result: w.query ? detectIntent(w.query, learned) : null, stage: w.stage, completed: w.completed, simId: w.sim.simId });
+      setClarify(null);
+    });
+    setAnnounce(`Opened workspace “${w.name}”.`);
+  };
+  const deleteWorkspace = (id: string) => setWorkspaces(storeWorkspaces(workspaces.filter((w) => w.id !== id)).kept);
   // Long windows ("last year") reach past the demo data: say so instead of drawing empty months.
   const firstTx = dataStart(db);
   const notices = plan.scope.from !== undefined && plan.scope.from < firstTx - 3_600_000
@@ -259,34 +368,31 @@ export default function App() {
         <button className="brand" onClick={() => goIntent('overview', '')} aria-label="WebMorph home">
           <LogoMark size={26} />
           <span className="wordmark">webmorph</span>
-          <span className="brand-sub hide-sm">payops console</span>
+          <span className="brand-sub hide-sm hide-md">payops console</span>
         </button>
+        <CommandBar learned={learned} current={session.intent} currentKey={entitySignature(session.entities)} sync={cmdSync}
+          onSubmit={submit} liveMorph={liveMorph} setLiveMorph={setLiveMorph}
+          onLiveApply={(r) => r.intent && apply(r.intent, r.entities, r.query, r)} />
         <div className="topbar-actions">
           <button className={`live-toggle ${live ? 'on' : ''}`} onClick={() => setLive(!live)} aria-pressed={live} title={live ? 'Pause live data' : 'Resume live data'}>
-            <span className="live-dot" aria-hidden />{live ? 'Live' : 'Paused'}
+            <span className="live-dot" aria-hidden /><span className="hide-sm">{live ? 'Live' : 'Paused'}</span>
           </button>
-          <button className="btn ghost sm" onClick={() => setPanel('context')}><Icon name="sliders" size={14} /> <span className="hide-sm">Context</span></button>
+          <button className="btn ghost sm" onClick={() => setPanel('workspaces')} aria-label={`Saved workspaces: ${workspaces.length}`} title="Saved workspaces">
+            <Icon name="bookmark" size={14} /> <span className="hide-sm hide-md">Workspaces</span>{workspaces.length > 0 && <span className="count num">{workspaces.length}</span>}
+          </button>
+          <button className="btn ghost sm" onClick={() => setPanel('context')} aria-label="Context and settings"><Icon name="sliders" size={14} /> <span className="hide-sm hide-md">Context</span></button>
           <button className="btn ghost sm" onClick={() => setPanel('tray')} disabled={!plan.tray.length}
             aria-label={`Hidden widgets: ${plan.tray.length}`} title="Widgets hidden by you or auto-hidden for this task">
-            <Icon name="layers" size={14} /> <span>Hidden<span className="hide-sm"> ·</span></span> <span className="count num">{plan.tray.length}</span>
+            <Icon name="layers" size={14} /> <span className="hide-sm">Hidden</span> <span className="count num">{plan.tray.length}</span>
           </button>
         </div>
       </header>
 
-      <CommandBar learned={learned} current={session.intent} currentKey={entitySignature(session.entities)} sync={cmdSync}
-        onSubmit={submit} liveMorph={liveMorph} setLiveMorph={setLiveMorph}
-        onLiveApply={(r) => r.intent && apply(r.intent, r.entities, r.query, r)} />
+      {session.intent === 'overview' && <IncidentBanner db={db} onInvestigate={investigate} onReset={resetScenario} />}
 
       {session.intent === 'overview' && <IntentStrip onPick={runQuery} />}
 
       {clarify && <ClarifyCard query={clarify.query} result={clarify.result} reason={clarify.reason} onPick={pickClarified} onDismiss={() => setClarify(null)} />}
-
-      {session.intent === 'overview' && critical && !kestrelOk && (
-        <div className="banner tone-bad" role="status">
-          <span><strong>Critical:</strong> {critical.title}</span>
-          <button className="btn sm" onClick={() => goIntent('investigate_failures', "Investigate today's failed transactions")}>Investigate now <Icon name="arrowRight" size={14} /></button>
-        </div>
-      )}
 
       {suggestion && (
         <div className="banner tone-accent" role="status">
@@ -300,15 +406,15 @@ export default function App() {
 
       <ContextBar plan={plan} entities={session.entities} confidence={session.result?.intent === session.intent ? session.result.confidence : session.query ? -1 : null}
         notices={notices} onRemoveMention={removeMention} onExplain={() => setPanel('explain')} onHome={() => goIntent('overview', '')}
-        onRate={rateCurrentLayout} rated={layoutRated} />
+        onRate={rateCurrentLayout} rated={layoutRated} onSave={() => setPanel('workspaces')} />
 
-      {plan.navigation === 'stepper-top' && <WorkflowNav plan={plan} activeStage={session.stage} completed={session.completed} setStage={goStage} position="top" stepView={stepView} setStepView={setStepView} />}
+      {plan.navigation === 'stepper-top' && <WorkflowNav plan={plan} activeStage={activeStage} completed={completed} setStage={goStage} position="top" stepView={stepView} setStepView={setStepView} />}
 
       <Canvas plan={plan} widgetProps={widgetProps} handlers={handlers} ratings={learned.widgetWeights[session.intent] ?? {}}
-        activeStage={Math.min(session.stage, plan.stages.length - 1)} completed={session.completed}
+        activeStage={activeStage} completed={completed}
         setStage={(i) => (plan.oneStageAtATime ? goStage(i) : setSession((s) => ({ ...s, stage: i })))} completeStage={completeStage} reducedMotion={!!ctx.a11y.reducedMotion} />
 
-      {plan.navigation === 'stepper-bottom' && <WorkflowNav plan={plan} activeStage={session.stage} completed={session.completed} setStage={goStage} position="bottom" />}
+      {plan.navigation === 'stepper-bottom' && <WorkflowNav plan={plan} activeStage={activeStage} completed={completed} setStage={goStage} position="bottom" />}
 
       {undo && (
         <div className="toast" role="status">
@@ -323,7 +429,11 @@ export default function App() {
 
       {panel === 'explain' && <ExplainPanel result={session.result} plan={plan} ctx={ctx} onClose={() => setPanel('none')} />}
       {panel === 'context' && <SimulatorPanel sim={sim} setSim={(s) => morph(() => setSim(s))} env={env} theme={theme} setTheme={setTheme} accent={accent} setAccent={setAccent} onClose={() => setPanel('none')}
-        onResetLearning={() => { setLearned(emptyLearned()); setPanel('none'); }} onResetData={() => { store.reset(); setPanel('none'); }} />}
+        onResetLearning={() => { setLearned(emptyLearned()); setPanel('none'); }} onResetData={() => { setPanel('none'); resetScenario(); }} />}
+      {panel === 'workspaces' && <WorkspacesPanel items={workspaces} error={wsError} onClose={() => setPanel('none')} onSave={saveWorkspace} onOpen={openWorkspace} onDelete={deleteWorkspace}
+        defaultName={`${plan.label}${plan.scope.timeLabel ? ` · ${plan.scope.timeLabel}` : ''} · ${timeOf(Date.now())}`} />}
+      {records.length > 0 && <RecordPanel db={db} stack={records} open={openRecord} back={() => setRecords((st) => st.slice(0, -1))} onClose={() => setRecords([])}
+        goIntent={(i, q) => goIntent(i, q)} />}
       {panel === 'tray' && <TrayPanel plan={plan} onClose={() => setPanel('none')} onRestore={(id) => morph(() => setLearned((l) => {
         const unhidden = setHidden(l, session.intent, id, false);
         return (unhidden.pinned[session.intent] ?? []).includes(id) ? unhidden : togglePin(unhidden, session.intent, id);

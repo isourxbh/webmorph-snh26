@@ -37,7 +37,10 @@ export interface Summary {
   count: number;
   volume: number;
   failed: number;
-  successRate: number;
+  /** Payments with a final outcome (success or failed): the success rate's denominator. */
+  settled: number;
+  /** null when nothing has settled: there is no rate to report, never a made-up 100 %. */
+  successRate: number | null;
   avgLatency: number;
   revenue: number;
 }
@@ -52,8 +55,8 @@ export function summarize(txs: Transaction[]): Summary {
   }
   const settled = success + failed;
   return {
-    count: txs.length, volume, failed, revenue,
-    successRate: settled ? success / settled : 1,
+    count: txs.length, volume, failed, revenue, settled,
+    successRate: settled ? success / settled : null,
     avgLatency: txs.length ? lat / txs.length : 0,
   };
 }
@@ -71,15 +74,17 @@ export function groupBy<K extends string>(txs: Transaction[], key: (t: Transacti
 /** Buckets transactions into equal time slices between from..to. */
 export function series(txs: Transaction[], from: number, to: number, buckets: number) {
   const size = (to - from) / buckets;
-  const out = Array.from({ length: buckets }, (_, i) => ({ t: from + i * size, count: 0, failed: 0, volume: 0 }));
+  const out = Array.from({ length: buckets }, (_, i) => ({ t: from + i * size, count: 0, failed: 0, volume: 0, revenue: 0, latency: 0 }));
   for (const t of txs) {
     const i = Math.floor((t.ts - from) / size);
     if (i < 0 || i >= buckets) continue;
     out[i].count++;
     out[i].volume += t.amount;
+    out[i].latency += t.latencyMs;
     if (t.status === 'failed') out[i].failed++;
+    if (t.status === 'success') out[i].revenue += t.amount;
   }
-  return out.map((b) => ({ ...b, failRate: b.count ? b.failed / b.count : 0 }));
+  return out.map((b) => ({ ...b, failRate: b.count ? b.failed / b.count : 0, avgLatency: b.count ? b.latency / b.count : 0 }));
 }
 
 export const inr = (n: number) =>
@@ -87,6 +92,8 @@ export const inr = (n: number) =>
 /** Exact rupees for tooltips, e.g. ₹1,24,530. */
 export const inrExact = (n: number) => '₹' + Math.round(n).toLocaleString('en-IN');
 export const pct = (n: number, d = 1) => (n * 100).toFixed(d) + '%';
+/** A rate that may not exist (no settled payments): "—" instead of a confident number. */
+export const rateText = (n: number | null, d = 1) => (n === null ? '—' : pct(n, d));
 export const timeOf = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 export const dateOf = (ts: number) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' });
 export function ago(ts: number, now: number) {

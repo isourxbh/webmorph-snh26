@@ -29,10 +29,22 @@ export function findRootCauses(windowTx: Transaction[], baselineTx: Transaction[
   DIMS.forEach((a, i) => { combos.push([a]); DIMS.slice(i + 1).forEach((b) => combos.push([a, b])); });
   combos.push(['gateway', 'bank', 'method']);
 
+  // Baseline indexed by segment once per dimension combo (one pass), instead of rescanning it per segment.
+  const baseIndex = new Map<Dim[], Map<string, { n: number; f: number }>>();
   const baseRate = (dims: Dim[], key: string) => {
-    let n = 0, f = 0;
-    for (const t of baselineTx) if (keyOf(t, dims) === key) { n++; if (t.status === 'failed') f++; }
-    return n >= 20 ? f / n : 0.03;
+    let idx = baseIndex.get(dims);
+    if (!idx) {
+      idx = new Map();
+      for (const t of baselineTx) {
+        const k = keyOf(t, dims);
+        const c = idx.get(k) ?? idx.set(k, { n: 0, f: 0 }).get(k)!;
+        c.n++;
+        if (t.status === 'failed') c.f++;
+      }
+      baseIndex.set(dims, idx);
+    }
+    const c = idx.get(key);
+    return c && c.n >= 20 ? c.f / c.n : 0.03;
   };
 
   const clusters: Cluster[] = [];

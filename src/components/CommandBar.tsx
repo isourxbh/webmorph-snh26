@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { detectIntent, type IntentResult } from '../engine/detect';
 import { INTENTS, INTENT_LIST, type IntentId } from '../engine/intents';
 import type { Learned } from '../engine/adaptation';
@@ -21,6 +21,11 @@ const EXAMPLES = [
 
 interface SpeechRecognitionLike { lang: string; interimResults: boolean; onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void; onend: () => void; start: () => void; stop: () => void }
 
+/**
+ * The command bar, inline in the header. Its helper panel (live preview while typing, recent commands and
+ * examples when empty) opens on focus and collapses once a task is applied. Fully keyboard operable as a
+ * combobox: ↑ / ↓ pick an option, Enter runs it, Escape closes the panel.
+ */
 export function CommandBar({ learned, current, currentKey, sync, onSubmit, onLiveApply, liveMorph, setLiveMorph }: {
   learned: Learned;
   current: IntentId;
@@ -35,7 +40,8 @@ export function CommandBar({ learned, current, currentKey, sync, onSubmit, onLiv
 }) {
   const [text, setText] = useState('');
   const [preview, setPreview] = useState<IntentResult | null>(null);
-  const [focused, setFocused] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
   const [listening, setListening] = useState(false);
   const [recent, setRecent] = useState<string[]>(loadRecent);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -47,13 +53,14 @@ export function CommandBar({ learned, current, currentKey, sync, onSubmit, onLiv
     if (!sync.n) return;
     setText(sync.text);
     setPreview(null);
+    setOpen(false);
     applied.current = sync.text.trim();
   }, [sync]);
 
   // Ctrl/Cmd + K focuses the command bar from anywhere.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); inputRef.current?.focus(); inputRef.current?.select(); }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); inputRef.current?.focus(); inputRef.current?.select(); setOpen(true); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -81,6 +88,8 @@ export function CommandBar({ learned, current, currentKey, sync, onSubmit, onLiv
     applied.current = q.trim();
     onSubmit(q);
     setText(q);
+    setOpen(false); // the helper collapses once a task is applied
+    setActive(-1);
     // Remember the last few distinct commands for one-click reuse.
     const next = [q.trim(), ...recent.filter((r) => r.toLowerCase() !== q.trim().toLowerCase())].slice(0, 5);
     setRecent(next);
@@ -105,64 +114,98 @@ export function CommandBar({ learned, current, currentKey, sync, onSubmit, onLiv
 
   const conf = preview?.confidence ?? 0;
   const pIntent = preview?.intent ? INTENTS[preview.intent] : null;
+  const options = text.trim() ? [] : [
+    ...recent.map((t) => ({ t, recent: true })),
+    ...EXAMPLES.filter((e) => !recent.some((r) => r.toLowerCase() === e.toLowerCase())).map((t) => ({ t, recent: false })),
+  ];
+  const optId = (i: number) => `cmd-opt-${i}`;
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      setOpen(true);
+      if (!options.length) return;
+      setActive((a) => e.key === 'ArrowDown' ? (a + 1) % options.length : a <= 0 ? options.length - 1 : a - 1);
+    } else if (e.key === 'Enter' && open && active >= 0 && options[active]) {
+      e.preventDefault();
+      submit(options[active].t);
+    } else if (e.key === 'Escape' && open) {
+      e.preventDefault();
+      setOpen(false);
+      setActive(-1);
+    } else if (e.key === 'Tab') setOpen(false);
+  };
+  const expanded = open && (!!text.trim() || options.length > 0);
 
   return (
-    <div className={`commandbar ${focused ? 'focused' : ''}`}>
+    <div className={`commandbar ${open ? 'focused' : ''}`}>
       <form className="cmd-form" role="search" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <span className="cmd-icon" aria-hidden><Icon name="sparkle" /></span>
         <label htmlFor="cmd" className="sr-only">Describe what you want to do</label>
         <input
           id="cmd" ref={inputRef} value={text} autoComplete="off" spellCheck={false}
-          placeholder="What are you trying to do?  e.g. “Investigate today's failed transactions”"
-          onChange={(e) => setText(e.target.value)}
-          onFocus={() => setFocused(true)} onBlur={() => setTimeout(() => setFocused(false), 150)}
-          aria-describedby="cmd-preview"
+          role="combobox" aria-expanded={expanded} aria-controls="cmd-panel" aria-autocomplete="list"
+          aria-activedescendant={expanded && active >= 0 ? optId(active) : undefined}
+          placeholder="What are you trying to do?"
+          onChange={(e) => { setText(e.target.value); setOpen(true); setActive(-1); }}
+          onFocus={() => setOpen(true)} onBlur={() => { setOpen(false); setActive(-1); }} onKeyDown={onKeyDown}
+          aria-describedby="cmd-status"
         />
+        <label className="live-switch" title="Rebuild the page as you type, without pressing Enter">
+          <input type="checkbox" checked={liveMorph} onChange={(e) => setLiveMorph(e.target.checked)} /> <span className="hide-sm">Live morph</span>
+        </label>
         {SpeechCtor && (
           <button type="button" className={`icon-btn ${listening ? 'rec' : ''}`} onClick={toggleVoice} aria-label={listening ? 'Stop voice input' : 'Speak your intent'} title="Voice input">
             <Icon name={listening ? 'stop' : 'mic'} />
           </button>
         )}
-        <kbd className="hide-sm">Ctrl K</kbd>
+        <kbd className="hide-sm hide-md">Ctrl K</kbd>
         <button type="submit" className="btn">Morph</button>
       </form>
 
-      <div id="cmd-preview" className="cmd-preview" aria-live="polite">
-        {preview && pIntent ? (
-          <>
-            <span className="muted small">Understood as</span>
-            <span className={`intent-pill ${preview.needsClarification ? 'unsure' : ''}`}><Icon name={pIntent.icon} size={12} /> {pIntent.label}</span>
-            <span className="confbar" title={`Confidence ${(conf * 100).toFixed(0)}%`}><span style={{ width: `${conf * 100}%` }} /></span>
-            <span className="small num">{(conf * 100).toFixed(0)}%</span>
-            {preview.entities.mentions.map((m, i) => <span key={i} className="chip static">{m.label}</span>)}
-            {preview.entities.ignored?.map((n) => <span key={n.term} className="chip static notice" title={n.note}><Icon name="info" size={12} /> “{n.term}” not tracked</span>)}
-            {preview.needsClarification && <span className="small tone-warn">— not sure, I'll ask</span>}
-          </>
-        ) : preview ? (
-          <span className="muted small">No task recognised yet — keep typing, or pick an example.</span>
-        ) : (
-          <span className="muted small">Type a goal, not a page. The interface rebuilds itself around it.</span>
-        )}
-        <label className="toggle small">
-          <input type="checkbox" checked={liveMorph} onChange={(e) => setLiveMorph(e.target.checked)} /> Live morph while typing
-        </label>
+      <div id="cmd-status" className="sr-only" aria-live="polite">
+        {preview && pIntent ? `Understood as ${pIntent.label}, ${(conf * 100).toFixed(0)} percent confident${preview.needsClarification ? ', will ask to clarify' : ''}.` : ''}
       </div>
 
-      {focused && !text && (
-        <div className="cmd-suggest" role="listbox" aria-label="Examples">
-          {recent.length > 0 && <div className="suggest-group muted small">Recent</div>}
-          {recent.map((ex) => (
-            <button key={`r-${ex}`} role="option" aria-selected={false} className="suggest-item" onMouseDown={(e) => { e.preventDefault(); setText(ex); submit(ex); }}>
-              <Icon name="retry" size={14} className="muted" /> {ex}
-            </button>
-          ))}
-          <div className="suggest-group muted small">Try</div>
-          {EXAMPLES.map((ex) => (
-            <button key={ex} role="option" aria-selected={false} className="suggest-item" onMouseDown={(e) => { e.preventDefault(); setText(ex); submit(ex); }}>
-              <Icon name="search" size={14} className="muted" /> {ex}
-            </button>
-          ))}
-          <div className="suggest-foot muted small">{INTENT_LIST.length} tasks + custom workspaces from any mix of topics · typo-tolerant · learns from your corrections</div>
+      {expanded && (
+        // mousedown keeps focus in the input, so picking with the mouse never closes the panel first.
+        <div id="cmd-panel" className="cmd-panel" role={text.trim() ? undefined : 'listbox'} aria-label="Command suggestions" onMouseDown={(e) => e.preventDefault()}>
+          {text.trim() ? (
+            <div className="cmd-preview">
+              {preview && pIntent ? (
+                <>
+                  <span className="muted small">Understood as</span>
+                  <span className={`intent-pill ${preview.needsClarification ? 'unsure' : ''}`}><Icon name={pIntent.icon} size={12} /> {pIntent.label}</span>
+                  <span className="confbar" title={`Confidence ${(conf * 100).toFixed(0)}%`}><span style={{ width: `${conf * 100}%` }} /></span>
+                  <span className="small num">{(conf * 100).toFixed(0)}%</span>
+                  {preview.entities.mentions.map((m, i) => <span key={i} className="chip static">{m.label}</span>)}
+                  {preview.entities.ignored?.map((n) => <span key={n.term} className="chip static notice" title={n.note}><Icon name="info" size={12} /> “{n.term}” not tracked</span>)}
+                  {preview.needsClarification && <span className="small tone-warn">— not sure, I'll ask</span>}
+                </>
+              ) : preview ? (
+                <span className="muted small">No task recognised yet — keep typing, or pick an example.</span>
+              ) : <span className="muted small">Reading…</span>}
+              <span className="cmd-hint muted small">Enter to {liveMorph ? 'apply now' : 'morph'}</span>
+            </div>
+          ) : (
+            <>
+              {/* Two columns read top to bottom (Recent, then Try), so ↓ walks down one column and on into the next. */}
+              {[true, false].map((isRecent) => {
+                const col = options.map((o, i) => ({ ...o, i })).filter((o) => o.recent === isRecent);
+                return col.length ? (
+                  <div key={String(isRecent)} className="suggest-col" role="group" aria-label={isRecent ? 'Recent' : 'Try'}>
+                    <div className="suggest-head muted small">{isRecent ? 'Recent' : 'Try'}</div>
+                    {col.map((o) => (
+                      <div key={o.t} id={optId(o.i)} role="option" aria-selected={o.i === active} className={`suggest-item ${o.i === active ? 'active' : ''}`}
+                        onMouseEnter={() => setActive(o.i)} onClick={() => submit(o.t)}>
+                        <Icon name={o.recent ? 'retry' : 'search'} size={14} className="muted" /> <span className="suggest-text">{o.t}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null;
+              })}
+              <div className="suggest-foot muted small"><span>↑ ↓ to pick · Enter to run · Esc to close</span><span>{INTENT_LIST.length} tasks + custom workspaces from any mix of topics · typo-tolerant</span></div>
+            </>
+          )}
         </div>
       )}
     </div>
