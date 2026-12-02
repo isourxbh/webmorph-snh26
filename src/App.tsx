@@ -17,6 +17,8 @@ import { Canvas, WorkflowNav, type StepView } from './components/Canvas';
 import { ClarifyCard, ContextBar, ExplainPanel, SimulatorPanel, TrayPanel, type Accent, type SimState, type Theme } from './components/Panels';
 import { Icon, LogoMark } from './components/Icons';
 import { META } from './engine/catalog';
+import { dataStart } from './widgets/registry';
+import { dateOf } from './data/query';
 
 const THEME_KEY = 'webmorph.theme';
 /** First visit follows the OS preference; an explicit choice is remembered. */
@@ -185,6 +187,14 @@ export default function App() {
     morph(() => setSession({ ...session, entities: { ...session.entities, scope, urgency, timeExplicit, compare, mentions, focus } }));
   };
 
+  const widen = useCallback((keys: (keyof Scope)[]) => {
+    morph(() => setSession((s) => {
+      const scope = { ...s.entities.scope };
+      keys.forEach((k) => { delete scope[k]; });
+      return { ...s, entities: { ...s.entities, scope, compare: undefined, mentions: s.entities.mentions.filter((m) => !keys.includes(m.key as keyof Scope)) } };
+    }));
+  }, [morph]);
+
   const refine = useCallback((patch: Partial<Scope>) => {
     morph(() => setSession((s) => {
       const mentions = [...s.entities.mentions];
@@ -230,7 +240,11 @@ export default function App() {
   const critical = db.events.find((e) => e.severity === 'critical' && db.now - e.ts < 4 * 3_600_000);
   const kestrelOk = db.gateways.every((g) => g.status === 'healthy');
 
-  const widgetProps = { db, scope: plan.scope, intent: session.intent, entities: session.entities, refine, completeStage, goIntent };
+  const widgetProps = { db, scope: plan.scope, intent: session.intent, entities: session.entities, refine, completeStage, goIntent, widen };
+  // Long windows ("last year") reach past the demo data: say so instead of drawing empty months.
+  const firstTx = dataStart(db);
+  const notices = plan.scope.from !== undefined && plan.scope.from < firstTx - 3_600_000
+    ? [`Demo data starts ${dateOf(firstTx)} — “${plan.scope.timeLabel}” shows the ${Math.round((db.now - firstTx) / 86_400_000)} days available`] : [];
   const simulated = sim.device !== 'auto' && sim.device !== env.device;
   const classes = [
     'app', `density-${plan.density}`, `device-${ctx.device}`, `urgency-${plan.urgency}`,
@@ -285,7 +299,7 @@ export default function App() {
       )}
 
       <ContextBar plan={plan} entities={session.entities} confidence={session.result?.intent === session.intent ? session.result.confidence : session.query ? -1 : null}
-        onRemoveMention={removeMention} onExplain={() => setPanel('explain')} onHome={() => goIntent('overview', '')}
+        notices={notices} onRemoveMention={removeMention} onExplain={() => setPanel('explain')} onHome={() => goIntent('overview', '')}
         onRate={rateCurrentLayout} rated={layoutRated} />
 
       {plan.navigation === 'stepper-top' && <WorkflowNav plan={plan} activeStage={session.stage} completed={session.completed} setStage={goStage} position="top" stepView={stepView} setStepView={setStepView} />}

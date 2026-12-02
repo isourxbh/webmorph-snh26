@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { BrandMark, BrandName, Icon } from '../components/Icons';
 import { healthColor } from './palette';
+import { extraRows, useGrow } from './space';
 
 export type Tone = 'neutral' | 'good' | 'bad' | 'warn' | 'accent';
 
@@ -152,10 +153,11 @@ export function LineChart({ values, labels, tips, format = (v) => v.toFixed(0), 
   const gid = useId().replace(/:/g, '');
   const [hover, setHover] = useState<number | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const grow = useGrow();
   if (text || values.length < 2) {
     return <DataTable caption={title} columns={['Time', 'Value']} rows={values.map((v, i) => [tips?.[i] ?? labels[i], format(v)])} maxRows={12} />;
   }
-  const W = 600, H = height, PX = 2, PT = 10, PB = 4;
+  const W = 600, H = height + grow, PX = 2, PT = 10, PB = 4;
   const peak = Math.max(...values);
   const max = peak > 0 ? peak * 1.15 : 1;
   const n = values.length;
@@ -178,7 +180,7 @@ export function LineChart({ values, labels, tips, format = (v) => v.toFixed(0), 
   const hy = hover !== null ? (y(values[hover]) / H) * 100 : 0;
 
   return (
-    <figure className="linechart" style={{ '--series': color } as CSSProperties}>
+    <figure className="linechart" data-grow style={{ '--series': color } as CSSProperties}>
       <div className="chart-meta">
         <span className="muted small">peak <span className="num">{format(peak)}</span></span>
         <span className="small">now <strong className="num">{format(last)}</strong></span>
@@ -251,11 +253,13 @@ export function DonutChart({ slices, title, centerValue, centerLabel, format = (
   const [locked, setLocked] = useState<string | null>(null);
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
   const figRef = useRef<HTMLElement>(null);
+  const grow = useGrow();
   const sum = slices.reduce((s, x) => s + x.value, 0) || 1;
   if (text || !slices.length) {
     return <DataTable caption={title} columns={['Segment', valueHeader, 'Share']} rows={slices.map((s) => [s.label, format(s.value), pctText(s.value / sum)])} />;
   }
   const R = 84, r = 57;
+  size = Math.round(size + Math.min(grow, 150) * 0.6);
   let acc = 0;
   const arcs = slices.map((s) => {
     const a0 = (acc / sum) * Math.PI * 2;
@@ -277,7 +281,7 @@ export function DonutChart({ slices, title, centerValue, centerLabel, format = (
   const value = (a: DonutSlice, label: string) => a.rows.find((r) => r.label === label)?.value ?? '';
 
   return (
-    <figure ref={figRef} className="donut viz" aria-label={`${title}: ${arcs.map((a) => `${a.label} ${pctText(a.value / sum)}`).join(', ')}`}>
+    <figure ref={figRef} className="donut viz" data-grow style={{ '--ds': `${size}px`, minHeight: 220 + Math.min(grow, 150) * 0.6 } as CSSProperties} aria-label={`${title}: ${arcs.map((a) => `${a.label} ${pctText(a.value / sum)}`).join(', ')}`}>
       <div className="donut-plot" style={{ width: size, height: size }} onPointerLeave={leave}>
         <svg viewBox="-100 -100 200 200" width={size} height={size} aria-hidden>
           {arcs.map((a) => {
@@ -336,6 +340,7 @@ export function VerticalBarChart({ items, title, valueHeader = 'Value', text, he
 }) {
   const [hover, setHover] = useState<{ key: string; x: number; y: number; w: number } | null>(null);
   const plotRef = useRef<HTMLDivElement>(null);
+  height += useGrow();
   if (text || !items.length) return <DataTable caption={title} columns={['Segment', valueHeader]} rows={items.map((i) => [i.label, i.display])} />;
   const max = Math.max(...items.map((i) => i.value)) || 1;
   const show = (key: string, el: HTMLElement) => {
@@ -346,7 +351,7 @@ export function VerticalBarChart({ items, title, valueHeader = 'Value', text, he
   const item = hover && items.find((i) => i.key === hover.key);
   const plotW = plotRef.current?.clientWidth ?? 0;
   return (
-    <figure className="vbar viz" aria-label={`${title}: ${items.map((i) => `${i.label} ${i.display}`).join(', ')}`}>
+    <figure className="vbar viz" data-grow aria-label={`${title}: ${items.map((i) => `${i.label} ${i.display}`).join(', ')}`}>
       <div ref={plotRef} className="vbar-plot" style={{ height }} onPointerLeave={() => setHover(null)}>
         <div className="vbar-grid" aria-hidden><span /><span /><span /><span /></div>
         {items.map((i) => {
@@ -410,11 +415,14 @@ export function DataTable({ columns, rows, maxRows, caption, onRow }: {
   columns: string[]; rows: ReactNode[][]; maxRows?: number; caption?: string; onRow?: (i: number) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  // In a short step the table fills the free space with more rows before asking you to expand.
+  const grow = useGrow();
+  if (maxRows) maxRows += extraRows(grow);
   const collapsible = !!maxRows && rows.length > maxRows;
   const shown = collapsible && !expanded ? rows.slice(0, maxRows) : rows;
   const hidden = collapsible ? rows.length - maxRows! : 0;
   return (
-    <div className="table-wrap">
+    <div className="table-wrap" {...(maxRows && rows.length > maxRows - extraRows(grow) ? { 'data-grow': '' } : {})}>
       <table>
         {caption && <caption className="sr-only">{caption}</caption>}
         <thead><tr>{columns.map((c, i) => <th key={c + i} scope="col">{c}</th>)}</tr></thead>

@@ -28,6 +28,7 @@ export function ExplainPanel({ result, plan, ctx, onClose }: { result: IntentRes
   const placed: [string, PlannedWidget][] = [
     ...plan.stages.flatMap((s) => s.widgets.map((w) => [s.label, w] as [string, PlannedWidget])),
     ...plan.supporting.map((w) => ['Supporting', w] as [string, PlannedWidget]),
+    ...plan.pinned.map((w) => ['Pinned (main canvas)', w] as [string, PlannedWidget]),
     ...plan.tray.map((w) => [w.hiddenBy === 'user' ? 'Hidden by you' : 'Auto-hidden', w] as [string, PlannedWidget]),
   ];
   return (
@@ -184,8 +185,8 @@ export function ClarifyCard({ query, result, onPick, onDismiss, reason }: {
   );
 }
 
-export function ContextBar({ plan, entities, confidence, onRemoveMention, onExplain, onHome, onRate, rated }: {
-  plan: LayoutPlan; entities: Entities; confidence: number | null;
+export function ContextBar({ plan, entities, confidence, notices = [], onRemoveMention, onExplain, onHome, onRate, rated }: {
+  plan: LayoutPlan; entities: Entities; confidence: number | null; notices?: string[];
   onRemoveMention: (i: number) => void; onExplain: () => void; onHome: () => void;
   onRate: (v: 1 | -1, reason?: 'cluttered' | 'missing' | 'wrong-task') => void; rated: 1 | -1 | 0;
 }) {
@@ -203,7 +204,7 @@ export function ContextBar({ plan, entities, confidence, onRemoveMention, onExpl
             ))}
             {confidence !== null && <span className="small muted">{confidence < 0 ? 'task chosen by you' : `intent confidence ${(confidence * 100).toFixed(0)}%`}</span>}
           </div>
-          {entities.ignored?.map((n) => <div key={n.term} className="ctx-notice" role="note"><Icon name="info" size={14} /> {n.note}</div>)}
+          {[...(entities.ignored?.map((n) => n.note) ?? []), ...notices].map((n) => <div key={n} className="ctx-notice" role="note"><Icon name="info" size={14} /> {n}</div>)}
         </div>
       </div>
       <div className="ctx-actions">

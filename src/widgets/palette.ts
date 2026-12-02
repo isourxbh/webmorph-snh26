@@ -3,7 +3,7 @@
  * switchable to Emerald or Indigo in Context), defined per theme in global.css as --t1…--t6.
  * Adjacent shades alternate light/deep so neighbouring slices and columns stay distinct,
  * and every chart also carries a legend or direct labels, so identity is never colour alone.
- * Emerald (--good) and rose (--bad) are reserved for status: healthy vs failing.
+ * Status stays in the same family: healthy is neutral, warnings pale accent, failures vivid accent.
  */
 const TONES = ['var(--t1)', 'var(--t2)', 'var(--t3)', 'var(--t4)', 'var(--t5)', 'var(--t6)'];
 export const tone = (i: number) => TONES[((i % TONES.length) + TONES.length) % TONES.length];
@@ -20,11 +20,12 @@ export const OTHER = 'var(--c-slate)';
 /** Tone for a segment: fixed for methods / regions / gateways, by rank otherwise (merchants). */
 export const seriesColor = (key: string, rank = 0) => tone(ORDER[key] ?? rank);
 
-/** Health colour for a success rate: emerald ≥ 95 %, amber 85–94.9 %, rose below. */
-export const healthColor = (rate: number) => (rate >= 0.95 ? 'var(--good)' : rate >= 0.85 ? 'var(--warn)' : 'var(--bad)');
+/** Gauge colour by health, all in the accent family: quiet when healthy, full accent when degraded, vivid when failing. */
+export const healthColor = (rate: number) =>
+  rate >= 0.95 ? 'color-mix(in srgb, var(--accent-fill) 55%, var(--muted))' : rate >= 0.85 ? 'var(--accent-fill)' : 'var(--bad)';
 
-/** Error codes are failures, so they stay in rose: strongest for the most frequent, fading down the ranking. */
+/** Ranked error codes: vivid accent for the most frequent, fading toward the surface down the ranking. */
 export const severityColor = (rank: number, count: number) => {
   const t = count <= 1 ? 0 : rank / (count - 1);
-  return `color-mix(in oklch, var(--c-rose) ${Math.round(100 - t * 52)}%, var(--surface))`;
+  return `color-mix(in oklch, var(--bad) ${Math.round(100 - t * 55)}%, var(--surface))`;
 };

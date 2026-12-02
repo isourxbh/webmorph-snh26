@@ -10,6 +10,7 @@ import type { Variant } from '../engine/planner';
 import { BarList, DataTable, DonutChart, Empty, HatchBar, Kpi, KpiRow, LineChart, Pill, RadialGauge, RowFills, VerticalBarChart, type DonutSlice, type TipRow, type Tone } from './primitives';
 import { BrandMark, BrandName, Icon } from '../components/Icons';
 import { OTHER, seriesColor, severityColor } from './palette';
+import { extraRows, useGrow } from './space';
 
 export interface WidgetProps {
   db: Database;
@@ -21,6 +22,8 @@ export interface WidgetProps {
   refine: (patch: Partial<Scope>) => void;
   completeStage: (stageId: string) => void;
   goIntent: (intent: IntentId, query: string) => void;
+  /** Drop filters (e.g. when they hide everything): removes the scope keys and their chips. */
+  widen: (keys: (keyof Scope)[]) => void;
 }
 
 const DAY = 86_400_000;
@@ -49,8 +52,11 @@ const segRows = (g: Pick<Group, 'volume' | 'count' | 'successRate' | 'revenue'>,
   { label: 'Success rate', value: pct(g.successRate) },
 ];
 
-function windowSeries(tx: Transaction[], scope: Scope, now: number) {
-  const from = scope.from ?? now - 7 * DAY;
+/** Oldest payment in the demo data: long windows ("last year") are drawn from here, not as empty buckets. */
+export const dataStart = (db: Database) => db.transactions[db.transactions.length - 1]?.ts ?? db.now - 14 * DAY;
+
+function windowSeries(tx: Transaction[], scope: Scope, now: number, start = 0) {
+  const from = Math.max(scope.from ?? now - 7 * DAY, start);
   const to = scope.to ?? now;
   const hourly = to - from <= 1.5 * DAY;
   // Whole buckets only: a window a few seconds past N buckets must not grow a near-empty extra one.
@@ -169,13 +175,13 @@ const kpiRisk: W = ({ db, scope }) => {
 
 const volumeTrend: W = ({ db, scope, variant }) => {
   const tx = useScoped(db, scope);
-  const { s, labels, tips } = windowSeries(tx, scope, db.now);
+  const { s, labels, tips } = windowSeries(tx, scope, db.now, dataStart(db));
   return <LineChart title="Volume" values={s.map((b) => b.volume)} labels={labels} tips={tips} format={inr} color="var(--accent-fill)" text={variant === 'text'} height={variant === 'compact' ? 90 : 150} />;
 };
 
 const failureTrend: W = ({ db, scope, variant }) => {
   const tx = useScoped(db, scope);
-  const { s, labels, tips } = windowSeries(tx, scope, db.now);
+  const { s, labels, tips } = windowSeries(tx, scope, db.now, dataStart(db));
   const { onset } = useRootCause(db, scope);
   const idx = onset ? s.findIndex((b, i) => onset >= b.t && (i === s.length - 1 || onset < s[i + 1].t)) : -1;
   return <LineChart title="Failure rate" values={s.map((b) => b.failRate)} labels={labels} tips={tips} format={(v) => pct(v)} color="var(--bad)" text={variant === 'text'}
@@ -211,9 +217,9 @@ const gatewayStatus: W = ({ db, scope, variant }) => {
         <div key={g.name} className={`gateway lift tone-${statusTone[g.status]}`}>
           <div className="gateway-head"><BrandName name={g.name} size={20} /><StatusPill s={g.status} /></div>
           <div className="gateway-body">
-            <RadialGauge value={s.successRate} size={66} thickness={10} display={pct(s.successRate)} label="success" />
+            <RadialGauge value={s.count ? s.successRate : 0} size={66} thickness={10} display={s.count ? pct(s.successRate) : '—'} label={s.count ? 'success' : 'no traffic'} />
             <dl className="gateway-metrics">
-              <div><dt>Latency</dt><dd className="num">{Math.round(s.avgLatency)} ms</dd></div>
+              <div><dt>Latency</dt><dd className="num">{s.count ? `${Math.round(s.avgLatency)} ms` : '—'}</dd></div>
               <div><dt>Card share</dt><dd className="num">{pct(g.routingShare, 0)}</dd></div>
               <div><dt>Payments</dt><dd className="num">{s.count.toLocaleString('en-IN')}</dd></div>
             </dl>
@@ -280,9 +286,11 @@ const EVENT_FOCUS: Partial<Record<IntentId, RegExp>> = {
 const alertsFeed: W = ({ db, intent, scope, variant }) => {
   const from = Math.min(scope.from ?? db.now - DAY, db.now - DAY);
   const focus = EVENT_FOCUS[intent];
-  const list = db.events.filter((e) => (focus ? focus.test(`${e.title} ${e.detail} ${e.source}`) : e.ts >= from)).slice(0, variant === 'compact' ? 4 : 7);
+  const grow = useGrow();
+  const all = db.events.filter((e) => (focus ? focus.test(`${e.title} ${e.detail} ${e.source}`) : e.ts >= from));
+  const list = all.slice(0, (variant === 'compact' ? 4 : 7) + extraRows(grow, 64));
   return (
-    <ol className="timeline">
+    <ol className="timeline" {...(all.length > list.length - extraRows(grow, 64) ? { 'data-grow': '' } : {})}>
       {list.map((e) => (
         <li key={e.id} className={`sev-${e.severity}`}>
           <div className="tl-time">{ago(e.ts, Date.now())}</div>
@@ -610,9 +618,32 @@ function suspicious(db: Database, scope: Scope) {
   })).filter((c) => c.attempts >= 3).sort((a, b) => b.attempts - a.attempts);
 }
 
-const riskClusters: W = ({ db, scope }) => {
+/** Filters that can hide results, with a readable description of what is active. */
+const NARROWING: (keyof Scope)[] = ['methods', 'regions', 'gateways', 'banks', 'merchants', 'minAmount', 'maxAmount'];
+const activeFilters = (scope: Scope) => NARROWING.filter((k) => scope[k] !== undefined && (!Array.isArray(scope[k]) || (scope[k] as unknown[]).length));
+const filterText = (scope: Scope) => activeFilters(scope).map((k) => Array.isArray(scope[k]) ? (scope[k] as string[]).join(' / ') : k === 'minAmount' ? `≥ ${inr(scope.minAmount!)}` : `≤ ${inr(scope.maxAmount!)}`).join(', ');
+
+/** A compact empty state that says what your filters hid and offers to widen them, instead of a big blank card. */
+function FilteredEmpty({ what, outside, scope, widen }: { what: string; outside: ReactNode; scope: Scope; widen: WidgetProps['widen'] }) {
+  return (
+    <div className="empty-filtered">
+      <Icon name="info" size={14} />
+      <div className="grow">
+        <strong>No {what} for {filterText(scope)}.</strong> <span className="muted">{outside}</span>
+      </div>
+      <button className="btn ghost sm" onClick={() => widen(activeFilters(scope))}>Show all</button>
+    </div>
+  );
+}
+
+const riskClusters: W = ({ db, scope, widen }) => {
   const list = suspicious(db, scope);
-  if (!list.length) return <Empty>No suspicious clusters.</Empty>;
+  if (!list.length) {
+    const outside = activeFilters(scope).length ? suspicious(db, Object.fromEntries(Object.entries(scope).filter(([k]) => !NARROWING.includes(k as keyof Scope)))) : [];
+    if (outside.length) return <FilteredEmpty what="suspicious clusters" scope={scope} widen={widen}
+      outside={<>{outside.length} outside your filter: {outside.map((c) => `${c.customer} (${[...new Set(c.merchants)].join(', ')})`).join('; ')}.</>} />;
+    return <Empty>No suspicious clusters right now.</Empty>;
+  }
   return (
     <ul className="cards">
       {list.map((c) => (
@@ -625,7 +656,7 @@ const riskClusters: W = ({ db, scope }) => {
   );
 };
 
-const fraudActions: W = ({ db, scope, completeStage }) => {
+const fraudActions: W = ({ db, scope, completeStage, widen }) => {
   const list = suspicious(db, scope);
   const [allowed, setAllowed] = useState<string[]>([]);
   const pending = list.filter((c) => !db.blockedCustomers.includes(c.customer) && !allowed.includes(c.customer));
@@ -643,7 +674,9 @@ const fraudActions: W = ({ db, scope, completeStage }) => {
           </div>
         );
       })}
-      {!pending.length && <div className="callout tone-good">All suspicious customers reviewed.</div>}
+      {!pending.length && (list.length || !activeFilters(scope).length
+        ? <div className="callout tone-good">All suspicious customers reviewed.</div>
+        : <FilteredEmpty what="customers to review" scope={scope} widen={widen} outside="Your filters leave nothing to decide here." />)}
     </div>
   );
 };

@@ -57,34 +57,64 @@ export function parseTime(text: string, now: number): { from: number; to: number
   return r && r.to === now ? { ...r, live: true, ...(/^last/i.test(r.label) ? { rolling: true } : {}) } : r;
 }
 
+const NUM_WORDS: Record<string, number> = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, ten: 10, twelve: 12, few: 3, couple: 2 };
+const UNIT_MS = { min: 60_000, hour: HOUR, day: DAY, week: 7 * DAY, fortnight: 14 * DAY, month: 30 * DAY, quarter: 91 * DAY, year: 365 * DAY } as const;
+type Unit = keyof typeof UNIT_MS;
+const unitOf = (u: string): Unit =>
+  u.startsWith('min') ? 'min' : /^(h|hr|hour)/.test(u) ? 'hour' : /^(d|day)/.test(u) ? 'day' : /^(w|wk|week)/.test(u) ? 'week'
+    : u.startsWith('fortnight') ? 'fortnight' : /^(mo|month)/.test(u) ? 'month' : /^(q|quarter)/.test(u) ? 'quarter' : 'year';
+
+/** Rolling-window label: "Last 24h", "Last 7 days", "Last 30 days", "Last 3 months", "Last 12 months"… */
+function rollingLabel(n: number, unit: Unit): string {
+  switch (unit) {
+    case 'min': return `Last ${n} min`;
+    case 'hour': return `Last ${n}h`;
+    case 'day': return n === 1 ? 'Last 24h' : `Last ${n} ${DAY_NAMES(n)}`;
+    case 'week': return n === 1 ? 'Last 7 days' : `Last ${n} weeks`;
+    case 'fortnight': return 'Last 14 days';
+    case 'month': return n === 1 ? 'Last 30 days' : `Last ${n} months`;
+    case 'quarter': return n === 1 ? 'Last 3 months' : `Last ${n * 3} months`;
+    case 'year': return n === 1 ? 'Last 12 months' : `Last ${n} years`;
+  }
+}
+
 function parseTimeRaw(text: string, now: number): { from: number; to: number; label: string } | undefined {
-  const t = normalise(text);
+  // "lastday" / "lastweek" / "pastmonth" / "last-year" read like their spaced forms.
+  const t = normalise(text).replace(/\b(last|past|previous|prior|this)[-\s]?(day|week|month|year|quarter|fortnight)(s?)\b/g, '$1 $2$3');
   const sod = startOfDay(now);
   if (/\byesterday\b/.test(t)) return { from: sod - DAY, to: sod - 1, label: 'Yesterday' };
   if (/\b(this morning|since morning)\b/.test(t)) return { from: sod + 6 * HOUR, to: now, label: 'Since 6 AM' };
   if (/\btoday\b|\btonight\b/.test(t)) return todayWindow(now);
-  if (/\bthis week\b/.test(t)) {
+  if (/\bthis week\b|\bwtd\b/.test(t)) {
     const d = new Date(sod);
     const back = (d.getDay() + 6) % 7; // Monday start
     return { from: sod - back * DAY, to: now, label: 'This week' };
   }
-  if (/\bthis month\b/.test(t)) {
+  if (/\bthis month\b|\bmtd\b|\bmonth to date\b/.test(t)) {
     const d = new Date(now); d.setDate(1); d.setHours(0, 0, 0, 0);
     return { from: d.getTime(), to: now, label: 'This month' };
   }
-  if (/\blast month\b/.test(t)) {
+  if (/\bthis year\b|\bytd\b|\byear to date\b/.test(t)) {
+    const d = new Date(now); d.setMonth(0, 1); d.setHours(0, 0, 0, 0);
+    return { from: d.getTime(), to: now, label: 'This year' };
+  }
+  if (/\b(last|previous|prior) calendar month\b/.test(t)) {
     const end = new Date(now); end.setDate(1); end.setHours(0, 0, 0, 0);
     const start = new Date(end); start.setMonth(start.getMonth() - 1);
-    return { from: start.getTime(), to: end.getTime() - 1, label: 'Last month' };
+    return { from: start.getTime(), to: end.getTime() - 1, label: start.toLocaleDateString([], { month: 'long', year: 'numeric' }) };
   }
-  const m = t.match(/\b(?:last|past|previous)\s+(\d+|a|an|one|two|three|few)?\s*(minute|min|hour|hr|day|week|fortnight)s?\b/);
+  // "last 3 days", "past week", "previous quarter", "last year", "last couple of hours"…
+  const m = t.match(/\b(?:last|past|previous|prior)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|ten|twelve|few|couple)\s+(?:of\s+)?)?(minute|min|hour|hr|day|week|fortnight|month|quarter|year)s?\b/);
   if (m) {
-    const words: Record<string, number> = { a: 1, an: 1, one: 1, two: 2, three: 3, few: 3 };
-    const n = m[1] ? (words[m[1]] ?? parseInt(m[1], 10)) : 1;
-    const unit = m[2];
-    const ms = unit.startsWith('min') ? 60_000 : unit.startsWith('h') ? HOUR : unit === 'day' ? DAY : unit === 'fortnight' ? 14 * DAY : 7 * DAY;
-    const label = unit.startsWith('min') ? `Last ${n} min` : unit.startsWith('h') ? `Last ${n}h` : unit === 'day' ? `Last ${n} ${DAY_NAMES(n)}` : unit === 'fortnight' ? 'Last 14 days' : n === 1 ? 'Last 7 days' : `Last ${n} weeks`;
-    return { from: now - n * ms, to: now, label };
+    const n = m[1] ? (NUM_WORDS[m[1]] ?? parseInt(m[1], 10)) : 1;
+    const unit = unitOf(m[2]);
+    return { from: now - n * UNIT_MS[unit], to: now, label: rollingLabel(n, unit) };
+  }
+  // Short forms: "24h", "7d", "2w", "3mo".
+  const short = t.match(/\b(\d+)\s?(h|hrs?|d|w|wks?|mo|mos)\b/);
+  if (short) {
+    const n = parseInt(short[1], 10), unit = unitOf(short[2]);
+    return { from: now - n * UNIT_MS[unit], to: now, label: rollingLabel(n, unit) };
   }
   const since = t.match(/\bsince (\d{1,2})\s*(am|pm)?\b/);
   if (since) {

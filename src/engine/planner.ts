@@ -43,6 +43,8 @@ export interface LayoutPlan {
   mode: 'dashboard' | 'workflow' | 'custom';
   stages: PlannedStage[];
   supporting: PlannedWidget[];
+  /** Widgets you pinned or brought back for this task: placed in the main canvas, never stacked in the rail. */
+  pinned: PlannedWidget[];
   tray: PlannedWidget[];
   columns: number;
   density: Density;
@@ -215,6 +217,7 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
 
   let stages: PlannedStage[] = [];
   let supporting: PlannedWidget[] = [];
+  let pinned: PlannedWidget[] = [];
   const tray: PlannedWidget[] = [];
 
   if (mode === 'custom') {
@@ -262,7 +265,9 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
       decisions.push('Urgent: moved the action step first and kept only the key widget of each other step');
     }
 
-    const inStages = new Set(stages.flatMap((s) => s.widgets.flatMap((w) => [w.id, ...(SUBSUMES[w.id] ?? [])])));
+    // Single KPIs a summary strip already shows are skipped, unless you pinned or brought them back.
+    const pinnedIds = new Set(learned.pinned[intent] ?? []);
+    const inStages = new Set(stages.flatMap((s) => s.widgets.flatMap((w) => [w.id, ...(SUBSUMES[w.id] ?? []).filter((id) => !pinnedIds.has(id))])));
     const candidates = CATALOG.filter((w) => !inStages.has(w.id) && !tray.some((t) => t.id === w.id) && !def.stages.some((s) => s.widgets.includes(w.id)))
       .map((w) => make(w.id, false, false))
       .filter((w) => !hidden.has(w.id))
@@ -274,14 +279,15 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
     if (ctx.device === 'mobile') cap = 0;
     if (ctx.a11y.largeText) cap = Math.max(0, cap - 1);
     if (urgency === 2) cap = 0; else if (urgency === 1) cap = Math.min(cap, 2);
-    const pinnedSupport = candidates.filter((w) => w.pinned);
-    supporting = [...pinnedSupport, ...candidates.filter((w) => !w.pinned && w.score > 8).slice(0, Math.max(0, cap - pinnedSupport.length))];
+    pinned = packPinned(candidates.filter((w) => w.pinned).map((w) => ({ ...w, variant: variantFor(w.kind, ctx) })), cols);
+    supporting = candidates.filter((w) => !w.pinned && w.score > 8).slice(0, cap);
     const why = cap === 0
       ? (ctx.device === 'mobile' ? 'No side panel on a small screen' : urgency === 2 ? 'Side panel removed for an urgent request' : 'Side panel turned off by your feedback')
       : `Not needed by any step; ranked below the ${supporting.length} supporting widgets`;
-    candidates.filter((w) => !supporting.includes(w)).forEach((w) => tray.push(auto(w, why)));
+    candidates.filter((w) => !supporting.includes(w) && !w.pinned).forEach((w) => tray.push(auto(w, why)));
+    if (pinned.length) decisions.push(`Placed ${pinned.length} widget${pinned.length > 1 ? 's' : ''} you pinned or brought back in the main canvas, below the current step`);
     stages.flatMap((st) => st.widgets.flatMap((w) => SUBSUMES[w.id] ?? []))
-      .filter((id) => META[id] && !tray.some((t) => t.id === id) && !stages.some((st) => st.widgets.some((w) => w.id === id)))
+      .filter((id) => META[id] && !pinnedIds.has(id) && !tray.some((t) => t.id === id) && !stages.some((st) => st.widgets.some((w) => w.id === id)))
       .forEach((id) => tray.push(auto(make(id, false, false), 'Already shown in this step’s summary strip')));
     decisions.push(supporting.length
       ? `Kept ${supporting.length} supporting widgets ranked by relevance; ${tray.length} others moved to the tray`
@@ -316,7 +322,7 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
     .filter(Boolean).join(' · ');
 
   return {
-    intent, label: def.label, verb: def.verb, icon: def.icon, mode, stages, supporting, tray,
+    intent, label: def.label, verb: def.verb, icon: def.icon, mode, stages, supporting, pinned, tray,
     columns: cols, density, urgency, navigation, oneStageAtATime, scope, headline, decisions,
   };
 }
@@ -363,4 +369,27 @@ function planCustom(entities: Entities, cols: number, hidden: Set<string>, make:
     : 'Built a custom workspace from the best-matching widgets');
   decisions.push(`Scored all ${CATALOG.length} widgets against your words and filters; kept the ${pick.length} best and packed them into a bento grid`);
   return [{ id: 'custom', label: 'Workspace', hint: '', actionable: false, widgets: fillRows(ordered, cols) }];
+}
+
+/**
+ * Packs widgets you brought back: KPIs share rows (up to four), a lone KPI sits beside the first
+ * other card instead of stretching, and the rest pair up in halves (an odd one out takes the full row).
+ */
+export function packPinned(ws: PlannedWidget[], cols: number): PlannedWidget[] {
+  const kpis = ws.filter((w) => w.kind === 'kpi'), rest = ws.filter((w) => w.kind !== 'kpi');
+  const out: PlannedWidget[] = [];
+  const per = cols === 1 ? 1 : 4;
+  let i = 0;
+  while (kpis.length - i >= 2 || (cols === 1 && i < kpis.length)) {
+    const chunk = kpis.slice(i, i + Math.min(per, kpis.length - i === per + 1 ? per - 1 : per));
+    chunk.forEach((w) => out.push({ ...w, span: 1, half: false, share: cols === 1 ? undefined : 1 / chunk.length }));
+    i += chunk.length;
+  }
+  if (i < kpis.length) {
+    out.push({ ...kpis[i], span: 1, half: false, share: undefined });
+    const partner = rest.shift();
+    if (partner) out.push({ ...partner, span: Math.max(1, cols - 1), half: false });
+  }
+  rest.forEach((w, j) => out.push({ ...w, span: cols, half: cols >= 3 && !(rest.length % 2 === 1 && j === rest.length - 1), share: undefined }));
+  return out;
 }

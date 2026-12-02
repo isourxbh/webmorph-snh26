@@ -1,0 +1,12 @@
+import { createContext, useContext } from 'react';
+
+/**
+ * Extra height (px) each growable row may use so a short step fills the screen.
+ * Canvas measures the free space after layout and provides it; charts get taller,
+ * tables show more rows and timelines show more events. Outside step view it is 0.
+ */
+export const GrowContext = createContext(0);
+export const useGrow = () => useContext(GrowContext);
+
+/** Rows a table or list can add for a given amount of extra height. */
+export const extraRows = (grow: number, rowHeight = 40) => Math.max(0, Math.floor(grow / rowHeight));

@@ -89,6 +89,11 @@ describe('entity extraction', () => {
     expect(parseTime('in the last 3 days', NOW)).toMatchObject({ from: NOW - 3 * 86_400_000, label: 'Last 3 days' });
     expect(parseTime('past 2 hours', NOW)?.label).toBe('Last 2h');
     expect(parseTime('no time here', NOW)).toBeUndefined();
+    // Every phrasing of the window is honoured, never silently replaced by the task's default week.
+    for (const [q, label] of [['revenue trends for last day', 'Last 24h'], ['revenue trends for lastday', 'Last 24h'], ['revenue lastweek', 'Last 7 days'],
+      ['revenue last month', 'Last 30 days'], ['revenue last year', 'Last 12 months'], ['previous quarter', 'Last 3 months'], ['revenue 7d', 'Last 7 days'],
+      ['past 24h', 'Last 24h'], ['this year', 'This year'], ['last couple of days', 'Last 2 days']] as const) expect(parseTime(q, NOW)?.label).toBe(label);
+    expect(parseTime('revenue over 5k', NOW)).toBeUndefined();
     const early = new Date('2026-12-03T01:00:00').getTime();
     expect(parseTime('today', early)).toMatchObject({ from: early - 86_400_000, label: 'Last 24h' });
   });
@@ -210,7 +215,8 @@ describe('layout planner', () => {
     l = setHidden(l, 'investigate_failures', 'error_codes', true);
     l = rateLayout(l, 'investigate_failures', -1, 'cluttered', 5);
     const p = plan('investigate failed payments', {}, l);
-    expect(p.supporting[0].id).toBe('kpi_revenue');
+    expect(p.pinned[0].id).toBe('kpi_revenue'); // brought-back widgets go to the main canvas, not the rail
+    expect(p.supporting.some((w) => w.id === 'kpi_revenue')).toBe(false);
     expect(p.stages.flatMap((s) => s.widgets).some((w) => w.id === 'error_codes')).toBe(false);
     expect(p.tray.some((w) => w.id === 'error_codes')).toBe(true);
     expect(p.supporting.length).toBeLessThanOrEqual(3);
@@ -250,6 +256,16 @@ describe('layout planner', () => {
       expect(first.kind === 'kpi' && first.span > 1 && !/summary/.test(first.id)).toBe(false);
     }
     expect(plan('review open chargebacks').stages[0].widgets[0].id).toBe('dispute_summary');
+  });
+
+  it('places brought-back widgets in the main canvas, even ones a summary strip covers', () => {
+    const l = togglePin(togglePin(emptyLearned(), 'review_fraud', 'kpi_risk'), 'review_fraud', 'top_merchants');
+    const p = plan('any suspicious card testing', {}, l);
+    expect(p.pinned.map((w) => w.id).sort()).toEqual(['kpi_risk', 'top_merchants']);
+    expect(p.tray.some((w) => w.id === 'kpi_risk' || w.id === 'top_merchants')).toBe(false);
+    expect(p.supporting.some((w) => w.pinned)).toBe(false);
+    // packed like everything else: the lone KPI shares its row with the other card instead of stretching
+    expect(p.pinned.map((w) => [w.id, w.span])).toEqual([['kpi_risk', 1], ['top_merchants', 2]]);
   });
 
   it('balances sparse steps: merchant profile pairs with latest activity; step view caps the rail at 3', () => {
