@@ -267,6 +267,12 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 .banner.tone-accent { background: color-mix(in srgb, var(--accent) var(--tint), var(--surface)); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
 .clarify { background: color-mix(in srgb, var(--warn) var(--tint), var(--surface)); border-color: color-mix(in srgb, var(--warn) 35%, transparent); align-items: flex-start; }
 .clarify .chips { margin-top: 8px; }
+/* A focused question, or what a request needs: an icon, the sentence, its answers as chips. */
+.clarify .clarify-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); flex: none; }
+.clarify.asking, .clarify.missing { flex-wrap: nowrap; }
+.cmd-preview .cmd-say { color: var(--ink-2); flex: 1 1 260px; min-width: 0; }
+.cmd-preview .cmd-follow { color: var(--ink-2); flex: 1 1 260px; min-width: 0; }
+.cmd-preview .cmd-follow strong { color: var(--ink); font-weight: 600; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 14px; padding: 8px 8px 8px 14px; background: var(--elevated); border-radius: 10px; box-shadow: var(--shadow-pop); color: var(--ink-2); animation: rise .2s cubic-bezier(.2,.8,.2,1); }
 .device-mobile .toast { bottom: 86px; }
 @keyframes rise { from { opacity: 0; transform: translate(-50%, 8px); } }
@@ -406,6 +412,11 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 .crosshair { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line-strong); pointer-events: none; }
 .chart-dot { position: absolute; width: 9px; height: 9px; border-radius: 50%; background: var(--series); box-shadow: 0 0 0 2px var(--surface); transform: translate(-50%, -50%); pointer-events: none; }
 .chart-axis { display: flex; justify-content: space-between; gap: 8px; color: var(--faint); font-size: 11.5px; margin-top: 6px; }
+/* Pointing at a line chart prints the reading here, under the plot: the axis labels make way for it. */
+.chart-axis { position: relative; }
+.chart-axis.reading > span:not(.axis-read) { visibility: hidden; }
+.chart-axis .axis-read { position: absolute; top: -1px; white-space: nowrap; color: var(--ink-2); font-size: 12px; pointer-events: none; }
+.chart-axis .axis-read strong { color: var(--ink); font-weight: 650; }
 .marker-label { color: var(--bad); font-weight: 500; }
 
 /* tables */
@@ -482,8 +493,8 @@ tr.clickable { cursor: pointer; }
 .widget.filled .gw-trend .sparkline.always, .widget.stretch .gw-trend .sparkline.always { height: calc(72px + var(--gw-spark-extra, 0px)); }
 .gw-trend:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .read-spark { position: relative; cursor: crosshair; touch-action: pan-y; }
-.spark-tip { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; font-size: 12px; padding: 3px 8px; border-radius: 6px; background: var(--ink); color: var(--surface); pointer-events: none; z-index: 2; }
-.spark-tip strong { font-weight: 650; }
+.gw-trend th .gw-at { display: block; margin-top: 2px; font-weight: 400; white-space: normal; }
+.gw-trend .gw-read { display: block; margin-top: 4px; font-size: 13px; font-weight: 600; }
 .sparkline.always svg { display: block; }
 .routing { display: flex; flex-direction: column; gap: 12px; }
 .routing-row { display: flex; align-items: center; gap: 12px; }
@@ -791,9 +802,9 @@ td .brand-name { gap: 7px; }
 .widget.filled .sparkline, .widget.stretch .sparkline { height: auto; min-height: 0; margin-top: 8px; }
 .sparkline svg { width: 100%; height: 100%; display: block; overflow: visible; }
 @container (max-height: 17px) { .sparkline svg { display: none; } }
-/* A card evened out to a taller neighbour has room by construction; the size query above can read the flexed
-   sparkline before it is stretched (and hide it), so show it outright there. */
-.widget.filled .kpi > .sparkline svg, .widget.stretch .kpi > .sparkline svg { display: block; flex: 1 1 auto; min-height: 24px; }
+/* In a card evened out to a taller neighbour the line takes exactly the height it is given (never a fixed
+   minimum that the card clips); the size query above hides it only when that is too short to read. */
+.widget.filled .kpi > .sparkline svg, .widget.stretch .kpi > .sparkline svg { flex: 1 1 auto; min-height: 0; }
 
 /* Scoped actions: preview before, receipt after. */
 .preview, .receipt { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface-2); min-width: 0; }

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { detectIntent, type IntentResult } from '../engine/detect';
 import { INTENTS, INTENT_LIST, type IntentId } from '../engine/intents';
 import type { Learned } from '../engine/adaptation';
-import { droppedMentions, entitySignature, type Entities } from '../engine/entities';
+import { droppedMentions, entitySignature } from '../engine/entities';
+import { converse, followUpLine, liveApplicable, type Turn, type View } from '../engine/converse';
 import { Icon } from './Icons';
 
 const RECENT_KEY = 'webmorph.recent.v1';
@@ -26,22 +26,22 @@ interface SpeechRecognitionLike { lang: string; interimResults: boolean; onresul
  * examples when empty) opens on focus and collapses once a task is applied. Fully keyboard operable as a
  * combobox: ↑ / ↓ pick an option, Enter runs it, Escape closes the panel.
  */
-export function CommandBar({ learned, current, currentKey, currentEntities, sync, onSubmit, onLiveApply, liveMorph, setLiveMorph }: {
+export function CommandBar({ learned, view, currentKey, sync, onSubmit, onLiveApply, liveMorph, setLiveMorph }: {
   learned: Learned;
-  current: IntentId;
+  /** What the canvas shows now: a request is read against it (follow-ups keep what they don't change). */
+  view: View;
   /** entitySignature() of what the canvas shows now; live morph fires when the typed request differs. */
   currentKey: string;
-  /** What the canvas is filtered by now: live morph never drops one of these mid-edit. */
-  currentEntities: Entities;
   /** Text set from outside (← Overview clears it; quick-start cards fill it). Applied whenever `n` changes. */
   sync: { text: string; n: number };
   onSubmit: (q: string) => void;
-  onLiveApply: (r: IntentResult) => void;
+  onLiveApply: (q: string, turn: Turn) => void;
   liveMorph: boolean;
   setLiveMorph: (v: boolean) => void;
 }) {
+  const current = view.intent;
   const [text, setText] = useState('');
-  const [preview, setPreview] = useState<IntentResult | null>(null);
+  const [turn, setTurn] = useState<Turn | null>(null);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [listening, setListening] = useState(false);
@@ -54,7 +54,7 @@ export function CommandBar({ learned, current, currentKey, currentEntities, sync
   useEffect(() => {
     if (!sync.n) return;
     setText(sync.text);
-    setPreview(null);
+    setTurn(null);
     setOpen(false);
     applied.current = sync.text.trim();
   }, [sync]);
@@ -68,27 +68,33 @@ export function CommandBar({ learned, current, currentKey, currentEntities, sync
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Real-time intent preview while typing (debounced).
+  // Real-time reading while typing (debounced), against the view on screen: "what about yesterday?" previews as
+  // a follow-up of it.
   useEffect(() => {
-    if (!text.trim()) { setPreview(null); return; }
-    const t = setTimeout(() => setPreview(detectIntent(text, learned)), 90);
+    if (!text.trim()) { setTurn(null); return; }
+    const t = setTimeout(() => setTurn(converse(text, view, learned)), 90);
     return () => clearTimeout(t);
-  }, [text, learned]);
+  }, [text, learned, view]);
+  const preview = turn?.result ?? null;
+  const ready = turn?.kind === 'apply' ? turn.result : null;
+  const live = text.trim() ? liveApplicable(text, turn) : null;
 
   // Filters the page shows that the half-typed text no longer has ("yesterd…" mid-edit): live morph keeps the
   // page as it is instead of snapping back to the default period; Enter applies the removal on purpose.
-  const dropped = preview?.intent === current ? droppedMentions(currentEntities, preview.entities) : [];
+  // (A follow-up keeps them by construction.)
+  const dropped = ready && !ready.followUp && ready.intent === current ? droppedMentions(view.entities, ready.entities) : [];
 
-  // Live morph: once the user pauses (~300 ms) and we are confident, transform the UI without pressing Enter.
-  // It fires when the task OR any filter / time window / topic changes ("last week" → "last month", "card" → "upi").
+  // Live morph: once the user pauses (~300 ms) on a finished word and the request is understood, transform the UI
+  // without pressing Enter. Questions, requests the data can't answer and half-typed words never touch the page:
+  // it keeps the last valid view until Enter.
   useEffect(() => {
-    if (!liveMorph || !preview?.intent || preview.needsClarification || preview.confidence < 0.62) return;
-    if (preview.query.trim() === applied.current) return;
-    if (preview.intent === current && entitySignature(preview.entities) === currentKey) return;
+    if (!liveMorph || !live || live.query !== text) return;
+    if (live.query.trim() === applied.current) return;
+    if (live.intent === current && entitySignature(live.entities) === currentKey) return;
     if (dropped.length) return;
-    const t = setTimeout(() => { applied.current = preview.query.trim(); onLiveApply(preview); }, 300);
+    const t = setTimeout(() => { applied.current = live.query.trim(); onLiveApply(live.query, turn!); }, 300);
     return () => clearTimeout(t);
-  }, [preview, liveMorph, current, currentKey, onLiveApply, dropped.length]);
+  }, [live, text, turn, liveMorph, current, currentKey, onLiveApply, dropped.length]);
 
   const submit = (q = text) => {
     if (!q.trim()) return;
@@ -170,7 +176,8 @@ export function CommandBar({ learned, current, currentKey, currentEntities, sync
       </form>
 
       <div id="cmd-status" className="sr-only" aria-live="polite">
-        {preview && pIntent ? `Understood as ${pIntent.label}, ${(conf * 100).toFixed(0)} percent confident${preview.needsClarification ? ', will ask to clarify' : ''}.` : ''}
+        {turn?.kind === 'ask' ? `Will ask: ${turn.question}` : turn?.kind === 'unsupported' ? `Can't show this: ${turn.message}`
+          : preview && pIntent ? `Understood as ${pIntent.label}${ready?.followUp ? `, follow-up: ${followUpLine(ready.followUp)}` : ''}, ${(conf * 100).toFixed(0)} percent confident${preview.needsClarification ? ', will ask to clarify' : ''}.` : ''}
       </div>
 
       {expanded && (
@@ -178,13 +185,20 @@ export function CommandBar({ learned, current, currentKey, currentEntities, sync
         <div id="cmd-panel" className="cmd-panel" role={text.trim() ? undefined : 'listbox'} aria-label="Command suggestions" onMouseDown={(e) => e.preventDefault()}>
           {text.trim() ? (
             <div className="cmd-preview">
-              {preview && pIntent ? (
+              {turn?.kind === 'ask' || turn?.kind === 'unsupported' ? (
+                <>
+                  <span className={`intent-pill unsure`}><Icon name={turn.kind === 'ask' ? 'help' : 'info'} size={12} /> {turn.kind === 'ask' ? 'Will ask' : 'Can’t show this'}</span>
+                  <span className="small cmd-say">{turn.kind === 'ask' ? turn.question : turn.message}</span>
+                </>
+              ) : preview && pIntent ? (
                 <>
                   <span className="muted small">Understood as</span>
                   <span className={`intent-pill ${preview.needsClarification ? 'unsure' : ''}`}><Icon name={pIntent.icon} size={12} /> {pIntent.label}</span>
                   <span className="confbar" title={`Confidence ${(conf * 100).toFixed(0)}%`}><span style={{ width: `${conf * 100}%` }} /></span>
                   <span className="small num">{(conf * 100).toFixed(0)}%</span>
-                  {preview.entities.mentions.map((m, i) => <span key={i} className="chip static">{m.label}</span>)}
+                  {ready?.followUp
+                    ? <span className="small cmd-follow"><strong>Follow-up</strong> · {followUpLine(ready.followUp)}</span>
+                    : preview.entities.mentions.map((m, i) => <span key={i} className="chip static">{m.label}</span>)}
                   {preview.entities.ignored?.map((n) => <span key={n.term} className="chip static notice" title={n.note}><Icon name="info" size={12} /> “{n.term}” not tracked</span>)}
                   {preview.repairs?.length ? <span className="small muted cmd-repairs">read {preview.repairs.map((r) => `“${r.from}” as “${r.to}”`).join(', ')}</span> : null}
                   {preview.needsClarification && <span className="small tone-warn">— not sure, I'll ask</span>}
@@ -192,7 +206,7 @@ export function CommandBar({ learned, current, currentKey, currentEntities, sync
               ) : preview ? (
                 <span className="muted small">No task recognised yet — keep typing, or pick an example.</span>
               ) : <span className="muted small">Reading…</span>}
-              <span className="cmd-hint muted small">{dropped.length ? `Enter removes ${dropped.join(', ')}` : `Enter to ${liveMorph ? 'apply now' : 'morph'}`}</span>
+              <span className="cmd-hint muted small">{turn?.kind === 'ask' ? 'Enter to ask' : turn?.kind === 'unsupported' ? 'Enter to see options' : dropped.length ? `Enter removes ${dropped.join(', ')}` : `Enter to ${liveMorph ? 'apply now' : 'morph'}`}</span>
             </div>
           ) : (
             <>

@@ -62,6 +62,7 @@ const DAY_NAMES = (n: number) => (n === 1 ? 'day' : 'days');
  */
 export function parseTime(text: string, now: number): { from: number; to: number; label: string; day?: number; live?: boolean; rolling?: boolean } | undefined {
   const r = parseTimeRaw(text, now);
+  if (r && 'future' in r) return undefined;
   // Windows that end at "now" keep sliding forward while live data streams in.
   // "Last …" windows roll (both ends move); "Today" / "This …" grow from a fixed start.
   return r && r.to === now ? { ...r, live: true, ...(/^last/i.test(r.label) ? { rolling: true } : {}) } : r;
@@ -97,13 +98,27 @@ function dayWord(tok: string): 'today' | 'yesterday' | undefined {
   return undefined;
 }
 
-function parseTimeRaw(text: string, now: number): { from: number; to: number; label: string; day?: number } | undefined {
+/** A time the request names that lies in the future ("tomorrow", "next week", "5 Dec" on 4 Dec): no data yet. */
+export function futureTime(text: string, now: number): string | undefined {
+  const r = parseTimeRaw(text, now);
+  return r && 'future' in r ? r.future : undefined;
+}
+
+type TimeHit = { from: number; to: number; label: string; day?: number };
+
+function parseTimeRaw(text: string, now: number): TimeHit | { future: string } | undefined {
   // "lastday" / "lastweek" / "pastmonth" / "last-year" read like their spaced forms; "this weeks'" like "this week".
   const t = normalise(text)
     .replace(/\b(last|past|previous|prior|this)[-\s]?(day|week|month|year|quarter|fortnight)(s?)\b/g, '$1 $2$3')
     .replace(/\bthis (week|month|year)s\b/g, 'this $1')
     .split(' ').map((tok) => dayWord(tok) ?? tok).join(' ');
   const sod = startOfDay(now);
+  const ahead = t.match(/\b(tomorrow|tmrw|tmr|day after tomorrow|next (?:day|week|month|year|quarter|fortnight|\d+ (?:days|weeks|months))|coming (?:week|month|days)|upcoming|later today|tonight onwards)\b/);
+  if (ahead) return { future: ahead[0] };
+  // Calendar dates and weekdays: "1 Dec", "Dec 1st", "1–3 Dec", "from 28 Nov to 2 Dec", "since Monday", "on Tuesday",
+  // "2 days ago", "the day before yesterday". Read before the clock-time forms ("since 1 Dec" is not 01:00).
+  const dated = parseDates(text, now);
+  if (dated) return dated;
   if (/\bsince yesterday\b/.test(t)) return { from: sod - DAY, to: now, label: 'Since yesterday' };
   if (/\byesterday\b/.test(t)) return { from: sod - DAY, to: sod - 1, label: 'Yesterday', day: sod - DAY };
   // "This morning" before 6 AM is the morning so far: since midnight (never a window that ends before it starts).
@@ -159,6 +174,119 @@ function parseTimeRaw(text: string, now: number): { from: number; to: number; la
   return undefined;
 }
 
+const MONTH_RE = '(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?';
+const ORD = '(\\d{1,2})(?:st|nd|rd|th)?';
+const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const WEEKDAY_RE = '(sunday|monday|tuesday|wednesday|thursday|friday|saturday|(?<=\\b(?:on|since|last|this|from|between|to|till|until|and|before|after)\\s)(?:sun|mon|tues?|wed|thu(?:rs?)?|fri|sat))';
+const monthOf = (m: string) => ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(m.slice(0, 3));
+const dayLabel = (ts: number) => new Date(ts).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+const shortDay = (ts: number) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' });
+
+/** Start of the calendar day `d` of month `m` (0-based): this year, or last year when that date is still ahead. */
+function calendarDay(d: number, m: number, now: number, year?: number): number | 'future' | undefined {
+  if (m < 0 || m > 11 || d < 1 || d > 31) return undefined;
+  const at = (y: number) => { const x = new Date(y, m, d); return x.getMonth() === m ? x.getTime() : undefined; };
+  const y = year ?? new Date(now).getFullYear();
+  const ts = at(y);
+  if (ts === undefined) return undefined;
+  if (ts <= now) return ts;
+  // A date a few weeks ahead was meant as a future date; one far ahead was last year's.
+  return year !== undefined || ts - now < 62 * DAY ? 'future' : at(y - 1);
+}
+
+/** The most recent `weekday` on or before today (today itself when it is that day; "last Monday" on a Monday is a week ago). */
+function weekdayBack(name: string, now: number, last: boolean): number {
+  const want = WEEKDAYS.indexOf(name.slice(0, 3));
+  const sod = startOfDay(now);
+  let back = (new Date(sod).getDay() - want + 7) % 7;
+  if (back === 0 && last) back = 7;
+  return sod - back * DAY;
+}
+
+interface DayAtom { at: number; end: number; day: number | 'future'; word: string }
+
+/** Calendar days named in the text, in order: dates, weekdays, "N days ago", and today / yesterday when paired. */
+function dayAtoms(t: string, now: number): DayAtom[] {
+  const atoms: DayAtom[] = [];
+  const add = (re: RegExp, f: (m: RegExpMatchArray) => number | 'future' | undefined) => {
+    for (const m of t.matchAll(re)) {
+      const at = m.index!, end = at + m[0].length;
+      if (atoms.some((a) => at < a.end && end > a.at)) continue;
+      const day = f(m);
+      if (day !== undefined) atoms.push({ at, end, day, word: m[0].trim() });
+    }
+  };
+  const sod = startOfDay(now);
+  add(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g, (m) => calendarDay(+m[3], +m[2] - 1, now, +m[1]));
+  add(new RegExp(`\\b${ORD}\\s*(?:of\\s+)?${MONTH_RE}(?:\\s+(\\d{4}))?\\b`, 'g'), (m) => calendarDay(+m[1], monthOf(m[2]), now, m[3] ? +m[3] : undefined));
+  add(new RegExp(`\\b${MONTH_RE}\\s*${ORD}(?:\\s+(\\d{4}))?\\b`, 'g'), (m) => calendarDay(+m[2], monthOf(m[1]), now, m[3] ? +m[3] : undefined));
+  add(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?\b/g, (m) => calendarDay(+m[1], +m[2] - 1, now, m[3] ? (m[3].length === 2 ? 2000 + +m[3] : +m[3]) : undefined));
+  add(/\b(?:the\s+)?day before yesterday\b/g, () => sod - 2 * DAY);
+  add(/\b(\d+|a|one|two|three|four|five|six|seven|ten|twelve|few|couple)\s+(day|week)s?\s+(?:ago|back)\b/g, (m) => sod - (NUM_WORDS[m[1]] ?? parseInt(m[1], 10)) * (m[2] === 'week' ? 7 : 1) * DAY);
+  add(new RegExp(`\\b(last\\s+)?${WEEKDAY_RE}\\b`, 'g'), (m) => weekdayBack(m[2], now, !!m[1]));
+  if (!atoms.length) return atoms;
+  add(/\btoday\b/g, () => sod);
+  add(/\byesterday\b/g, () => sod - DAY);
+  return atoms.sort((a, b) => a.at - b.at);
+}
+
+/** Bare day numbers that share a month with the date next to them: "1-3 Dec", "Dec 1 to 3", "between 28 and 30 Nov". */
+const SHARED_MONTH = [
+  new RegExp(`\\b${ORD}\\s*(?:-|to|till|until|through|and)\\s*${ORD}\\s*(?:of\\s+)?${MONTH_RE}\\b`, 'g'),
+  new RegExp(`\\b${MONTH_RE}\\s*${ORD}\\s*(?:-|to|till|until|through|and)\\s*${ORD}\\b`, 'g'),
+];
+
+function parseDates(raw: string, now: number): TimeHit | { future: string } | undefined {
+  const t = raw.toLowerCase().replace(/[–—]/g, '-').replace(/[’',!?()]/g, ' ').replace(/\s+/g, ' ').split(' ').map((w) => dayWord(w) ?? w).join(' ');
+  const end = (day: number) => Math.min(now, day + DAY - 1);
+  const range = (a: number, b: number, word: string): TimeHit | { future: string } => {
+    const [from, to] = a <= b ? [a, b] : [b, a];
+    if (from > now) return { future: word };
+    const label = from === to ? dayLabel(from)
+      : new Date(from).getMonth() === new Date(to).getMonth() ? `${new Date(from).getDate()}–${shortDay(to)}` : `${shortDay(from)} – ${shortDay(to)}`;
+    return { from, to: end(to), label, ...(from === to ? { day: from } : {}) };
+  };
+  for (const re of SHARED_MONTH) {
+    const m = [...t.matchAll(re)][0];
+    if (!m) continue;
+    const [d1, d2, mon] = re === SHARED_MONTH[0] ? [+m[1], +m[2], m[3]] : [+m[2], +m[3], m[1]];
+    const a = calendarDay(d1, monthOf(mon), now), b = calendarDay(d2, monthOf(mon), now);
+    if (a === undefined || b === undefined) continue;
+    if (a === 'future' || b === 'future') return a === 'future' ? { future: m[0] } : range(a, now, m[0]);
+    return range(a, b, m[0]);
+  }
+  // "The weekend", "last weekend": Saturday and Sunday (the one under way, or the last one).
+  const wk = t.match(/\b(?:(last|past|previous)\s+|this\s+|the\s+)?weekends?\b/);
+  if (wk) {
+    const sod = startOfDay(now), dow = new Date(sod).getDay();
+    let sat = sod - ((dow + 1) % 7) * DAY; // the latest Saturday on or before today
+    if (wk[1] && (dow === 6 || dow === 0)) sat -= 7 * DAY;
+    return { from: sat, to: Math.min(now, sat + 2 * DAY - 1), label: `Weekend · ${new Date(sat).getDate()}–${shortDay(sat + DAY)}` };
+  }
+  const atoms = dayAtoms(t, now);
+  if (!atoms.length) return undefined;
+  const [first, second] = atoms;
+  if (first.day === 'future') return { future: first.word };
+  const sod = startOfDay(now);
+  // Two days joined by "to", "-", "and", "till"…: a range.
+  if (second && /^\s*(?:-|to|till|until|through|thru|and)\s*$/.test(t.slice(first.end, second.at))) {
+    if (second.day === 'future') return range(first.day, sod, `${first.word} – ${second.word}`);
+    return range(first.day, second.day, `${first.word} – ${second.word}`);
+  }
+  const before = t.slice(Math.max(0, first.at - 12), first.at);
+  if (/\b(since|from|after)\s+(?:last\s+)?$/.test(before)) {
+    const from = /\bafter\s+$/.test(before) ? first.day + DAY : first.day;
+    return from > now ? { future: first.word } : { from, to: now, label: `Since ${dayLabel(first.day)}` };
+  }
+  if (/\b(until|till|up to|upto|before)\s+$/.test(before)) {
+    const to = /\bbefore\s+$/.test(before) ? first.day - 1 : end(first.day);
+    return { from: 0, to, label: `Until ${dayLabel(first.day)}` };
+  }
+  if (first.day === sod) return undefined; // plain "today": the existing reading (Today, or Last 24h after midnight)
+  if (first.day === sod - DAY) return undefined; // plain "yesterday"
+  return range(first.day, first.day, first.word);
+}
+
 function parseAmount(t: string): { min?: number; max?: number } {
   const unit = (n: string, u?: string) => {
     let v = parseFloat(n.replace(/,/g, ''));
@@ -195,6 +323,24 @@ function findNames(t: string, names: readonly string[]): string[] {
   });
 }
 
+/**
+ * What operators call a merchant instead of its name: its trade ("the pharmacy", "the gym", "our bookstore").
+ * Each word stands for exactly one merchant here.
+ */
+export const MERCHANT_ALIASES: Record<string, string[]> = {
+  'Saffron Kitchen': ['restaurant', 'restaurants', 'eatery', 'cafe', 'food merchant', 'food store', 'kitchen'],
+  'Lumen Books': ['bookstore', 'bookshop', 'book store', 'book shop', 'books store', 'bookseller'],
+  'Orbit Electronics': ['electronics', 'electronics store', 'gadget store', 'gadgets'],
+  'Peak Fitness': ['gym', 'fitness', 'fitness studio'],
+  'Monsoon Travels': ['travel agency', 'travel agent', 'travel merchant', 'travels', 'travel company'],
+  'Quill Stationery': ['stationery', 'stationery store', 'stationer'],
+  'Verde Grocers': ['grocery', 'groceries', 'grocery store', 'grocer', 'grocers', 'supermarket'],
+  'Nova Pharmacy': ['pharmacy', 'chemist', 'drugstore', 'pharma'],
+  'Cobalt Gaming': ['gaming', 'games store', 'game store'],
+  'Tara Fashion': ['fashion', 'clothing', 'apparel', 'clothes store', 'boutique'],
+};
+const ALIAS_RE = Object.entries(MERCHANT_ALIASES).map(([m, words]) => [new RegExp(`\\b(${words.join('|')})\\b`), m] as const);
+
 /** How often a name is mentioned (to tell "card vs card" from "card vs upi"). */
 const mentionsOf = (t: string, name: string) => t.split(name.toLowerCase()).length - 1;
 
@@ -215,12 +361,12 @@ function methodMentions(t: string): { term: string; method: PaymentMethod | null
 
 const ALL_OF: Record<CompareDim, readonly string[]> = { method: METHODS, merchant: MERCHANTS, gateway: GATEWAYS, region: REGIONS, bank: BANKS };
 const KIND_WORDS: [RegExp, CompareDim][] = [
-  [/\b(merchants|sellers|stores|shops)\b/, 'merchant'], [/\b(gateways|processors|providers)\b/, 'gateway'],
+  [/\b(merchants|sellers|stores|shops)\b/, 'merchant'], [/\b(gateways|processors|providers|psps|pgs|acquirers|aggregators|payment partners)\b/, 'gateway'],
   [/\b(banks|issuers)\b/, 'bank'], [/\bregions\b/, 'region'], [/\b(methods|payment methods|payment types)\b/, 'method'],
 ];
 const EVERYONE = /\b(all|every|each|other|others|rest|everyone|everybody|peers|field)\b/;
 /** "How is X doing?" and its everyday variants: X is the subject, not a filter. */
-export const HEALTH = /\b(how (is|are|s|was|were)|doing|performing|performance|health|healthy|status of|update on|check on|success rates?)\b/;
+export const HEALTH = /\b(how (is|are|s|was|were)|doing|performing|performance|health|healthy|status of|status|update on|check on|success rates?|whats? (up|going on|happening) with|what is (up|going on|happening) with)\b/;
 /** Nothing but one name (plus a period and filler): "upi", "north region today", "meridian bank last 7 days". Asking
  *  for "card payments" or "upi transactions" is a request to see them, not a question about how the method is doing. */
 export function bare(t: string, named: [CompareDim, string[]][]) {
@@ -281,6 +427,8 @@ export function extractEntities(typed: string, now: number): Entities {
   if (banks.length) { scope.banks = banks; banks.forEach((b) => mentions.push({ key: 'banks', label: b, value: b })); }
 
   const merchants = findNames(t, MERCHANTS);
+  for (const [re, m] of ALIAS_RE) if (re.test(t) && !merchants.includes(m)) merchants.push(m);
+  merchants.sort((a, b) => MERCHANTS.indexOf(a as typeof MERCHANTS[number]) - MERCHANTS.indexOf(b as typeof MERCHANTS[number]));
   if (merchants.length) { scope.merchants = merchants; merchants.forEach((m) => mentions.push({ key: 'merchants', label: m, value: m })); }
 
   const amt = parseAmount(t);

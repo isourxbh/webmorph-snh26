@@ -36,18 +36,53 @@ any some many much more less few new old high low big small fast quick quickly u
 rate rates share amount amounts count number value ticket average avg total state states data time times date dates team
 filed file files close closed due overdue paid unpaid lakh crore inr rs
 business things going platform system systems traffic console
+monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun
+january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec
+ago back until till through thru upto tomorrow next upcoming coming before after only just also too instead same plus add without except excluding exclude drop remove
+apps app restaurant restaurants eatery cafe food bookstore bookshop bookseller electronics gadget gadgets gym fitness travel travels agency agent company
+stationery stationer grocery groceries grocer grocers supermarket pharmacy chemist drugstore pharma gaming games game fashion clothing apparel clothes boutique kitchen
+churn retention retained cohort cohorts conversion conversions convert abandonment abandoned cart carts session sessions visit visits click clicks signup signups registration registrations
+nps csat ltv cac profit profits margin margins cost costs fee fees mdr commission commissions tax taxes gst inventory
+city cities town towns pincode pincodes zip country countries international currency currencies usd eur gbp dollar dollars euro euros pound pounds
+device devices mobile android ios iphone browser browsers os version product products sku skus item items category categories channel channels campaign campaigns age gender network networks bin bins
+forecast forecasts predict prediction predictions projection projections projected estimate
+hi hey hello pls plz thx thanks kindly guys ok okay hmm um yo biz stuff it whats up happening
+`;
+
+/** Everyday English around requests: known (so never read as an unknown name) but never a target for typo repair. */
+const COMMON = `
+not no yes one two three four five six seven eight nine ten first second third last next other another every each both either neither
+large larger largest huge tiny small smaller big bigger biggest high higher highest low lower lowest long short quick slow fast
+expire expires expiring expired expiry due soon later early late recently right wrong working work works worked broke broken break
+roll rollback rolled happen happens happened happening occur occurred going gone went come came get got make made take took give gave
+weekend weekends weekday weekdays holiday holidays festive festival sale sales season peak night nights evening evenings morning mornings afternoon noon midnight
+something anything nothing everything someone anyone thing things way ways kind sort type types lot lots bit few couple
+spike spikes spiked drop drops dropped dip dips jump jumps jumped rise rises rising fall falls falling increase increased decrease decreased trending
+okay fine good bad great poor better worse best worst normal usual unusual weird strange odd sudden suddenly again still yet already ever never always
+which whose whom there here these those them they their its it's i'm i've we're you're can't won't don't doesn't isn't aren't didn't
+been being have has had will would should could might must shall may let lets tell told say said ask asked know knew think thought
+seem seems look looks see saw seen show shows shown display list listed find found run running ran pull pulled check checked
+reroute rerouted switch switched move moved shift shifted turn turned restart restore restored fix fixed fixing resolve resolved resolving
+attach attached submit submitted send sent approve approved reject rejected decline flag flagged hold held release released
+amount amounts big value values worth total totals sum count counts number numbers percent percentage rate rates ratio
+customer customers user users buyer buyers people person account accounts card holder cardholder
 `;
 
 const NAME_WORDS = [...MERCHANTS, ...GATEWAYS, ...BANKS].flatMap((n) => n.toLowerCase().split(/[^a-z0-9]+/)).filter(Boolean);
 
-const VOCAB = new Set([...DOMAIN.split(/\s+/).filter(Boolean), ...NAME_WORDS]);
+const VOCAB = new Set([...DOMAIN.split(/\s+/).filter(Boolean), ...COMMON.split(/\s+/).filter(Boolean), ...NAME_WORDS]);
+
+/** Domain words that also appear in the everyday list: they stay targets for typo repair. */
+const DOMAIN_ONLY = new Set(DOMAIN.split(/\s+/).filter(Boolean));
 
 /** Two-letter words that may stand as their own part when a run-together word is split. */
 const SHORT_PARTS = new Set(['vs', 'nb']);
 /** Targets for typo repair: words that carry meaning (filters, names, tasks), never the everyday filler. */
 const FILLER = new Set(`how is are was were what which who why when where does did do done show list give find tell explain view open
 see look looking need want help me my our us the a an and or of for in on at to by from with without about over under above below than
-any some many much more less few new old high low big small please thanks file files filed rest close closed state states data time times date dates team`.split(/\s+/));
+any some many much more less few new old high low big small please thanks file files filed rest close closed state states data time times date dates team
+ago back until till next only just also too same plus add drop remove app apps age bin bins item items hi hey hello pls plz thx ok okay hmm yo biz stuff whats up mon tue wed thu fri sat sun may mar
+${COMMON}`.split(/\s+/).filter((w) => !DOMAIN_ONLY.has(w)));
 const TARGETS = [...VOCAB].filter((w) => w.length >= 3 && !FILLER.has(w));
 
 const squeeze = (w: string) => w.replace(/(.)\1+/g, '$1');

@@ -49,8 +49,8 @@ export const INTENTS: Record<IntentId, IntentDef> = {
   },
   investigate_failures: {
     id: 'investigate_failures', label: 'Investigate failures', verb: 'Investigating failed transactions', icon: 'alert',
-    keywords: { fail: 3, unsuccess: 3, declin: 2.5, error: 2, investigat: 2, debug: 2, why: 1.5, root: 1, cause: 1.5, broken: 2, issue: 1, problem: 1, timeout: 2, drop: 1, bounce: 1.5 },
-    phrases: { 'root cause': 3, 'not going through': 3, 'success rate': 1.5, 'what went wrong': 3 },
+    keywords: { fail: 3, unsuccess: 3, declin: 2.5, error: 2, investigat: 3, debug: 3, why: 1.5, root: 1, cause: 1.5, broken: 2, issue: 1.5, problem: 1.5, timeout: 2, drop: 1, bounce: 1.5, spik: 2, rollback: 3, incident: 2.5, outage: 1.5 },
+    phrases: { 'root cause': 3, 'not going through': 3, 'success rate': 1.5, 'what went wrong': 3, 'not working': 3, 'what happened': 2.5, 'any issues': 1.5, 'any problems': 1.5, 'roll back': 3 },
     tags: ['failures', 'events', 'gateway', 'errors'],
     stages: [
       { id: 'failed', label: 'Failed Transactions', hint: 'What failed, and how much it costs', widgets: ['impact_summary', 'failed_tx', 'error_codes'] },
@@ -77,7 +77,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
   analyze_revenue: {
     id: 'analyze_revenue', label: 'Analyse revenue', verb: 'Analysing revenue', icon: 'trend',
     keywords: { revenue: 4, sales: 3, gmv: 3, trend: 2.5, growth: 3, earn: 2, income: 2, volume: 1.5, report: 2, analy: 1.5, forecast: 2, performance: 1, money: 1 },
-    phrases: { 'how much': 1.5, 'how are we doing': 2 },
+    phrases: { 'how much': 1.5, 'how are we doing': 2, 'top merchants': 2, 'top merchant': 1 },
     tags: ['revenue', 'volume', 'trend', 'merchants', 'methods', 'regions'],
     stages: [
       { id: 'trend', label: 'Trend', hint: 'Where revenue is heading', widgets: ['revenue_summary', 'volume_trend'] },
@@ -129,7 +129,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
   merchant_health: {
     id: 'merchant_health', label: 'Merchant health', verb: 'Reviewing a merchant', icon: 'store',
     keywords: { merchant: 3, seller: 2, store: 1, partner: 1.5, client: 1, doing: 1, perform: 1.5, stats: 1, statistic: 1 },
-    phrases: { 'how is': 1.5, 'how are': 1, 'going on': 1.5, 'tell me about': 2, 'what about': 1, 'update on': 1.5, 'check on': 1.5, 'status of': 1.5, 'overview of': 1.5 },
+    phrases: { 'how is': 1.5, 'how are': 1, 'going on': 1.5, 'tell me about': 2, 'what about': 1, 'update on': 1.5, 'check on': 1.5, 'status of': 1.5, 'overview of': 1.5, 'merchant health': 2, 'merchant performance': 1.5, 'which merchant': -2.5, 'top merchant': -2.5, 'merchants ranked': -2.5, 'merchants by': -2 },
     tags: ['merchants', 'failures', 'disputes', 'refunds'],
     stages: [
       { id: 'profile', label: 'Profile', hint: 'At-a-glance health and what just happened', widgets: ['merchant_profile', 'merchant_activity'] },
@@ -141,7 +141,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
   },
   gateway_health: {
     id: 'gateway_health', label: 'Gateway health', verb: 'Checking gateway health', icon: 'server',
-    keywords: { gateway: 3, routing: 3, rout: 2.5, latency: 3, uptime: 3, slow: 2, provider: 1.5, failover: 3, outage: 2, down: 1.5, health: 1 },
+    keywords: { gateway: 3, routing: 3, rout: 2.5, reroute: 3, latency: 3, uptime: 3, slow: 2, provider: 1.5, failover: 3, outage: 2, down: 1.5, health: 1, status: 1.5 },
     tags: ['gateway', 'health', 'latency', 'failures'],
     stages: [
       { id: 'status', label: 'Status', hint: 'Live health per gateway', widgets: ['gateway_status', 'latency_trend'] },
@@ -154,7 +154,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
   compare: {
     id: 'compare', label: 'Compare', verb: 'Comparing segments', icon: 'columns',
     keywords: { compar: 4, vs: 4, versus: 4, against: 2, differen: 2, better: 1.5, worse: 1.5, between: 1, rank: 3 },
-    phrases: { 'side by side': 3 },
+    phrases: { 'side by side': 3, 'ranked by': 2, 'rank by': 2, 'league table': 3 },
     tags: ['compare', 'methods', 'regions', 'gateway'],
     stages: [
       { id: 'compare', label: 'Comparison', hint: 'Head-to-head metrics', widgets: ['comparison', 'compare_trend'] },

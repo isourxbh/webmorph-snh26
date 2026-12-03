@@ -126,7 +126,8 @@ describe('comparisons as asked', () => {
     for (const row of c.rows) expect(row.s.count).toBe(applyScope(db.transactions, { ...scope, merchants: [row.v] }, { ignoreStatus: true }).length);
     store.reset();
     const html = render('comparison', 'compare lumen books vs saffron kitchen');
-    expect(html).toMatch(/(Lumen Books|Saffron Kitchen) leads (Lumen Books|Saffron Kitchen)/);
+    // Live data: one leads, or (when the rates display the same) they read as level.
+    expect(html).toMatch(/(Lumen Books|Saffron Kitchen) leads (Lumen Books|Saffron Kitchen)|(Lumen Books|Saffron Kitchen) and (Lumen Books|Saffron Kitchen) are level/);
     expect(html).not.toContain('UPI leads');
   });
 

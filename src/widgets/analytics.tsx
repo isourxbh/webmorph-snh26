@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ago, applyScope, dateOf, groupBy, inr, pct, plural, rateText, summarize, timeOf, type Summary } from '../data/query';
 import { api } from '../data/store';
 import { BANKS, GATEWAYS, METHODS, REGIONS } from '../data/generate';
-import { copyText } from '../components/clipboard';
+import { copyText, useFlash } from '../components/clipboard';
 import { compareSegments, isOpenDispute, scopedDisputes, scopedRefunds, type CompareDim } from '../data/scoped';
 import { BrandMark, BrandName, Icon } from '../components/Icons';
 import { DataTable, DonutChart, HatchBar, Kpi, KpiRow, LineChart, RowFills, type DonutSlice } from './primitives';
@@ -49,7 +49,10 @@ export const reportExport: W = ({ db, scope, variant }) => {
   const range = `${dateOf(from)} – ${dateOf(scope.to ?? db.now)}`;
   const summary = `Revenue report (${at.scope}, ${range}): ${inr(s.revenue)} net revenue from ${s.count.toLocaleString('en-IN')} payments, ${rateText(s.successRate)} success rate. Top merchant: ${merchants[0]?.key ?? '—'}.`;
   const last = latestReceipt(db, 'report', at.scopeKey);
-  const [copy, setCopy] = useState<'idle' | 'ok' | 'failed'>('idle');
+  // "Copied" / "Downloaded" clear themselves, so both buttons work again at once. A refused copy stays explained
+  // (and the sentence selectable) until the next try.
+  const [copy, setCopy] = useState<'idle' | 'failed'>('idle');
+  const [done, flash] = useFlash<'copied' | 'downloaded'>();
   return (
     <div className="stack">
       <div className="report-head">
@@ -58,13 +61,19 @@ export const reportExport: W = ({ db, scope, variant }) => {
           <div className="report-period"><strong>{scope.timeLabel ?? 'All time'}</strong> <span className="muted num">{range}</span></div>
         </div>
         <div className="row gap wrap">
-          <button className="btn" onClick={async () => { const ok = await copyText(summary); setCopy(ok ? 'ok' : 'failed'); if (ok) api.recordReport(at, 'Copied the revenue summary'); }}>
-            <Icon name={copy === 'ok' ? 'check' : 'copy'} size={14} /> {copy === 'ok' ? 'Copied' : copy === 'failed' ? 'Copy failed — select the text below' : 'Copy summary'}
+          <button className="btn" onClick={async () => {
+            const ok = await copyText(summary);
+            setCopy(ok ? 'idle' : 'failed');
+            flash(ok ? 'copied' : null);
+            if (ok) api.recordReport(at, 'Copied the revenue summary');
+          }}>
+            <Icon name={done === 'copied' ? 'check' : 'copy'} size={14} /> {done === 'copied' ? 'Copied' : copy === 'failed' ? 'Copy failed — select the text below' : 'Copy summary'}
           </button>
           <button className="btn ghost" onClick={() => {
             downloadCsv('revenue-by-merchant.csv', [['merchant', 'revenue', 'payments', 'success_rate'], ...merchants.map((g) => [g.key, g.revenue, g.count, g.successRate === null ? '' : g.successRate.toFixed(4)])]);
             api.recordReport(at, `Downloaded revenue by merchant (${merchants.length} rows)`);
-          }}><Icon name="download" size={14} /> Download CSV</button>
+            flash('downloaded');
+          }}><Icon name={done === 'downloaded' ? 'check' : 'download'} size={14} /> {done === 'downloaded' ? 'Downloaded' : 'Download CSV'}</button>
         </div>
       </div>
       <KpiRow>

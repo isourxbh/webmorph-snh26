@@ -5,8 +5,9 @@ import { todayWindow } from '../data/generate';
 import { duration, incidentStatus } from '../data/incident';
 import type { SavedWorkspace } from '../data/workspaces';
 import { rootCauseOf } from '../widgets/registry';
-import { copyText } from './clipboard';
+import { copyText, useFlash } from './clipboard';
 import type { IntentResult } from '../engine/detect';
+import { followUpLine, unknownWords, type Choice, type Turn } from '../engine/converse';
 import { INTENTS, INTENT_LIST, type IntentId } from '../engine/intents';
 import type { LayoutPlan, PlannedWidget } from '../engine/planner';
 import type { A11yPrefs, Density, Device, UIContext } from '../engine/context';
@@ -127,7 +128,9 @@ export function ExplainPanel({ result, plan, ctx, entities, onClose }: { result:
   return (
     <Drawer title="Why this layout?" onClose={onClose}>
       <p className="explain-lead">{layoutSummary(plan, entities)}</p>
-      {result && top && (
+      {result?.followUp ? (
+        <p className="small muted">A follow-up to <strong className="ink">“{result.followUp.of}”</strong>: {followUpLine(result.followUp)}.</p>
+      ) : result && top && (
         <p className="small muted">Read as <strong className="ink">{INTENTS[plan.intent].label}</strong> · {(result.confidence * 100).toFixed(0)}% sure · from {top.evidence.slice(0, 3).map((e) => e.term).join(', ')}</p>
       )}
       <details className="explain-more">
@@ -273,20 +276,46 @@ export function TrayPanel({ plan, onRestore, onClose }: { plan: LayoutPlan; onRe
  * likely tasks first (the rest fold away) and, when the request is about a merchant WebMorph could not name,
  * the merchants themselves.
  */
-export function ClarifyCard({ query, result, onPick, onDismiss, reason, merchants, onMerchant, showing }: {
+export function ClarifyCard({ query, result, onPick, onDismiss, reason, merchants, onMerchant, showing, turn, onChoice }: {
   query: string; result: IntentResult | null; onPick: (i: IntentId) => void; onDismiss: () => void; reason: 'unsure' | 'wrong';
   merchants: string[]; onMerchant: (m: string) => void; showing: string;
+  /** A focused question, or what the data can't answer: its choices are complete requests, applied as picked. */
+  turn?: Extract<Turn, { kind: 'ask' | 'unsupported' }>; onChoice?: (c: Choice) => void;
 }) {
   const [more, setMore] = useState(false);
+  if (turn) {
+    const ask = turn.kind === 'ask';
+    return (
+      <div className={`clarify ${ask ? 'asking' : 'missing'}`} role="alertdialog" aria-label={ask ? 'A question about your request' : 'What this request needs'}>
+        <span className="clarify-icon" aria-hidden><Icon name={ask ? 'help' : 'info'} size={16} /></span>
+        <div className="grow">
+          <strong>{ask ? turn.question : turn.message}</strong>
+          {turn.note && <span className="muted small"> {turn.note}</span>}
+          {!ask && turn.choices.length > 0 && <div className="clarify-label small muted">{turn.choices.length > 3 ? 'Pick one instead' : 'You can see instead'}</div>}
+          <div className="chips">
+            {turn.choices.map((c, i) => <button key={`${c.label}-${i}`} className={`chip ${ask || turn.choices.length <= 3 ? 'on' : ''}`} onClick={() => onChoice?.(c)}>{c.label}</button>)}
+          </div>
+          <div className="small muted clarify-under">Below: your previous view ({showing.toLowerCase()}), unchanged.</div>
+        </div>
+        <button className="icon-btn" onClick={onDismiss} aria-label="Dismiss"><Icon name="x" /></button>
+      </div>
+    );
+  }
   const ranked = result?.ranked.map((r) => r.intent).filter((i) => i !== 'custom_view' && !(reason === 'wrong' && i === result?.intent)) ?? [];
   const choices = INTENT_LIST.map((d) => d.id).filter((i) => !(reason === 'wrong' && i === result?.intent));
-  const primary = ranked.length ? ranked.slice(0, 3) : choices.slice(0, 3);
+  // One focused question: the two closest readings first, the rest one click away.
+  const primary = ranked.length ? ranked.slice(0, 2) : choices.slice(0, 3);
   const others = choices.filter((i) => !primary.includes(i));
   const aboutMerchant = reason === 'unsure' && ranked.slice(0, 2).includes('merchant_health') && !result?.entities.scope.merchants?.length;
+  const strange = reason === 'unsure' && !ranked.length ? unknownWords(query) : [];
+  const question = reason === 'wrong' ? 'What were you trying to do?'
+    : primary.length === 2 && ranked.length >= 2 ? `“${query}”: ${INTENTS[primary[0]].label.toLowerCase()} or ${INTENTS[primary[1]].label.toLowerCase()}?`
+      : strange.length ? `I don't know “${strange.slice(0, 3).join(' ')}” yet — which task is it?`
+        : `Not sure what “${query}” means.`;
   return (
     <div className="clarify" role="alertdialog" aria-label="Clarify your request">
       <div className="grow">
-        <strong>{reason === 'wrong' ? 'What were you trying to do?' : `Not sure what “${query}” means.`}</strong>
+        <strong>{question}</strong>
         <span className="muted small"> Pick one — I'll remember it.</span>
         {aboutMerchant && (
           <>
@@ -414,9 +443,15 @@ export function WorkspacesPanel({ items, defaultName, onSave, onOpen, onDelete, 
   const [name, setName] = useState(defaultName);
   const [notes, setNotes] = useState('');
   const [noting, setNoting] = useState(false);
+  // "Copied" clears itself so the handoff can be copied again; a refused copy keeps the text open to select.
   const [copied, setCopied] = useState<{ id: string; ok: boolean } | null>(null);
+  const [flashed, flash] = useFlash<string>();
   const [deleting, setDeleting] = useState<string | null>(null);
-  const copy = async (w: SavedWorkspace) => setCopied({ id: w.id, ok: await copyText(w.handoff) });
+  const copy = async (w: SavedWorkspace) => {
+    const ok = await copyText(w.handoff);
+    setCopied(ok ? null : { id: w.id, ok });
+    flash(ok ? w.id : null);
+  };
   return (
     <Drawer title="Workspaces" onClose={onClose}>
       <form className="save-row" onSubmit={(e) => { e.preventDefault(); if (name.trim()) { onSave(name.trim(), notes.trim()); setNotes(''); setNoting(false); } }}>
@@ -447,7 +482,7 @@ export function WorkspacesPanel({ items, defaultName, onSave, onOpen, onDelete, 
               {w.notes && <blockquote className="ws-note">{w.notes}</blockquote>}
               <div className="ws-actions">
                 <button className="btn sm" onClick={() => onOpen(w)}>Open</button>
-                <button className="linkish small" onClick={() => copy(w)}>{copied?.id === w.id ? (copied.ok ? <><Icon name="check" size={12} /> Copied</> : 'Copy failed') : 'Copy handoff'}</button>
+                <button className="linkish small" onClick={() => copy(w)}>{flashed === w.id ? <><Icon name="check" size={12} /> Copied</> : copied?.id === w.id ? 'Copy failed' : 'Copy handoff'}</button>
                 {deleting === w.id
                   ? <span className="small">Delete? <button className="linkish small" onClick={() => { onDelete(w.id); setDeleting(null); }}>Yes</button> · <button className="linkish small" onClick={() => setDeleting(null)}>No</button></span>
                   : <button className="linkish small muted" onClick={() => setDeleting(w.id)} aria-label={`Delete ${w.name}`}>Delete</button>}

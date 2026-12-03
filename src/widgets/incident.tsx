@@ -7,6 +7,7 @@ import { duration, incidentStatus, OBSERVE_MIN, type IncidentStatus } from '../d
 import type { Incident, Transaction } from '../data/types';
 import { describeCluster, type Cluster } from '../engine/analysis';
 import { BrandName, Icon } from '../components/Icons';
+import { useFlash } from '../components/clipboard';
 import { BarList, DataTable, Empty, Kpi, KpiRow, Pill } from './primitives';
 import { downloadCsv, rootCauseOf, useRootCause, useScoped, type W } from './shared';
 import { extraRows, useGrow } from './space';
@@ -30,6 +31,7 @@ export const impactSummary: W = ({ db, scope }) => {
 
 export const failedTx: W = ({ db, scope, variant, openRecord }) => {
   const [code, setCode] = useState<string | null>(null);
+  const [saved, flash] = useFlash<true>();
   const all = useScoped(db, scope).filter((t) => t.status === 'failed');
   const codes = [...new Set(all.map((t) => t.errorCode ?? 'UNKNOWN'))];
   const list = code ? all.filter((t) => (t.errorCode ?? 'UNKNOWN') === code) : all;
@@ -42,8 +44,8 @@ export const failedTx: W = ({ db, scope, variant, openRecord }) => {
             <button key={c} className={`chip ${code === c ? 'on' : ''}`} aria-pressed={code === c} onClick={() => setCode(c)}>{c} {all.filter((t) => t.errorCode === c).length}</button>
           ))}
         </div>
-        <button className="btn ghost sm" onClick={() => downloadCsv('failed-transactions.csv', [['id', 'time', 'merchant', 'method', 'gateway', 'bank', 'amount', 'error'], ...list.map((t) => [t.id, new Date(t.ts).toISOString(), t.merchant, t.method, t.gateway, t.bank, t.amount, t.errorCode ?? ''])])}>
-          <Icon name="download" size={14} /> Export {plural(list.length, 'row')}
+        <button className="btn ghost sm" onClick={() => { downloadCsv('failed-transactions.csv', [['id', 'time', 'merchant', 'method', 'gateway', 'bank', 'amount', 'error'], ...list.map((t) => [t.id, new Date(t.ts).toISOString(), t.merchant, t.method, t.gateway, t.bank, t.amount, t.errorCode ?? ''])]); flash(true); }}>
+          <Icon name={saved ? 'check' : 'download'} size={14} /> {saved ? 'Downloaded' : `Export ${plural(list.length, 'row')}`}
         </button>
       </div>
       <DataTable maxRows={variant === 'compact' ? 5 : 8} onRow={(i) => openRecord({ kind: 'tx', id: list[i].id })} rowLabel={(i) => `Open payment ${list[i].id}`}

@@ -85,7 +85,11 @@ export function resolveScope(intent: IntentId, e: Entities, now: number): { scop
     scope.to = now;
   }
   // Settlement batches are daily: "today" means today's batches even just after midnight.
-  if (scope.day !== undefined && intent === 'reconcile_settlements') scope.timeLabel = scope.day >= startOfDay(now) ? 'Today' : 'Yesterday';
+  // Any other named day ("Tue, 1 Dec") keeps its own label.
+  if (scope.day !== undefined && intent === 'reconcile_settlements') {
+    const sod = startOfDay(now);
+    scope.timeLabel = scope.day >= sod ? 'Today' : scope.day >= sod - 86_400_000 ? 'Yesterday' : scope.timeLabel;
+  }
   const def = INTENTS[intent].defaultWindow;
   if (!e.timeExplicit && def) {
     if (def === 'today') { const w = todayWindow(now); Object.assign(scope, { from: w.from, to: w.to, timeLabel: w.label, live: true }); }

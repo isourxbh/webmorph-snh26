@@ -24,7 +24,20 @@ export interface IntentResult {
   clarifyReason?: string;
   /** Words read as something else ("upivs" → "upi vs"), shown under the command bar. */
   repairs?: Repair['fixes'];
+  /**
+   * The task the request's own words name ("refunds", "failing", "compare"), before names and filters argue for
+   * one: a follow-up like "what about yesterday?" has none, "show open chargebacks" has one.
+   */
+  task?: { intent: IntentId; score: number };
+  /** Set when the request was read as a follow-up to the view on screen (see converse.ts). */
+  followUp?: { of: string; changed: string[]; kept: string[] };
 }
+
+/** Words that ask how something is going without naming a task of their own. */
+const GENERIC_ROOTS = new Set(['doing', 'perform', 'stats', 'statistic', 'all', 'default', 'health']);
+const GENERIC_PHRASES = new Set(['how is', 'how are', 'going on', 'what about', 'update on', 'check on', 'status of', 'overview of', 'tell me about', 'show all']);
+/** Kind words that only label a name ("the Nimbus gateway", "merchant Saffron Kitchen"). */
+const KIND_ROOTS: Record<string, 'merchants' | 'gateways'> = { merchant: 'merchants', seller: 'merchants', store: 'merchants', partner: 'merchants', client: 'merchants', gateway: 'gateways', provider: 'gateways' };
 
 /** Below this confidence WebMorph asks instead of morphing. */
 export const CLARIFY_BELOW = 0.55;
@@ -52,8 +65,10 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
   // A word repaired from a typo is still only a typo-match: it counts for less and can't carry a guess alone.
   const typoOf = new Map(fixed.fixes.filter((f) => !f.to.includes(' ')).map((f) => [f.to, f.from.toLowerCase()]));
 
+  const own: Partial<Record<IntentId, number>> = {};
   const ranked: RankedIntent[] = INTENT_LIST.map((def) => {
     const evidence: RankedIntent['evidence'] = [];
+    let mine = 0;
     for (const [root, w] of Object.entries(def.keywords)) {
       let best = 0, term = '';
       for (const tok of tokens) {
@@ -61,18 +76,22 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
         if (m > best) { best = m; term = typoOf.get(tok) ?? tok; }
       }
       if (best) evidence.push({ term: best < 1 ? `${term} (≈${root})` : term, weight: w * best, fuzzy: best < 1 });
+      if (best && !GENERIC_ROOTS.has(root) && !(KIND_ROOTS[root] && entities.scope[KIND_ROOTS[root]]?.length)) mine += w * best;
     }
     for (const [phrase, w] of Object.entries(def.phrases ?? {})) {
-      if (norm.includes(phrase)) evidence.push({ term: `“${phrase}”`, weight: w });
+      if (norm.includes(phrase)) { evidence.push({ term: `“${phrase}”`, weight: w }); if (!GENERIC_PHRASES.has(phrase)) mine += w; }
     }
     if (learned) {
       for (const tok of new Set(tokens)) {
         const w = learned.vocab[tok]?.[def.id];
-        if (w) evidence.push({ term: `${tok} (learned)`, weight: w });
+        if (w) { evidence.push({ term: `${tok} (learned)`, weight: w }); mine += w; }
       }
     }
+    own[def.id] = mine;
     return { intent: def.id, score: 0, evidence };
   });
+  const ownTop = (Object.entries(own) as [IntentId, number][]).sort((a, b) => b[1] - a[1])[0];
+  const task = ownTop && ownTop[1] >= 2.5 ? { task: { intent: ownTop[0], score: ownTop[1] } } : {};
 
   // Before any entity evidence: did the request contain a single task word? And a word this console doesn't know?
   const taskWords = ranked.some((r) => r.evidence.length > 0);
@@ -114,7 +133,7 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
   }
   // Only filters, no task ("card payments today", "upi transactions"): show those payments on the overview.
   if (!taskWords && !unknown && !entities.compare && !s.merchants?.length && !s.gateways?.length
-    && (s.methods?.length || s.banks?.length || s.regions?.length || s.statuses?.length || entities.timeExplicit)) boost('overview', 'only filters were named', 3);
+    && (s.methods?.length || s.banks?.length || s.regions?.length || s.statuses?.length || entities.timeExplicit || s.minAmount !== undefined || s.maxAmount !== undefined)) boost('overview', 'only filters were named', 3);
   if (entities.compare) boost('compare', entities.compare.focus ? `${entities.compare.focus} against every ${entities.compare.dim}` : `${entities.compare.values.join(' & ')}`, entities.compare.values.length > 2 && !/\b(vs|versus|and|or)\b/.test(norm) || /\b(and|or|vs|versus|with|to|than|against|rest|others?|all)\b/.test(norm) ? 2.5 : 1);
   else if (entities.compareIssue) boost('compare', `compare ${entities.compareIssue.terms.join(' & ')}`, 1.5);
 
@@ -135,7 +154,7 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
     const mentions = [...entities.mentions, ...areas.map((a) => ({ key: 'focus' as const, label: a.label, value: a.id }))];
     return {
       query, intent: 'custom_view', confidence: Math.min(0.94, 0.62 + 0.08 * families.size),
-      ranked: [custom, ...ranked.filter((r) => r.score > 0)], entities: { ...entities, mentions }, needsClarification: false, ...repairs,
+      ranked: [custom, ...ranked.filter((r) => r.score > 0)], entities: { ...entities, mentions }, needsClarification: false, ...repairs, ...task,
     };
   }
 
@@ -158,5 +177,6 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
     needsClarification: !!clarifyReason,
     clarifyReason,
     ...repairs,
+    ...task,
   };
 }

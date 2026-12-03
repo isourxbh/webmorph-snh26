@@ -212,12 +212,15 @@ function GatewayTable({ rows, tips }: { rows: { g: GatewayState; s: Summary; rat
           <tr><th scope="row">Latency</th>{rows.map(({ g, s }) => <td key={g.name} className={`num tone-${statusTone[g.status]}`}>{s.count ? `${Math.round(s.avgLatency).toLocaleString('en-IN')} ms` : '—'}</td>)}</tr>
           <tr><th scope="row">Card share</th>{rows.map(({ g }) => <td key={g.name} className={`num tone-${statusTone[g.status]}`}>{pct(g.routingShare, 0)}</td>)}</tr>
           <tr><th scope="row">Payments</th>{rows.map(({ g, s }) => <td key={g.name} className={`num tone-${statusTone[g.status]}`}>{s.count.toLocaleString('en-IN')}</td>)}</tr>
+          {/* The moment is named once, under the row label; each gateway's value sits under its own line, never on it.
+              Before you point at a line, the reading is the latest bucket. */}
           <tr className="gw-trend" tabIndex={0} aria-label="Success rate over time. Use the left and right arrow keys to read all three gateways at one moment." onKeyDown={onKey} onBlur={() => setAt(null)}>
-            <th scope="row">Success over time</th>
+            <th scope="row">Success over time<span className="gw-at muted small num" aria-live={at !== null ? 'polite' : undefined}>{at !== null ? tips[at] : 'Latest'}</span></th>
             {rows.map(({ g, rate }) => (
               <td key={g.name} className={`tone-${statusTone[g.status]}`}>
-                <ReadableSpark values={rate} domain={[lo, 1]} ticks={tips} format={(v) => rateText(v)} at={at} onAt={setAt}
+                <ReadableSpark values={rate} domain={[lo, 1]} at={at} onAt={setAt}
                   label={`${g.name} success rate over the period`} color={statusTone[g.status] === 'good' ? 'var(--t3)' : 'var(--bad)'} />
+                {rate.length > 1 && <span className="gw-read num">{rateText(rate[at ?? rate.length - 1])}</span>}
               </td>
             ))}
           </tr>

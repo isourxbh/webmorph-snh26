@@ -4,6 +4,7 @@ import { store, useDb } from './data/store';
 import type { Scope } from './data/query';
 import { useEnvironment } from './hooks/useEnvironment';
 import { detectIntent, type IntentResult } from './engine/detect';
+import { converse, type Choice, type Turn, type View } from './engine/converse';
 import { entitySignature, extractEntities, type Entities } from './engine/entities';
 import { INTENTS, type IntentId } from './engine/intents';
 import { planLayout } from './engine/planner';
@@ -107,7 +108,7 @@ export default function App() {
   /** The step you were on when you opened Workspaces — what gets saved, even if the page scrolls behind the drawer. */
   const wsStage = useRef(0);
   const openWorkspaces = () => { wsStage.current = session.stage; setPanel('workspaces'); };
-  const [clarify, setClarify] = useState<{ query: string; result: IntentResult | null; reason: 'unsure' | 'wrong' } | null>(null);
+  const [clarify, setClarify] = useState<{ query: string; result: IntentResult | null; reason: 'unsure' | 'wrong'; turn?: Extract<Turn, { kind: 'ask' | 'unsupported' }> } | null>(null);
   const [liveMorph, setLiveMorph] = useState(false);
   const [suggestSince, setSuggestSince] = useState(() => Date.now());
   const [layoutRated, setLayoutRated] = useState<1 | -1 | 0>(0);
@@ -220,9 +221,9 @@ export default function App() {
   latest.current = { goStage, one: plan.oneStageAtATime };
   const setStageQuiet = useCallback((i: number) => (latest.current.one ? latest.current.goStage(i) : setSession((s) => (s.stage === i ? s : { ...s, stage: i }))), []);
 
-  const apply = useCallback((intent: IntentId, entities: Entities, query: string, result: IntentResult | null, stage = 0, focusId?: string) => {
+  const apply = useCallback((intent: IntentId, entities: Entities, query: string, result: IntentResult | null, stage = 0, focusId?: string, keep?: string[]) => {
     morph(() => {
-      setSession({ query, intent, entities, result, stage, completed: [], simId: store.get().simId });
+      setSession({ query, intent, entities, result, stage, completed: keep ?? [], simId: store.get().simId });
       setClarify(null);
       setLayoutRated(0);
       setSuggestSince(Date.now());
@@ -234,11 +235,30 @@ export default function App() {
     setAnnounce(`Interface reorganised for ${INTENTS[intent].label}.`);
   }, [morph]);
 
-  const submit = useCallback((q: string) => {
-    const r = detectIntent(q, learned);
-    if (r.needsClarification || !r.intent) { setClarify({ query: q, result: r, reason: 'unsure' }); return; }
-    apply(r.intent, r.entities, q, r);
-  }, [learned, apply]);
+  /** The view on screen: what a follow-up in the command bar builds on. */
+  const view: View = useMemo(() => ({ intent: session.intent, entities: session.entities, query: session.query }), [session.intent, session.entities, session.query]);
+  /** Applies a turn of the conversation. A follow-up that keeps the task keeps your step and progress too. */
+  const take = useCallback((q: string, turn: Turn) => {
+    if (turn.kind === 'apply') {
+      const r = turn.result;
+      const same = !!r.followUp && r.intent === session.intent;
+      apply(r.intent, r.entities, q, r, same ? session.stage : 0, undefined, same ? session.completed : undefined);
+      if (r.followUp) setAnnounce(`Follow-up applied: ${r.followUp.changed.join('; ')}.`);
+    } else if (turn.kind === 'clarify') setClarify({ query: q, result: turn.result, reason: 'unsure' });
+    else {
+      setClarify({ query: q, result: turn.result, reason: 'unsure', turn });
+      setAnnounce(turn.kind === 'ask' ? turn.question : turn.message);
+    }
+  }, [apply, session.intent, session.stage, session.completed]);
+  /** Typed in the command bar: read against the view on screen ("what about yesterday?"). */
+  const submit = useCallback((q: string) => take(q, converse(q, view, learned)), [take, view, learned]);
+  /** A request on its own (quick-start cards, examples): never a follow-up. */
+  const submitFresh = useCallback((q: string) => take(q, converse(q, null, learned)), [take, learned]);
+  /** An answer to a question, or a way forward from a request that can't run: applied as it stands. */
+  const pickChoice = (c: Choice) => {
+    syncCommand(c.query);
+    apply(c.intent, c.entities, c.query, clarify?.result ? { ...clarify.result, intent: c.intent, entities: c.entities, needsClarification: false } : null);
+  };
 
   /** Navigation that bypasses the command bar (← Overview, banners, quick-start cards) also resets its text. */
   const goIntent = useCallback((intent: IntentId, query: string, stage = 0, focusId?: string) => {
@@ -246,7 +266,7 @@ export default function App() {
     setRecords([]);
     apply(intent, extractEntities(query, Date.now()), query, detectIntent(query, learned), stage, focusId);
   }, [apply, learned, syncCommand]);
-  const runQuery = useCallback((q: string) => { syncCommand(q); submit(q); }, [syncCommand, submit]);
+  const runQuery = useCallback((q: string) => { syncCommand(q); submitFresh(q); }, [syncCommand, submitFresh]);
 
   const pickClarified = (intent: IntentId) => {
     if (!clarify) return;
@@ -418,9 +438,9 @@ export default function App() {
           <span className="wordmark">webmorph</span>
           <span className="brand-sub hide-sm hide-md">payops console</span>
         </button>
-        <CommandBar learned={learned} current={session.intent} currentKey={entitySignature(session.entities)} currentEntities={session.entities} sync={cmdSync}
+        <CommandBar learned={learned} view={view} currentKey={entitySignature(session.entities)} sync={cmdSync}
           onSubmit={submit} liveMorph={liveMorph} setLiveMorph={setLiveMorph}
-          onLiveApply={(r) => r.intent && apply(r.intent, r.entities, r.query, r)} />
+          onLiveApply={(q, turn) => take(q, turn)} />
         <div className="topbar-actions">
           <button className={`live-toggle ${live ? 'on' : ''}`} onClick={() => { setLive(!live); if (!live) setSnapshotAt(null); }} aria-pressed={live} aria-label="Live data" title={live ? 'Pause live data' : 'Resume live data'}>
             <span className="live-dot" aria-hidden /><span className="hide-sm">{live ? 'Live' : 'Paused'}</span>
@@ -440,7 +460,7 @@ export default function App() {
 
       {session.intent === 'overview' && <IntentStrip onPick={runQuery} />}
 
-      {clarify && <ClarifyCard query={clarify.query} result={clarify.result} reason={clarify.reason} onPick={pickClarified} onDismiss={() => setClarify(null)}
+      {clarify && <ClarifyCard query={clarify.query} result={clarify.result} reason={clarify.reason} onPick={pickClarified} onDismiss={() => setClarify(null)} turn={clarify.turn} onChoice={pickChoice}
         merchants={db.merchants} onMerchant={(m) => { setClarify(null); runQuery(`How is ${m} doing?`); }} showing={plan.verb} />}
 
       {suggestion && (

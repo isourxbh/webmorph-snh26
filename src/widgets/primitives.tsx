@@ -104,34 +104,27 @@ export function Sparkline({ values, label, color = 'var(--accent-fill)', always,
 }
 
 /**
- * A sparkline you can read: pointing at it (or `at` from a parent that keeps several lines in step) marks the
- * moment and shows its value and time.
+ * A sparkline you can read: pointing at it marks the moment on the line (a dashed cursor and a dot). The value
+ * and time are printed by the parent below the line, never over it, so a parent can keep several lines on the
+ * same moment and print the time once.
  */
-export function ReadableSpark({ values, domain, label, color, ticks, format, at, onAt }: {
-  values: number[]; domain?: [number, number]; label: string; color?: string; ticks: string[]; format: (v: number) => string;
-  /** Controlled: the parent keeps several lines on the same moment. */ at?: number | null; onAt?: (i: number | null) => void;
+export function ReadableSpark({ values, domain, label, color, at, onAt }: {
+  values: number[]; domain?: [number, number]; label: string; color?: string; at: number | null; onAt: (i: number | null) => void;
 }) {
-  const [own, setOwn] = useState<number | null>(null);
-  const i = onAt ? at ?? null : own;
-  const set = onAt ?? setOwn;
   const n = values.length;
   if (n < 2) return null;
   const [lo, hi] = domain ?? [0, Math.max(...values) * 1.1 || 1];
   const pick = (e: PointerEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
-    set(Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left) / r.width) * (n - 1)))));
+    onAt(Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left) / r.width) * (n - 1)))));
   };
-  const x = i !== null ? (i / (n - 1)) * 100 : 0;
   return (
-    <div className="read-spark" onPointerMove={pick} onPointerDown={pick} onPointerLeave={() => set(null)}>
+    <div className="read-spark" onPointerMove={pick} onPointerDown={pick} onPointerLeave={() => onAt(null)}>
       <Sparkline always values={values} domain={domain} label={label} color={color} />
-      {i !== null && (
-        <>
-          <span className="trend-cursor" aria-hidden style={{ left: `${x}%` }}>
-            <span className="trend-dot" style={{ top: `${((60 - ((values[i] - lo) / (hi - lo || 1)) * 56) / 60) * 100}%` }} />
-          </span>
-          <span className="spark-tip num" style={{ left: `${Math.min(80, Math.max(20, x))}%` }}><strong>{format(values[i])}</strong> {ticks[i]}</span>
-        </>
+      {at !== null && at < n && (
+        <span className="trend-cursor" aria-hidden style={{ left: `${(at / (n - 1)) * 100}%` }}>
+          <span className="trend-dot" style={{ top: `${((60 - ((values[at] - lo) / (hi - lo || 1)) * 56) / 60) * 100}%` }} />
+        </span>
       )}
     </div>
   );
@@ -276,15 +269,19 @@ export function LineChart({ values, labels, tips, format = (v) => v.toFixed(0), 
           <>
             <div className="crosshair" style={{ left: `${hx}%` }} />
             <div className="chart-dot" style={{ left: `${hx}%`, top: `${hy}%` }} />
-            <VizTip head={tips?.[hover] ?? labels[hover]} rows={[{ label: title, value: format(values[hover]), color }]}
-              style={hx > 60 ? { right: `calc(${100 - hx}% + 12px)`, top: -6 } : { left: `calc(${hx}% + 12px)`, top: -6 }} />
           </>
         )}
       </div>
-      <figcaption className="chart-axis">
+      {/* The reading sits under the plot, in the axis row, so it never covers the line it reads. */}
+      <figcaption className={`chart-axis ${hover !== null ? 'reading' : ''}`}>
         <span className="num">{labels[0]}</span>
         {marker && <span className="marker-label">{marker.label}</span>}
         <span className="num">{labels[n - 1]}</span>
+        {hover !== null && (
+          <span className="axis-read num" role="status" style={{ left: `${hx}%`, transform: `translateX(-${hx}%)` }}>
+            <strong>{format(values[hover])}</strong> {tips?.[hover] ?? labels[hover]}
+          </span>
+        )}
       </figcaption>
     </figure>
   );
