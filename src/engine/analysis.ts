@@ -34,7 +34,13 @@ export const MIN_HISTORY = 20;
  * and rank segments that explain many failures with a large lift.
  * Rates count only payments with an outcome, the same definition as every other rate in the console.
  */
-export function findRootCauses(allWindowTx: Transaction[], allBaselineTx: Transaction[], limit = 4): Cluster[] {
+/**
+ * History indexed by segment, kept across live ticks: new payments land in the window, never in the history, so the
+ * same history (same key) is not re-indexed every couple of seconds. The caller's key names the history exactly.
+ */
+const historyIndexes = new Map<string, Map<string, Map<string, { n: number; f: number }>>>();
+
+export function findRootCauses(allWindowTx: Transaction[], allBaselineTx: Transaction[], limit = 4, historyKey?: string): Cluster[] {
   const windowTx = allWindowTx.filter(hasOutcome), baselineTx = allBaselineTx.filter(hasOutcome);
   const failedTotal = windowTx.filter((t) => t.status === 'failed').length || 1;
   // Ranking still needs a reference for a segment without history: the whole history's rate (or 3 % without
@@ -47,9 +53,18 @@ export function findRootCauses(allWindowTx: Transaction[], allBaselineTx: Transa
   combos.push(['gateway', 'bank', 'method']);
 
   // Baseline indexed by segment once per dimension combo (one pass), instead of rescanning it per segment.
-  const baseIndex = new Map<Dim[], Map<string, { n: number; f: number }>>();
+  let baseIndex = historyKey ? historyIndexes.get(historyKey) : undefined;
+  if (!baseIndex) {
+    baseIndex = new Map();
+    if (historyKey) {
+      historyIndexes.set(historyKey, baseIndex);
+      if (historyIndexes.size > 8) historyIndexes.delete(historyIndexes.keys().next().value!);
+    }
+  }
+  const index = baseIndex;
   const baseRate = (dims: Dim[], key: string) => {
-    let idx = baseIndex.get(dims);
+    const id = dims.join(',');
+    let idx = index.get(id);
     if (!idx) {
       idx = new Map();
       for (const t of baselineTx) {
@@ -58,7 +73,7 @@ export function findRootCauses(allWindowTx: Transaction[], allBaselineTx: Transa
         c.n++;
         if (t.status === 'failed') c.f++;
       }
-      baseIndex.set(dims, idx);
+      index.set(id, idx);
     }
     const c = idx.get(key);
     return { failed: c?.f ?? 0, settled: c?.n ?? 0 };

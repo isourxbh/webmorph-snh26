@@ -85,7 +85,8 @@ function trafficWeight(hour: number) {
  */
 export type Scenario = 'linked' | 'unrelated' | 'none';
 
-export function generateDatabase(now = Date.now(), seed = 2026, scenario: Scenario = 'linked'): Database {
+/** `volume` multiplies the hourly traffic (1 ≈ 20k payments over 14 days): the benchmark's 10k / 30k / 60k datasets. */
+export function generateDatabase(now = Date.now(), seed = 2026, scenario: Scenario = 'linked', volume = 1): Database {
   const r = rng(seed);
   const today = startOfDay(now);
   const incidentStart = now - 3 * HOUR;
@@ -100,7 +101,7 @@ export function generateDatabase(now = Date.now(), seed = 2026, scenario: Scenar
     for (let h = 0; h < 24; h++) {
       const hourStart = dayStart + h * HOUR;
       if (hourStart > now) break;
-      const count = Math.round(80 * trafficWeight(h) * (0.85 + r.next() * 0.3) * (day === 0 ? 1.08 : 1));
+      const count = Math.round(80 * volume * trafficWeight(h) * (0.85 + r.next() * 0.3) * (day === 0 ? 1.08 : 1));
       for (let i = 0; i < count; i++) {
         const ts = hourStart + Math.floor(r.next() * HOUR);
         if (ts > now) continue;

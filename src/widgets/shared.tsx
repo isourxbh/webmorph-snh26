@@ -118,7 +118,12 @@ function computeRootCause(db: Database, scope: Scope) {
   const windowTx = applyScope(db.transactions, scope, { ignoreStatus: true });
   const from = scope.from ?? todayWindow(db.now).from;
   const baseline = applyScope(db.transactions, { ...scope, from: from - 7 * DAY, to: from }, { ignoreStatus: true });
-  const clusters = findRootCauses(windowTx, baseline);
+  // The history's exact make-up names it: filters, start, and how many payments settled and failed, end to end.
+  let settled = 0, failedN = 0;
+  for (const t of baseline) { if (t.status !== 'pending') settled++; if (t.status === 'failed') failedN++; }
+  const { from: _f, to: _t, timeLabel: _l, live: _v, rolling: _r, day: _d, ...filters } = scope;
+  const historyKey = `${JSON.stringify(filters)}|${from}|${baseline.length}|${settled}|${failedN}|${baseline[0]?.id}|${baseline[baseline.length - 1]?.id}`;
+  const clusters = findRootCauses(windowTx, baseline, 4, historyKey);
   const top = clusters[0];
   const inTop = (t: Transaction) => !top || Object.entries(top.dims).every(([k, v]) => String(t[k as keyof Transaction]) === v);
   const segTx = top ? windowTx.filter(inTop) : windowTx;

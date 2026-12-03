@@ -405,6 +405,19 @@ describe('root cause analysis on the demo data', () => {
   });
 });
 
+describe('root cause at scale', () => {
+  it('reuses the indexed history across live ticks and gives the same answer', () => {
+    const db = generateDatabase(NOW);
+    const from = startOfDay(NOW);
+    const window = db.transactions.filter((t) => t.ts >= from);
+    const history = db.transactions.filter((t) => t.ts >= from - 7 * 86_400_000 && t.ts < from);
+    expect(findRootCauses(window, history, 4, 'h')).toEqual(findRootCauses(window, history));
+    // A tick: new failing payments arrive in the window; the history (and its key) is unchanged.
+    const fresh = window.slice(0, 6).map((t, i) => ({ ...t, id: `TXT${i}`, ts: NOW + 1000, status: 'failed' as const }));
+    expect(findRootCauses([...fresh, ...window], history, 4, 'h')).toEqual(findRootCauses([...fresh, ...window], history));
+  });
+});
+
 describe('every rate is defensible', () => {
   const pay = (i: number, status: Transaction['status'], ts = NOW - i * 60_000): Transaction => ({
     id: `T${i}`, ts, amount: 500, method: 'Card', gateway: 'Kestrel', bank: 'Meridian Bank', status, errorCode: status === 'failed' ? 'ISSUER_TIMEOUT' : undefined,
