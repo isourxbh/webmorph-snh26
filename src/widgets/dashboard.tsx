@@ -54,7 +54,7 @@ export const kpiRevenue: W = ({ db, scope }) => {
   const { s } = useSeries(db, scope);
   const prev = previousWindow(db, scope);
   const p = prev && summarize(prev).revenue;
-  return <Kpi label="Net revenue" value={inr(cur.revenue)} delta={change(cur.revenue, p)} sub={`${(cur.count - cur.failed).toLocaleString('en-IN')} paid`}
+  return <Kpi label="Net revenue" value={inr(cur.revenue)} delta={change(cur.revenue, p)} sub={`${cur.paid.toLocaleString('en-IN')} paid`}
     progress={vsPrevious(cur.revenue, p, inr, 'Net revenue')} spark={{ values: s.map((b) => b.revenue), label: 'Net revenue trend' }} />;
 };
 

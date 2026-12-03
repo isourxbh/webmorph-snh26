@@ -76,7 +76,16 @@ function trafficWeight(hour: number) {
  *    changed TLS ciphers. That is the root cause the Investigate workflow should find.
  *  - Yesterday's Nimbus settlement has a mismatch; a risky customer is card-testing.
  */
-export function generateDatabase(now = Date.now(), seed = 2026): Database {
+/**
+ * What changed before the Kestrel card failures began, so the demo can show the workflow following the evidence:
+ *  - linked: Kestrel's own deploy 9 minutes before (a rollback is the fix);
+ *  - unrelated: a storefront deploy 5 minutes before that touches no payment service (no rollback: escalate);
+ *  - none: no change at all (escalate to the gateway).
+ * The payments are the same in all three; only the change log differs.
+ */
+export type Scenario = 'linked' | 'unrelated' | 'none';
+
+export function generateDatabase(now = Date.now(), seed = 2026, scenario: Scenario = 'linked'): Database {
   const r = rng(seed);
   const today = startOfDay(now);
   const incidentStart = now - 3 * HOUR;
@@ -170,7 +179,8 @@ export function generateDatabase(now = Date.now(), seed = 2026): Database {
   const ev = (ts: number, kind: OpsEvent['kind'], source: string, title: string, detail: string, severity: OpsEvent['severity']) =>
     events.push({ id: `EV${++e}`, ts, kind, source, title, detail, severity });
 
-  ev(incidentStart - 9 * 60_000, 'deploy', 'Kestrel', 'Kestrel gateway v4.12 rolled out', 'Release notes: updated TLS cipher suite for issuer connections; connection-pool tuning.', 'info');
+  if (scenario === 'linked') ev(incidentStart - 9 * 60_000, 'deploy', 'Kestrel', 'Kestrel gateway v4.12 rolled out', 'Release notes: updated TLS cipher suite for issuer connections; connection-pool tuning.', 'info');
+  if (scenario === 'unrelated') ev(incidentStart - 5 * 60_000, 'deploy', 'Storefront', 'Catalogue search v2.3 deployed', 'Search ranking and autocomplete for the storefront.', 'info');
   ev(incidentStart + 6 * 60_000, 'alert', 'Monitoring', 'Card auth p95 latency > 3s on Kestrel', 'Latency SLO breached for card authorisations routed via Kestrel.', 'warn');
   ev(incidentStart + 14 * 60_000, 'alert', 'Monitoring', 'Failure rate 9× baseline: Kestrel · Card', 'ISSUER_TIMEOUT / TLS handshake errors, concentrated on Meridian Bank BINs.', 'critical');
   ev(incidentStart + 40 * 60_000, 'traffic', 'Checkout', 'Retry storm detected on checkout', 'Customers are re-attempting failed card payments; duplicate-charge risk rising.', 'warn');
@@ -236,7 +246,7 @@ export function generateDatabase(now = Date.now(), seed = 2026): Database {
   });
 
   return {
-    simId: `SIM-${seed}-${now.toString(36)}`, genNow: now, seed,
+    simId: `SIM-${seed}-${now.toString(36)}`, genNow: now, seed, scenario,
     now, transactions: tx, events, settlements, disputes, refunds,
     gateways: [
       { name: 'Kestrel', routingShare: 0.5, status: 'degraded' },

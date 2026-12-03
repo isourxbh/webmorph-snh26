@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import type { Scenario } from './data/generate';
 import { store, useDb } from './data/store';
 import type { Scope } from './data/query';
 import { useEnvironment } from './hooks/useEnvironment';
@@ -362,10 +363,10 @@ export default function App() {
   const widgetProps = { db, scope: plan.scope, intent: session.intent, entities: session.entities, refine, completeStage, goIntent, widen, openRecord };
 
   /** Restart demo (simulation controls): a fresh Kestrel incident; progress, receipts and decisions are cleared. */
-  const resetScenario = () => {
-    morph(() => { store.reset(); setRecords([]); setSnapshotAt(null); });
+  const resetScenario = (scenario: Scenario = 'linked') => {
+    morph(() => { store.reset(scenario); setRecords([]); setSnapshotAt(null); });
     setLive(true);
-    setAnnounce('Demo restarted: the Kestrel incident starts again.');
+    setAnnounce(`Demo restarted: the Kestrel incident starts again${scenario === 'linked' ? ' after a Kestrel deploy' : scenario === 'unrelated' ? ' after an unrelated deploy' : ' with no change before it'}.`);
   };
   /** Investigate now → step 1; a confirmed incident → its Resolution step; a resolved one → straight to its timeline. */
   const investigate = () => {
@@ -507,7 +508,7 @@ export default function App() {
       {panel === 'explain' && <ExplainPanel result={session.result} plan={plan} ctx={ctx} entities={session.entities} onClose={() => setPanel('none')} />}
       {panel === 'context' && <SimulatorPanel sim={sim} setSim={setSim} env={env} theme={theme} setTheme={setThemeState} accent={accent} setAccent={setAccentState} onClose={() => setPanel('none')}
         live={live} setLive={(v) => { setLive(v); if (v) setSnapshotAt(null); }}
-        onResetLearning={() => { setLearned(emptyLearned()); setPanel('none'); }} onResetData={() => { setPanel('none'); resetScenario(); }} />}
+        scenario={db.scenario ?? 'linked'} onResetLearning={() => { setLearned(emptyLearned()); setPanel('none'); }} onResetData={(sc) => { setPanel('none'); resetScenario(sc); }} />}
       {panel === 'workspaces' && <WorkspacesPanel items={workspaces} error={wsError} onClose={() => setPanel('none')} onSave={saveWorkspace} onOpen={openWorkspace} onDelete={deleteWorkspace}
         defaultName={workspaceName} />}
       {records.length > 0 && <RecordPanel db={db} stack={records} open={openRecord} back={() => setRecords((st) => st.slice(0, -1))} onClose={() => setRecords([])}

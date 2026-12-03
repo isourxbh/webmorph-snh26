@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import { generateDatabase } from './generate';
+import { generateDatabase, type Scenario } from './generate';
+import { vsNormal } from './query';
 import { incidentStatus } from './incident';
 import type {
   Database, Dispute, Incident, IncidentAction, OpsEvent, PaymentMethod, Receipt, Refund, Region, Settlement, Transaction,
@@ -97,6 +98,7 @@ export interface SimSnapshot {
   simId: string;
   genNow: number;
   seed: number;
+  scenario?: Scenario;
   gateways: Database['gateways'];
   settlements: Settlement[];
   disputes: Dispute[];
@@ -114,7 +116,7 @@ export interface SimSnapshot {
 
 export function toSnapshot(d: Database): SimSnapshot {
   return {
-    v: 1, savedAt: Date.now(), simId: d.simId, genNow: d.genNow, seed: d.seed,
+    v: 1, savedAt: Date.now(), simId: d.simId, genNow: d.genNow, seed: d.seed, scenario: d.scenario,
     gateways: d.gateways, settlements: d.settlements, disputes: d.disputes, refunds: d.refunds,
     blockedCustomers: d.blockedCustomers, allowedCustomers: d.allowedCustomers, notifiedMerchants: d.notifiedMerchants,
     incident: d.incident, receipts: d.receipts, actions: d.events.filter((e) => e.kind === 'action'),
@@ -124,7 +126,7 @@ export function toSnapshot(d: Database): SimSnapshot {
 }
 
 export function fromSnapshot(s: SimSnapshot): Database {
-  const base = generateDatabase(s.genNow, s.seed);
+  const base = generateDatabase(s.genNow, s.seed, s.scenario ?? 'linked');
   const patch = new Map(s.patches.map(([id, status, code, at]) => [id, { status, code, at }]));
   const patched = base.transactions.map((t) => {
     const p = patch.get(t.id);
@@ -198,8 +200,8 @@ export const store = {
     listeners.add(l);
     return () => listeners.delete(l);
   },
-  /** A fresh run of the Kestrel incident scenario (new simulation id, so old progress no longer applies). */
-  reset() { commit(generateDatabase()); },
+  /** A fresh run of the Kestrel incident (new simulation id, so old progress no longer applies). */
+  reset(scenario: Scenario = 'linked') { commit(generateDatabase(Date.now(), 2026, scenario)); },
   snapshot: () => toSnapshot(db),
   /** Replace the running simulation with a saved one (opening a saved workspace). */
   restore(s: SimSnapshot) { commit(fromSnapshot(s)); },
@@ -222,7 +224,7 @@ function receipt(d: Database, r: Omit<Receipt, 'id' | 'ts'>): Receipt[] {
 function onIncident(d: Database, a: IncidentAction, gateway?: string): Incident | undefined {
   const inc = d.incident;
   if (!inc || inc.resolvedAt || (gateway !== undefined && gateway !== inc.gateway)) return inc;
-  const fixes = a.kind === 'reroute' || a.kind === 'rollback';
+  const fixes = a.kind === 'reroute' || a.kind === 'rollback' || a.kind === 'escalate';
   return { ...inc, actions: [...inc.actions, a], fixedAt: inc.fixedAt ?? (fixes ? a.ts : undefined) };
 }
 
@@ -231,17 +233,17 @@ export const api = {
    * Locks the incident target. Later retries change which segment ranks first; the incident keeps the
    * target, failover gateway and "normal" routing captured here.
    */
-  confirmIncident(c: { dims: Incident['dims']; label: string; gateway: string; failRate: number; baselineRate: number; onset?: number; suspect?: { title: string; ts: number } }): Incident {
+  confirmIncident(c: { dims: Incident['dims']; label: string; gateway: string; failRate: number; baselineRate: number | null; sample?: Incident['sample']; onset?: number; suspect?: { title: string; ts: number } }): Incident {
     const d = db;
     if (d.incident && !d.incident.resolvedAt) return d.incident;
     const failover = d.gateways.filter((g) => g.name !== c.gateway && g.status === 'healthy').sort((a, b) => a.routingShare - b.routingShare)[0]?.name ?? 'Aurora';
     const incident: Incident = {
       id: `INC-${(Date.now() % 100_000).toString().padStart(5, '0')}`, dims: c.dims, label: c.label, gateway: c.gateway, failover,
-      onset: c.onset, confirmedAt: Date.now(), failRate: c.failRate, baselineRate: c.baselineRate,
+      onset: c.onset, confirmedAt: Date.now(), failRate: c.failRate, baselineRate: c.baselineRate, sample: c.sample,
       routeBefore: Object.fromEntries(d.gateways.map((g) => [g.name, g.routingShare])), suspect: c.suspect,
       actions: [], retried: 0, recovered: 0,
     };
-    commit({ ...d, incident, events: logAction(d, `Confirmed incident ${incident.id}`, `${c.label}: ${Math.round(c.failRate * 100)}% failing vs ${(c.baselineRate * 100).toFixed(1)}% normally.`, 'warn') });
+    commit({ ...d, incident, events: logAction(d, `Confirmed incident ${incident.id}`, `${c.label}: ${c.sample ? `${c.sample.failed} of ${c.sample.settled} settled payments failed, ` : ''}${vsNormal(c.failRate, c.baselineRate)}.`, 'warn') });
     return incident;
   },
   /** Retries failed transactions. Recovery is much higher once traffic is off the broken path. */
@@ -280,11 +282,20 @@ export const api = {
       events: logAction(d, `Rerouted card traffic ${from} → ${to}`, detail),
     });
   },
+  /** Rolls back the change linked to the incident (the playbook offers this only when there is one). */
   rollback(gateway: string) {
     const d = db;
+    const change = d.incident?.suspect?.title ?? `${gateway}'s last change`;
     const gateways = d.gateways.map((g) => (g.name === gateway ? { ...g, status: 'healthy' as const } : g));
-    commit({ ...d, gateways, incident: onIncident(d, { kind: 'rollback', ts: Date.now(), detail: `${gateway} v4.12 → v4.11` }, gateway),
-      events: logAction(d, `Requested rollback of ${gateway} v4.12`, `${gateway} confirmed rollback to v4.11; error rate returning to baseline.`) });
+    commit({ ...d, gateways, incident: onIncident(d, { kind: 'rollback', ts: Date.now(), detail: `Rolled back: ${change}` }, gateway),
+      events: logAction(d, `Requested rollback: ${change}`, `${gateway} confirmed the rollback; error rate returning to baseline.`) });
+  },
+  /** No change of ours to roll back: hand the gateway the evidence. (Simulated: the gateway fixes its side.) */
+  escalate(gateway: string, evidence: string) {
+    const d = db;
+    const gateways = d.gateways.map((g) => (g.name === gateway ? { ...g, status: 'healthy' as const } : g));
+    commit({ ...d, gateways, incident: onIncident(d, { kind: 'escalate', ts: Date.now(), detail: `Escalated to ${gateway}` }, gateway),
+      events: logAction(d, `Escalated to ${gateway}`, `Sent: ${evidence} ${gateway} restarted its issuer connections; error rate returning to baseline.`) });
   },
   /** Restores the routing captured when the incident was confirmed (or the defaults without one). */
   restoreRouting() {

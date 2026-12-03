@@ -135,8 +135,11 @@ describe('metrics never answer for the wrong population', () => {
 describe('the incident record', () => {
   const confirm = () => {
     const { scope } = request("Investigate today's failed transactions");
-    const { top, onset } = rootCauseOf(store.get(), scope);
-    const inc = api.confirmIncident({ dims: top.dims, label: top.label, gateway: top.dims.gateway ?? 'Kestrel', failRate: top.failRate, baselineRate: top.baselineRate, onset });
+    const { top, onset, events } = rootCauseOf(store.get(), scope);
+    // As the Confirm button does: the change linked to the segment (if any) becomes the suspect.
+    const linked = events.find((e) => e.role === 'likely cause')?.event;
+    const inc = api.confirmIncident({ dims: top.dims, label: top.label, gateway: top.dims.gateway ?? 'Kestrel', failRate: top.failRate, baselineRate: top.baselineRate, onset,
+      suspect: linked && { title: linked.title, ts: linked.ts } });
     return { scope, inc };
   };
 
@@ -167,7 +170,7 @@ describe('the incident record', () => {
     api.notifyMerchants(incidentStatus(store.get())!.merchants, { incident: true });
     api.restoreRouting();
     const st = incidentStatus(store.get())!;
-    expect(Object.values(st.steps).every(Boolean)).toBe(true);
+    expect(st.required.every((k) => st.steps[k])).toBe(true);
     // Every step is recorded, but nothing has been observed after the fix yet: not resolved.
     expect(st.evidence.n).toBeLessThan(OBSERVE_MIN);
     expect(store.get().incident!.resolvedAt).toBeUndefined();
@@ -201,7 +204,7 @@ describe('the incident record', () => {
       method: (resolved.dims.method ?? template.method) as typeof template.method, status: 'failed' as const, errorCode: 'ISSUER_TIMEOUT', retried: undefined, retriedAt: undefined };
     const st = incidentStatus({ ...db, transactions: [late, ...db.transactions] })!;
     expect(st.resolved).toBe(true);
-    expect(Object.values(st.steps).every(Boolean)).toBe(true);
+    expect(st.required.every((k) => st.steps[k])).toBe(true);
     expect(st.evidence.n).toBe(resolved.verified!.n);
     expect(st.since!.failed.map((x) => x.id)).toEqual(['TX-LATE']);
     expect(st.since!.recoverable.map((x) => x.id)).toEqual(['TX-LATE']);
@@ -241,6 +244,46 @@ describe('the incident record', () => {
       expect(fresh.store.get().simId).toBe(store.get().simId);
       expect(fresh.store.get().allowedCustomers).toContain('CUS-TEST');
     } finally { delete g.localStorage; }
+  });
+});
+
+describe('the playbook follows the evidence', () => {
+  // The same failing payments in all three runs; only what changed before them differs.
+  it.each([
+    ['linked', 'rollback', /Kestrel gateway v4\.12 rolled out/],
+    ['unrelated', 'escalate', /No change linked to .* \(Catalogue search v2\.3 deployed, \d+ min before, touches none of it\)/],
+    ['none', 'escalate', /No change linked to .* before the failures began, so nothing to roll back\./],
+  ] as const)('%s change before the failures → %s', (scenario, step, why) => {
+    store.reset(scenario);
+    const { scope } = request("Investigate today's failed transactions");
+    const { top, onset, events } = rootCauseOf(store.get(), scope);
+    expect(top.dims.gateway).toBe('Kestrel');
+    const linked = events.find((e) => e.role === 'likely cause')?.event;
+    expect(!!linked).toBe(scenario === 'linked');
+    // The unrelated deploy still shows on the timeline — as context with no link, never as the suspect.
+    const related = render('related_events', scope, 'investigate_failures');
+    if (scenario === 'unrelated') expect(related).toMatch(/Catalogue search v2\.3 deployed.*context.*no link to the failing segment/s);
+
+    const inc = api.confirmIncident({ dims: top.dims, label: top.label, gateway: 'Kestrel', failRate: top.failRate, baselineRate: top.baselineRate, onset,
+      suspect: linked && { title: linked.title, ts: linked.ts } });
+    const st = incidentStatus(store.get())!;
+    expect(st.required).toEqual(['reroute', step, 'retry', 'notify', 'restore']);
+    const html = render('resolution', scope, 'investigate_failures');
+    expect(html).toMatch(why);
+    expect(html.includes('Request rollback')).toBe(step === 'rollback');
+    expect(html.includes('>Escalate</button>')).toBe(step === 'escalate');
+
+    // Working through the steps it asks for resolves it; a rollback is never needed without a linked change.
+    api.reroute(inc.gateway, inc.failover);
+    if (step === 'rollback') api.rollback(inc.gateway); else api.escalate(inc.gateway, 'evidence');
+    api.retryFailed(incidentStatus(store.get())!.recoverable.map((t) => t.id), { incident: true });
+    api.notifyMerchants(incidentStatus(store.get())!.merchants, { incident: true });
+    api.restoreRouting();
+    let t = Date.now();
+    for (let i = 0; i < 600 && !store.get().incident!.resolvedAt; i++) store.tick((t += 4000));
+    expect(store.get().incident!.resolvedAt).toBeDefined();
+    expect(store.get().incident!.actions.some((a) => a.kind === 'rollback')).toBe(step === 'rollback');
+    store.reset();
   });
 });
 

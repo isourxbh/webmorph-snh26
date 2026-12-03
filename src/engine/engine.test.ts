@@ -7,8 +7,9 @@ import { emptyLearned, implicitIntent, learnCorrection, rateLayout, rateWidget, 
 import { matchRoot } from './text';
 import { repairQuery } from './spell';
 import { generateDatabase, startOfDay } from '../data/generate';
-import { applyScope } from '../data/query';
-import { correlateEvents, detectOnset, findRootCauses } from './analysis';
+import { applyScope, summarize } from '../data/query';
+import type { OpsEvent, Transaction } from '../data/types';
+import { correlateEvents, describeCluster, detectOnset, findRootCauses, MIN_HISTORY } from './analysis';
 import { api, store } from '../data/store';
 import { rootCauseOf } from '../widgets/shared';
 
@@ -401,6 +402,65 @@ describe('root cause analysis on the demo data', () => {
     expect(onset).toBeDefined();
     const [first] = correlateEvents(db.events, onset, top, NOW);
     expect(first.event.title).toMatch(/Kestrel gateway v4.12/);
+  });
+});
+
+describe('every rate is defensible', () => {
+  const pay = (i: number, status: Transaction['status'], ts = NOW - i * 60_000): Transaction => ({
+    id: `T${i}`, ts, amount: 500, method: 'Card', gateway: 'Kestrel', bank: 'Meridian Bank', status, errorCode: status === 'failed' ? 'ISSUER_TIMEOUT' : undefined,
+    latencyMs: 400, merchant: 'Saffron Kitchen', region: 'North', riskScore: 5, customerId: `C${i}`,
+  });
+  // 8 went through, 4 failed, 8 still pending, and no history at all for this segment.
+  const window = [...Array.from({ length: 8 }, (_, i) => pay(i, 'success')), ...Array.from({ length: 4 }, (_, i) => pay(10 + i, 'failed')),
+    ...Array.from({ length: 8 }, (_, i) => pay(20 + i, 'pending'))];
+
+  it('the dashboard and the investigation count the same failures over the same payments', () => {
+    const s = summarize(window);
+    expect(s).toMatchObject({ failed: 4, settled: 12 });
+    const [top] = findRootCauses(window, []);
+    // Pending payments have no outcome yet: 4 of 12, not 4 of 20.
+    expect(top).toMatchObject({ failed: 4, total: 12 });
+    expect(top.failRate).toBeCloseTo(s.failed / s.settled);
+    expect(describeCluster(top)).toContain('4 of 12 settled payments failed (33%)');
+  });
+
+  it('without history there is no baseline and no lift — and it says so, instead of a made-up 3 %', () => {
+    const [top] = findRootCauses(window, []);
+    expect(top.baselineRate).toBeNull();
+    expect(top.lift).toBeNull();
+    expect(describeCluster(top)).toMatch(/no history to compare with \(0 settled payments in the previous 7 days, 20 needed\)/);
+    expect(describeCluster(top)).not.toMatch(/×|3\.0%/);
+  });
+
+  it('with history, the baseline names what it was measured on', () => {
+    const history = Array.from({ length: 100 }, (_, i) => pay(100 + i, i < 3 ? 'failed' : 'success', NOW - 2 * 86_400_000 - i * 60_000));
+    const [top] = findRootCauses(window, history);
+    expect(top.history).toEqual({ failed: 3, settled: 100 });
+    expect(top.baselineRate).toBeCloseTo(0.03);
+    expect(top.lift).toBeCloseTo((4 / 12) / 0.03);
+    expect(describeCluster(top)).toContain('vs 3.0% over the previous 7 days (3 of 100), 11.1× its usual rate');
+    expect(MIN_HISTORY).toBe(20);
+  });
+});
+
+describe('a change is a likely cause only when it is linked to the failures', () => {
+  const onset = NOW - 3 * 3_600_000;
+  const cluster = { dims: { gateway: 'Kestrel', bank: 'Meridian Bank', method: 'Card' } } as Parameters<typeof correlateEvents>[2];
+  const change = (source: string, title: string, detail: string, minutes = -5): OpsEvent => ({ id: title, ts: onset + minutes * 60_000, kind: 'deploy', source, title, detail, severity: 'info' });
+
+  it('a Kestrel deploy just before the onset is the likely cause', () => {
+    const [e] = correlateEvents([change('Kestrel', 'Kestrel gateway v4.12 rolled out', 'TLS changes', -9)], onset, cluster, NOW);
+    expect(e.role).toBe('likely cause');
+  });
+
+  it('an unrelated deploy five minutes before is context, with no link — never the suspect', () => {
+    const [e] = correlateEvents([change('Storefront', 'Catalogue search v2.3 deployed', 'Search ranking and autocomplete for the storefront.')], onset, cluster, NOW);
+    expect(e.role).toBe('context');
+    expect(e.why).toMatch(/no link to the failing segment/);
+  });
+
+  it('with no change at all there is no likely cause', () => {
+    expect(correlateEvents([], onset, cluster, NOW).some((e) => e.role === 'likely cause')).toBe(false);
   });
 });
 

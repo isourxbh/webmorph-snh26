@@ -321,7 +321,7 @@ export const revenueSummary: W = ({ db, scope }) => {
   const cur = summarize(useScoped(db, scope));
   const prev = previousWindow(db, scope);
   const p = prev && summarize(prev);
-  const paid = cur.count - cur.failed, prevPaid = p ? p.count - p.failed : 0;
+  const paid = cur.paid, prevPaid = p ? p.paid : 0;
   return (
     <KpiRow>
       <Kpi label="Net revenue" value={inr(cur.revenue)} delta={change(cur.revenue, p?.revenue)} />

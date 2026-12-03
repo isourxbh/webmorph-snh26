@@ -35,12 +35,24 @@ export function applyScope(txs: Transaction[], s: Scope, opts: { ignoreStatus?: 
     (s.maxAmount === undefined || t.amount <= s.maxAmount));
 }
 
+/**
+ * One definition for every rate in the console. A payment has an outcome once it went through or failed; a
+ * pending payment has none yet and is left out of every rate. A payment refunded later did go through (the path
+ * worked), so it counts as a success — but not as revenue, which counts only the money kept.
+ */
+export const hasOutcome = (t: Pick<Transaction, 'status'>) => t.status !== 'pending';
+export const wentThrough = (t: Pick<Transaction, 'status'>) => t.status === 'success' || t.status === 'refunded';
+
 export interface Summary {
   count: number;
   volume: number;
   failed: number;
-  /** Payments with a final outcome (success or failed): the success rate's denominator. */
+  /** Went through, refunded later or not. */
+  succeeded: number;
+  /** Payments with an outcome (went through or failed): every rate's denominator. */
   settled: number;
+  /** Went through and kept (not refunded): what revenue and the average ticket count. */
+  paid: number;
   /** null when nothing has settled: there is no rate to report, never a made-up 100 %. */
   successRate: number | null;
   avgLatency: number;
@@ -48,17 +60,18 @@ export interface Summary {
 }
 
 export function summarize(txs: Transaction[]): Summary {
-  let volume = 0, failed = 0, success = 0, lat = 0, revenue = 0;
+  let volume = 0, failed = 0, succeeded = 0, paid = 0, lat = 0, revenue = 0;
   for (const t of txs) {
     volume += t.amount;
     lat += t.latencyMs;
     if (t.status === 'failed') failed++;
-    if (t.status === 'success') { success++; revenue += t.amount; }
+    else if (wentThrough(t)) succeeded++;
+    if (t.status === 'success') { paid++; revenue += t.amount; }
   }
-  const settled = success + failed;
+  const settled = succeeded + failed;
   return {
-    count: txs.length, volume, failed, revenue, settled,
-    successRate: settled ? success / settled : null,
+    count: txs.length, volume, failed, succeeded, paid, revenue, settled,
+    successRate: settled ? succeeded / settled : null,
     avgLatency: txs.length ? lat / txs.length : 0,
   };
 }
@@ -76,17 +89,19 @@ export function groupBy<K extends string>(txs: Transaction[], key: (t: Transacti
 /** Buckets transactions into equal time slices between from..to. */
 export function series(txs: Transaction[], from: number, to: number, buckets: number) {
   const size = (to - from) / buckets;
-  const out = Array.from({ length: buckets }, (_, i) => ({ t: from + i * size, count: 0, failed: 0, volume: 0, revenue: 0, latency: 0 }));
+  const out = Array.from({ length: buckets }, (_, i) => ({ t: from + i * size, count: 0, settled: 0, failed: 0, volume: 0, revenue: 0, latency: 0 }));
   for (const t of txs) {
     const i = Math.floor((t.ts - from) / size);
     if (i < 0 || i >= buckets) continue;
     out[i].count++;
+    if (hasOutcome(t)) out[i].settled++;
     out[i].volume += t.amount;
     out[i].latency += t.latencyMs;
     if (t.status === 'failed') out[i].failed++;
     if (t.status === 'success') out[i].revenue += t.amount;
   }
-  return out.map((b) => ({ ...b, failRate: b.count ? b.failed / b.count : 0, avgLatency: b.count ? b.latency / b.count : 0 }));
+  // Failure rate over payments with an outcome, as everywhere else (a bucket of only pending payments has none).
+  return out.map((b) => ({ ...b, failRate: b.settled ? b.failed / b.settled : 0, avgLatency: b.count ? b.latency / b.count : 0 }));
 }
 
 export const inr = (n: number) =>
@@ -98,6 +113,9 @@ export const pct = (n: number, d = 1) => (n * 100).toFixed(d) + '%';
 export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-IN')} ${n === 1 ? one : many}`;
 /** A rate that may not exist (no settled payments): "—" instead of a confident number. */
 export const rateText = (n: number | null, d = 1) => (n === null ? '—' : pct(n, d));
+/** "49% failing vs 3.3% normally", or "49% failing (no history to compare with)". */
+export const vsNormal = (failRate: number, baselineRate: number | null) =>
+  `${(failRate * 100).toFixed(0)}% failing ${baselineRate === null ? '(no history to compare with)' : `vs ${(baselineRate * 100).toFixed(1)}% normally`}`;
 export const timeOf = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 export const dateOf = (ts: number) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' });
 export function ago(ts: number, now: number) {

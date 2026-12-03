@@ -80,7 +80,7 @@ export interface GatewayState {
 
 /** One step an operator took against a confirmed incident (recorded, never inferred from the data). */
 export interface IncidentAction {
-  kind: 'reroute' | 'rollback' | 'retry' | 'notify' | 'restore';
+  kind: 'reroute' | 'rollback' | 'escalate' | 'retry' | 'notify' | 'restore';
   ts: number;
   detail: string;
 }
@@ -100,14 +100,16 @@ export interface Incident {
   failover: string;
   onset?: number;
   confirmedAt: number;
-  /** Segment failure rate when confirmed, and its normal baseline. */
+  /** Segment failure rate when confirmed, and its normal baseline (null: too little history to have one). */
   failRate: number;
-  baselineRate: number;
+  baselineRate: number | null;
+  /** What those rates were measured on: failed of settled, now and over the previous 7 days. */
+  sample?: { failed: number; settled: number; history: { failed: number; settled: number } };
   /** Card routing shares at confirmation ("normal routing" to restore). */
   routeBefore: Record<string, number>;
   suspect?: { title: string; ts: number };
   actions: IncidentAction[];
-  /** First reroute or rollback: recovery is observed from here on. */
+  /** First reroute, rollback or escalation: recovery is observed from here on. */
   fixedAt?: number;
   /** Set once every step is recorded and new payments on the affected path are back to normal. */
   resolvedAt?: number;
@@ -139,6 +141,8 @@ export interface Database {
   /** Generation time and seed: the seeded base data can be rebuilt exactly from these two. */
   genNow: number;
   seed: number;
+  /** What changed before the incident (see generateDatabase). */
+  scenario: 'linked' | 'unrelated' | 'none';
   now: number;
   transactions: Transaction[];
   events: OpsEvent[];

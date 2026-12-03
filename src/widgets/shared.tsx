@@ -93,9 +93,9 @@ export function seriesOf(db: Database, scope: Scope) {
 export const useSeries = (db: Database, scope: Scope) => useMemo(() => seriesOf(db, scope), [db, scope]);
 
 /** Success rate per bucket over a rolling three-bucket window, so a quiet hour with one failure doesn't read as a crash. */
-export const smoothRate = (buckets: { count: number; failed: number }[]) => buckets.map((_, i) => {
+export const smoothRate = (buckets: { settled: number; failed: number }[]) => buckets.map((_, i) => {
   const w = buckets.slice(Math.max(0, i - 2), i + 1);
-  const n = w.reduce((a, b) => a + b.count, 0), f = w.reduce((a, b) => a + b.failed, 0);
+  const n = w.reduce((a, b) => a + b.settled, 0), f = w.reduce((a, b) => a + b.failed, 0);
   return n ? 1 - f / n : 1;
 });
 

@@ -1,4 +1,5 @@
 import type { Database, Incident, Transaction } from './types';
+import { hasOutcome } from './query';
 
 const MIN = 60_000;
 /** Errors worth retrying: the path failed, not the customer. Declines are never retried. */
@@ -6,7 +7,12 @@ export const TRANSIENT = ['ISSUER_TIMEOUT', 'TLS_HANDSHAKE_FAILED', 'NETWORK_ERR
 /** New payments on the affected path needed after the fix before recovery counts as verified. */
 export const OBSERVE_MIN = 8;
 
-export type StepKey = 'reroute' | 'rollback' | 'retry' | 'notify' | 'restore';
+export type StepKey = 'reroute' | 'rollback' | 'escalate' | 'retry' | 'notify' | 'restore';
+/**
+ * The steps an incident needs. Step two follows the evidence: roll back the change linked to the failing segment
+ * when there is one; otherwise there is nothing of ours to roll back, and the gateway is given the evidence.
+ */
+export const stepsFor = (inc: Pick<Incident, 'suspect'>): StepKey[] => ['reroute', inc.suspect ? 'rollback' : 'escalate', 'retry', 'notify', 'restore'];
 
 /** Payments inside the incident's confirmed segment (e.g. Kestrel · Meridian Bank · Card). */
 export const inSegment = (inc: Pick<Incident, 'dims'>) => (t: Transaction) =>
@@ -26,8 +32,17 @@ export function since(db: Pick<Database, 'transactions'>, from: number): Transac
   return out;
 }
 
+/** A segment from the onset on (until `until`): failed of settled — "how bad is it since it began". */
+export function sinceOnset(db: Pick<Database, 'transactions'>, dims: Incident['dims'], onset: number, until = Infinity) {
+  const seg = inSegment({ dims });
+  const xs = since(db, onset).filter((t) => seg(t) && hasOutcome(t) && t.ts < until);
+  return { failed: xs.filter((t) => t.status === 'failed').length, settled: xs.length };
+}
+
 export interface IncidentStatus {
   inc: Incident;
+  /** The steps this incident needs (stepsFor), in order. */
+  required: StepKey[];
   /** Each playbook step is done only when its action is recorded against the confirmed target. */
   steps: Record<StepKey, boolean>;
   /** Failed, transient, not yet retried: exactly what Retry will act on. */
@@ -37,7 +52,7 @@ export interface IncidentStatus {
   /** Merchants with failed (or retried) payments in the segment. */
   merchants: string[];
   /** Before / after on the affected path, measured on payments that arrived after the first fix (frozen once resolved). */
-  evidence: { n: number; failed: number; rate: number | null; before: number; target: number; pass: boolean };
+  evidence: { n: number; failed: number; rate: number | null; before: number; beforeOf?: { failed: number; settled: number }; target: number; pass: boolean };
   resolved: boolean;
   /** After resolution: new failures in the segment, reported separately — they never reopen the closed record. */
   since?: { failed: Transaction[]; recoverable: Transaction[] };
@@ -51,14 +66,16 @@ export function incidentStatus(db: Database): IncidentStatus | undefined {
   const inc = db.incident;
   if (!inc) return undefined;
   const seg = inSegment(inc);
+  const required = stepsFor(inc);
   if (inc.resolvedAt && inc.verified) {
-    // A resolved incident is a historical record: all five steps were recorded and recovery was verified.
+    // A resolved incident is a historical record: every step it needed was recorded and recovery was verified.
     const after = since(db, inc.resolvedAt + 1).filter((t) => seg(t) && t.status === 'failed');
     const v = inc.verified;
+    const all: StepKey[] = ['reroute', 'rollback', 'escalate', 'retry', 'notify', 'restore'];
     return {
-      inc, steps: { reroute: true, rollback: true, retry: true, notify: true, restore: true }, recoverable: [], remaining: v.remaining,
+      inc, required, steps: Object.fromEntries(all.map((k) => [k, required.includes(k)])) as Record<StepKey, boolean>, recoverable: [], remaining: v.remaining,
       merchants: [...db.notifiedMerchants].sort(),
-      evidence: { n: v.n, failed: v.failed, rate: v.rate, before: v.before, target: Math.max(0.08, 2.5 * inc.baselineRate), pass: true },
+      evidence: { n: v.n, failed: v.failed, rate: v.rate, before: v.before, target: recoveryTarget(inc), pass: true },
       resolved: true,
       since: { failed: after, recoverable: after.filter((t) => !t.retried && TRANSIENT.includes(t.errorCode ?? '')) },
     };
@@ -77,26 +94,33 @@ export function incidentStatus(db: Database): IncidentStatus | undefined {
   const steps: Record<StepKey, boolean> = {
     reroute: has('reroute'),
     rollback: has('rollback'),
+    escalate: has('escalate'),
     retry: has('retry') && recoverable.length === 0,
     notify: has('notify') && merchants.every((m) => db.notifiedMerchants.includes(m)),
     restore: has('restore'),
   };
 
   const path = onPath(inc);
-  const during = since(db, inc.onset ?? start).filter((t) => path(t) && t.ts < (inc.fixedAt ?? db.now));
-  const before = during.length ? during.filter((t) => t.status === 'failed').length / during.length : inc.failRate;
-  const observed = inc.fixedAt ? since(db, inc.fixedAt + 1).filter(path) : [];
+  // Rates over payments with an outcome, like every other rate (a payment still pending proves nothing yet).
+  const during = since(db, inc.onset ?? start).filter((t) => path(t) && hasOutcome(t) && t.ts < (inc.fixedAt ?? db.now));
+  const duringFailed = during.filter((t) => t.status === 'failed').length;
+  const before = during.length ? duringFailed / during.length : inc.failRate;
+  const observed = inc.fixedAt ? since(db, inc.fixedAt + 1).filter((t) => path(t) && hasOutcome(t)) : [];
   const obsFailed = observed.filter((t) => t.status === 'failed').length;
   const rate = observed.length ? obsFailed / observed.length : null;
-  const target = Math.max(0.08, 2.5 * inc.baselineRate);
+  const target = recoveryTarget(inc);
   const pass = observed.length >= OBSERVE_MIN && rate !== null && rate <= target;
 
   return {
-    inc, steps, recoverable, remaining: failed.length, merchants,
-    evidence: { n: observed.length, failed: obsFailed, rate, before, target, pass },
-    resolved: Object.values(steps).every(Boolean) && pass,
+    inc, required, steps, recoverable, remaining: failed.length, merchants,
+    evidence: { n: observed.length, failed: obsFailed, rate, before, beforeOf: during.length ? { failed: duringFailed, settled: during.length } : undefined, target, pass },
+    resolved: required.every((k) => steps[k]) && pass,
   };
 }
+
+/** Back to normal: at most 2.5× the segment's usual failure rate, and never stricter than 8 % (a few payments are
+ *  a small sample). Without a usual rate to compare with, the 8 % floor is the target. */
+export const recoveryTarget = (inc: Pick<Incident, 'baselineRate'>) => Math.max(0.08, 2.5 * (inc.baselineRate ?? 0));
 
 /** "3m 12s", "1h 4m": elapsed time for outcomes. */
 export function duration(ms: number) {

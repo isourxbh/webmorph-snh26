@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Database } from '../data/types';
+import type { Scenario } from '../data/generate';
 import { ago, inr, pct, plural, timeOf, type Scope } from '../data/query';
 import { todayWindow } from '../data/generate';
 import { duration, incidentStatus } from '../data/incident';
@@ -184,11 +185,20 @@ export interface SimState {
   a11y: Partial<A11yPrefs>;
 }
 
-export function SimulatorPanel({ sim, setSim, env, theme, setTheme, accent, setAccent, live, setLive, onResetLearning, onResetData, onClose }: {
+const SCENARIO_NOTE: Record<Scenario, string> = {
+  linked: 'Kestrel card payments fail 9 minutes after a Kestrel deploy: the playbook offers a rollback.',
+  unrelated: 'The same failures, 5 minutes after a storefront deploy that touches no payment service: no rollback, escalate to Kestrel.',
+  none: 'The same failures with no change before them: no rollback, escalate to Kestrel.',
+};
+
+export function SimulatorPanel({ sim, setSim, env, theme, setTheme, accent, setAccent, live, setLive, scenario, onResetLearning, onResetData, onClose }: {
   sim: SimState; setSim: (s: SimState) => void; env: UIContext; theme: Theme; setTheme: (t: Theme) => void;
-  accent: Accent; setAccent: (a: Accent) => void; live: boolean; setLive: (v: boolean) => void; onResetLearning: () => void; onResetData: () => void; onClose: () => void;
+  accent: Accent; setAccent: (a: Accent) => void; live: boolean; setLive: (v: boolean) => void; scenario: Scenario;
+  onResetLearning: () => void; onResetData: (s: Scenario) => void; onClose: () => void;
 }) {
   const [confirm, setConfirm] = useState(false);
+  // The change log the restarted demo begins with; the payments are the same in all three.
+  const [next, setNext] = useState<Scenario>(scenario);
   const seg = <T extends string | number>(label: string, value: T, options: [T, ReactNode][], on: (v: T) => void) => (
     <fieldset className="seg">
       <legend>{label}</legend>
@@ -208,13 +218,14 @@ export function SimulatorPanel({ sim, setSim, env, theme, setTheme, accent, setA
       <fieldset className="seg sim-controls">
         <legend>Simulation</legend>
         {seg('Live payments', live ? 'on' : 'off', [['on', 'Streaming'], ['off', 'Paused']], (v) => setLive(v === 'on'))}
+        {seg('Before the failures', next, [['linked', 'Kestrel deploy'], ['unrelated', 'Unrelated deploy'], ['none', 'No change']], (v) => { setNext(v); if (v !== scenario) setConfirm(true); })}
         <div className="restart">
           <div className="grow">
             <strong>Restart demo</strong>
-            <div className="small muted">Starts the Kestrel incident again. Clears your progress, receipts and decisions.</div>
+            <div className="small muted">{SCENARIO_NOTE[next]} Clears your progress, receipts and decisions.</div>
           </div>
           {confirm
-            ? <span className="row gap"><button className="btn sm" onClick={() => { setConfirm(false); onResetData(); }}>Restart</button><button className="btn ghost sm" onClick={() => setConfirm(false)}>Cancel</button></span>
+            ? <span className="row gap"><button className="btn sm" onClick={() => { setConfirm(false); onResetData(next); }}>Restart</button><button className="btn ghost sm" onClick={() => { setConfirm(false); setNext(scenario); }}>Cancel</button></span>
             : <button className="btn ghost sm" onClick={() => setConfirm(true)}><Icon name="retry" size={13} /> Restart demo</button>}
         </div>
       </fieldset>
@@ -417,7 +428,7 @@ export function IncidentBanner({ db, onInvestigate }: { db: Database; onInvestig
   if (!critical || db.gateways.every((g) => g.status === 'healthy')) return null;
   const { top, segTx, onset } = rootCauseOf(db, todayScope(db.now));
   const failed = segTx.filter((t) => t.status === 'failed');
-  const done = st ? Object.values(st.steps).filter(Boolean).length : 0;
+  const done = st ? st.required.filter((k) => st.steps[k]).length : 0;
   return (
     <section className="incident critical" aria-label="Critical incident">
       <span className="incident-tag"><span className="incident-pulse" aria-hidden /> Critical</span>
@@ -425,7 +436,7 @@ export function IncidentBanner({ db, onInvestigate }: { db: Database; onInvestig
         <strong>{critical.title}</strong>
         <span className="incident-sub num">
           {top ? `${plural(failed.length, 'failed payment')} in ${top.label} · ${inr(failed.reduce((a, t) => a + t.amount, 0))} at risk` : critical.detail}
-          {onset ? ` · started ${ago(onset, db.now)}` : ''}{st ? ` · ${st.inc.id} confirmed, ${done} of 5 steps done` : ''}
+          {onset ? ` · started ${ago(onset, db.now)}` : ''}{st ? ` · ${st.inc.id} confirmed, ${done} of ${st.required.length} steps done` : ''}
         </span>
       </div>
       <div className="incident-actions">

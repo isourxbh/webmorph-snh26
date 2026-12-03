@@ -881,8 +881,9 @@ td .brand-name { gap: 7px; }
 .inc-timeline strong { font-weight: 600; color: var(--ink); }
 .record-timeline li { grid-template-columns: 22px 104px minmax(0, 1fr); }
 .evidence { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface-2); }
-.evidence-row { display: grid; grid-template-columns: 128px minmax(0, 1fr) 56px; gap: 10px; align-items: center; font-size: 13px; color: var(--ink-2); }
-.evidence-row strong { text-align: right; color: var(--ink); }
+.evidence-row { display: grid; grid-template-columns: 128px minmax(0, 1fr) auto; gap: 10px; align-items: center; font-size: 13px; color: var(--ink-2); }
+.evidence-row .ev-val { white-space: nowrap; text-align: right; min-width: 56px; }
+.evidence-row strong { color: var(--ink); }
 .scenario-row { padding-top: 10px; border-top: 1px dashed var(--line); }
 .note-line { display: flex; gap: 6px; align-items: flex-start; }
 .callout:not(.tone-bad):not(.tone-good) { background: var(--surface-2); border-color: var(--line-strong); }

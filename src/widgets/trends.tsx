@@ -43,13 +43,13 @@ export const compareTrend: W = ({ db, scope, entities }) => {
   if (entities.compareIssue) return <Empty>Shows once two segments are picked.</Empty>;
   const rows = cmp.values.map((v) => {
     const b = bucketsWhere(db, base, (t) => t[FIELD[cmp.dim]] === v);
-    return { v, b, rate: carry(smoothRate(b.s), b.s.map((x) => x.count > 0)) };
+    return { v, b, rate: carry(smoothRate(b.s), b.s.map((x) => x.settled > 0)) };
   }).filter((r) => r.b.s.some((x) => x.count));
   if (!rows.length) return <Empty>No payments to compare in this window.</Empty>;
   const { labels, hourly, tips } = rows[0].b;
   const lo = Math.min(0.8, ...rows.flatMap((r) => r.rate)) - 0.02;
   // Buckets where every segment had payments: who was ahead in each.
-  const both = labels.map((_, i) => rows.every((r) => r.b.s[i].count > 0));
+  const both = labels.map((_, i) => rows.every((r) => r.b.s[i].settled > 0));
   const ahead = (k: number) => both.filter((ok, i) => ok && rows.every((r, j) => j === k || r.rate[i] < rows[k].rate[i])).length;
   const n = both.filter(Boolean).length, unit = hourly ? 'hours' : 'days';
   // A whole field (ten merchants) would be ten lines: yours and the four busiest, still ranked against all of them.
@@ -89,7 +89,7 @@ export const latencyTrend: W = ({ db, scope }) => {
   );
 };
 
-const DID: Record<string, string> = { reroute: 'rerouted', rollback: 'rolled back', retry: 'retried', notify: 'notified', restore: 'restored' };
+const DID: Record<string, string> = { reroute: 'rerouted', rollback: 'rolled back', escalate: 'escalated', retry: 'retried', notify: 'notified', restore: 'restored' };
 
 /** Resolution: the affected segment against everything else, so you can see the fix take hold. */
 export const recoveryTrend: W = ({ db, scope }) => {
@@ -101,7 +101,7 @@ export const recoveryTrend: W = ({ db, scope }) => {
   if (!dims || !name) return <Empty>No abnormal segment in this window.</Empty>;
   const inSeg = inSegment({ dims });
   const seg = bucketsWhere(db, win, inSeg), rest = bucketsWhere(db, win, (t) => !inSeg(t));
-  const segRate = carry(smoothRate(seg.s), seg.s.map((x) => x.count > 0)), restRate = carry(smoothRate(rest.s), rest.s.map((x) => x.count > 0));
+  const segRate = carry(smoothRate(seg.s), seg.s.map((x) => x.settled > 0)), restRate = carry(smoothRate(rest.s), rest.s.map((x) => x.settled > 0));
   const lo = Math.max(0, Math.min(0.8, ...segRate, ...restRate) - 0.02);
   const { labels } = seg;
   const acts = st?.inc.actions ?? [];

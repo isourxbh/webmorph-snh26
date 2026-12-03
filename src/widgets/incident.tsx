@@ -1,11 +1,11 @@
 import { useState, type ReactNode } from 'react';
 import type { Scope } from '../data/query';
-import { inr, pct, plural, timeOf } from '../data/query';
+import { inr, pct, plural, timeOf, vsNormal } from '../data/query';
 import { api } from '../data/store';
 import { ERROR_CODES } from '../data/generate';
-import { duration, incidentStatus, OBSERVE_MIN, type IncidentStatus } from '../data/incident';
+import { duration, incidentStatus, OBSERVE_MIN, sinceOnset, type IncidentStatus } from '../data/incident';
 import type { Incident, Transaction } from '../data/types';
-import { describeCluster, type Cluster } from '../engine/analysis';
+import { baselineText, describeCluster, rateCounts, type Cluster } from '../engine/analysis';
 import { BrandName, Icon } from '../components/Icons';
 import { useFlash } from '../components/clipboard';
 import { BarList, DataTable, Empty, Kpi, KpiRow, Pill } from './primitives';
@@ -73,6 +73,7 @@ function confirmFrom(db: Parameters<W>[0]['db'], scope: Scope) {
   const suspect = events.find((e) => e.role === 'likely cause')?.event;
   api.confirmIncident({
     dims: top.dims, label: top.label, gateway: gatewayOf(top, segTx), failRate: top.failRate, baselineRate: top.baselineRate,
+    sample: { failed: top.failed, settled: top.total, history: top.history },
     onset, suspect: suspect && { title: suspect.title, ts: suspect.ts },
   });
 }
@@ -84,16 +85,19 @@ export const rootCause: W = ({ db, scope, refine, completeStage, variant }) => {
   const [top, ...rest] = clusters;
   const focus = (dims: Cluster['dims']) => refine(Object.fromEntries(Object.entries(dims).map(([k, v]) => [DIM_KEY[k], [v]])) as Partial<Scope>);
   const drifted = inc && top && top.label !== inc.label;
+  // How bad it has been since it began (the incident's own payments, up to the first fix).
+  const at = inc?.onset ?? onset;
+  const began = at !== undefined ? { at, ...sinceOnset(db, inc?.dims ?? top.dims, at, inc?.fixedAt) } : undefined;
   return (
     <div className="stack">
       <div className="callout tone-bad">
         <div className="eyebrow">{inc ? <><Icon name="lock" size={12} /> Confirmed incident {inc.id}</> : 'Most likely root cause'}</div>
         <div className="callout-title">{inc ? inc.label : top.label}</div>
-        {inc ? <p>{pct(inc.failRate, 0)} failing vs {pct(inc.baselineRate)} normally when you confirmed it at {timeOf(inc.confirmedAt)}.</p> : <p>{describeCluster(top)}</p>}
+        {inc ? <p>{inc.sample ? <>{rateCounts(inc.sample.failed, inc.sample.settled)} {inc.baselineRate === null ? '— ' : 'vs '}{baselineText({ baselineRate: inc.baselineRate, history: inc.sample.history })}</> : vsNormal(inc.failRate, inc.baselineRate)} when you confirmed it at {timeOf(inc.confirmedAt)}.</p> : <p>{describeCluster(top, scope.timeLabel)}</p>}
         {drifted && <p className="small note-line"><Icon name="info" size={13} /> Now ranked first: <strong>{top.label}</strong> (after retries). The incident stays on <strong>{inc.label}</strong>.</p>}
         {/* The last line carries the actions at its end, so they don't sit alone under the text. */}
         <div className="act-row">
-          {(inc?.onset ?? onset) && <p className="muted small act-text">Change-point detected at <strong>{timeOf((inc?.onset ?? onset)!)}</strong> — failures in this segment jumped from baseline.</p>}
+          {began && <p className="muted small act-text">Change-point detected at <strong>{timeOf(began.at)}</strong> — since then {rateCounts(began.failed, began.settled)} in this segment.</p>}
           <div className="act-group">
             {inc ? <span className="pill tone-neutral"><Icon name="lock" size={11} /> Target locked {timeOf(inc.confirmedAt)}</span>
               : <button className="btn sm" onClick={() => { confirmFrom(db, scope); completeStage('root'); }}>Confirm root cause</button>}
@@ -102,7 +106,7 @@ export const rootCause: W = ({ db, scope, refine, completeStage, variant }) => {
         </div>
       </div>
       {variant !== 'compact' && rest.length > 0 && (
-        <BarList items={rest.map((c) => ({ label: c.label, value: c.lift, display: `${c.lift.toFixed(1)}× baseline · ${pct(c.shareOfFailures, 0)} of failures`, tone: 'warn' }))} />
+        <BarList items={rest.map((c) => ({ label: c.label, value: c.shareOfFailures, display: `${pct(c.shareOfFailures, 0)} of failures · ${c.lift === null ? `${pct(c.failRate, 0)} failing, no history` : `${c.lift.toFixed(1)}× its usual rate`}`, tone: 'warn' }))} />
       )}
     </div>
   );
@@ -138,20 +142,24 @@ export const relatedEvents: W = ({ db, scope }) => {
 const routeText = (r: Record<string, number>) => Object.entries(r).map(([g, v]) => `${g} ${Math.round(v * 100)}%`).join(' · ');
 const pathNoun = (inc: Incident) => (inc.dims.method ? `${inc.dims.method.toLowerCase()} payments` : `${inc.gateway} payments`);
 
-/** Five recorded steps, every one acting on the incident confirmed in Root Cause — never on whatever ranks first now. */
+/**
+ * Five recorded steps, every one acting on the incident confirmed in Root Cause — never on whatever ranks first now.
+ * Step two follows the evidence: a rollback only when a change linked to the failing segment preceded it.
+ */
 export const resolution: W = ({ db, scope }) => {
   const st = incidentStatus(db);
-  const { top } = useRootCause(db, scope);
+  const { top, segTx, events } = useRootCause(db, scope);
   if (!st) {
     // Not confirmed: show the plan it will run (locked), so the step says what happens next instead of sitting empty.
-    const gw = top?.dims.gateway ?? 'Kestrel';
-    const plan = [`Reroute ${gw} card traffic to a healthy gateway`, `Ask ${gw} to roll back the last deploy`, 'Retry the recoverable failures', 'Notify the affected merchants', 'Restore normal routing'];
+    const gw = top ? gatewayOf(top, segTx) : 'Kestrel';
+    const linked = events.find((e) => e.role === 'likely cause')?.event;
+    const plan = [`Reroute ${gw} card traffic to a healthy gateway`, linked ? `Roll back the linked change: ${linked.title}` : `Escalate to ${gw}: no change linked to it to roll back`, 'Retry the recoverable failures', 'Notify the affected merchants', 'Restore normal routing'];
     return (
       <div className="stack">
         <div className="callout">
           <div className="eyebrow muted">Not confirmed yet</div>
           <div className="act-row">
-            <p className="act-text">{top ? <>Most likely cause: <strong>{top.label}</strong>, {pct(top.failRate, 0)} failing vs {pct(top.baselineRate)} normally. Confirm it to unlock the playbook.</> : 'No abnormal segment in this window.'}</p>
+            <p className="act-text">{top ? <>Most likely cause: <strong>{top.label}</strong>, {vsNormal(top.failRate, top.baselineRate)}. Confirm it to unlock the playbook.</> : 'No abnormal segment in this window.'}</p>
             {top && <button className="btn sm act" aria-label={`Confirm ${top.label}`} onClick={() => confirmFrom(db, scope)}><Icon name="lock" size={13} /> Confirm</button>}
           </div>
         </div>
@@ -169,8 +177,11 @@ export const resolution: W = ({ db, scope }) => {
   const rows: { title: string; detail: ReactNode; done: boolean; action: ReactNode }[] = [
     { title: `Reroute ${inc.gateway} card traffic → ${inc.failover}`, detail: 'Stops new payments hitting the failing path', done: steps.reroute,
       action: <button className="btn sm" disabled={steps.reroute || resolved || (g?.routingShare ?? 0) === 0} onClick={() => api.reroute(inc.gateway, inc.failover)}>Reroute</button> },
-    { title: `Ask ${inc.gateway} to roll back the last deploy`, detail: inc.suspect ? `${inc.suspect.title}${lead}` : 'The last change before the failures began', done: steps.rollback,
-      action: <button className="btn sm" disabled={steps.rollback || resolved} onClick={() => api.rollback(inc.gateway)}>Request rollback</button> },
+    inc.suspect
+      ? { title: `Ask ${inc.gateway} to roll back the change`, detail: `${inc.suspect.title}${lead}`, done: steps.rollback,
+        action: <button className="btn sm" disabled={steps.rollback || resolved} onClick={() => api.rollback(inc.gateway)}>Request rollback</button> }
+      : { title: `Escalate to ${inc.gateway} with the evidence`, detail: noRollback(db, inc), done: steps.escalate,
+        action: <button className="btn sm" disabled={steps.escalate || resolved} onClick={() => api.escalate(inc.gateway, escalation(inc))}>Escalate</button> },
     { title: steps.retry ? `Retried recoverable failures` : `Retry ${recoverable.length} recoverable failure${recoverable.length === 1 ? '' : 's'}`,
       detail: inc.retried ? `${inc.recovered} of ${inc.retried} recovered` : 'Timeouts, TLS and network errors only',
       done: steps.retry, action: <button className="btn sm" disabled={!recoverable.length || resolved} onClick={() => api.retryFailed(recoverable.map((t) => t.id), { incident: true })}>Retry {recoverable.length || ''}</button> },
@@ -216,8 +227,18 @@ export const resolution: W = ({ db, scope }) => {
 };
 
 const ACTION_TITLE: Record<Incident['actions'][number]['kind'], string> = {
-  reroute: 'Rerouted card traffic', rollback: 'Rollback requested', retry: 'Retried failed payments', notify: 'Merchants notified', restore: 'Routing restored',
+  reroute: 'Rerouted card traffic', rollback: 'Rollback requested', escalate: 'Escalated to the gateway', retry: 'Retried failed payments', notify: 'Merchants notified', restore: 'Routing restored',
 };
+
+/** Why there is no rollback: no change linked to the segment — naming a nearby change that isn't linked, if any. */
+function noRollback(db: Parameters<W>[0]['db'], inc: Incident) {
+  const ref = inc.onset ?? inc.confirmedAt;
+  const near = db.events.find((e) => (e.kind === 'deploy' || e.kind === 'config') && e.ts > ref - 120 * 60_000 && e.ts <= ref + 15 * 60_000);
+  return `No change linked to ${inc.label} before the failures began, so nothing to roll back${near ? ` (${near.title}, ${Math.max(1, Math.round(Math.abs(ref - near.ts) / 60_000))} min ${near.ts <= ref ? 'before' : 'after'}, touches none of it)` : ''}.`;
+}
+/** What the gateway is told: the segment, the rate, the main error and when it began. */
+const escalation = (inc: Incident) =>
+  `${inc.label} · ${vsNormal(inc.failRate, inc.baselineRate)}${inc.onset ? ` since ${timeOf(inc.onset)}` : ''}.`;
 
 function Outcomes({ st, now }: { st: IncidentStatus; now: number }) {
   const { inc } = st;
@@ -242,7 +263,10 @@ export const incidentTimeline: W = ({ db, scope }) => {
   events.filter((e) => e.role !== 'likely cause' && e.event.title !== suspect?.title).slice(0, inc ? 2 : 3)
     .forEach(({ event: e, role }) => entries.push({ ts: e.ts, icon: role === 'symptom' ? 'alert' : 'info', title: e.title, detail: `${e.source} · ${role}` }));
   const start = inc?.onset ?? onset;
-  if (start) entries.push({ ts: start, icon: 'flag', title: 'Failures began', detail: inc ? `${inc.label} · ${pct(inc.failRate, 0)} failing vs ${pct(inc.baselineRate)} normally` : top ? `${top.label} · ${pct(top.failRate, 0)} failing` : '', tone: 'bad' });
+  const dims = inc?.dims ?? top?.dims;
+  const after = start && dims ? sinceOnset(db, dims, start, inc?.fixedAt) : undefined;
+  if (start) entries.push({ ts: start, icon: 'flag', title: 'Failures began', tone: 'bad',
+    detail: `${inc?.label ?? top?.label ?? ''}${after?.settled ? ` · ${rateCounts(after.failed, after.settled)} from then${inc?.fixedAt ? ' to the first fix' : ''}` : ''}` });
   if (suspect) entries.push({ ts: suspect.ts, icon: 'alert', title: 'Suspected cause', detail: suspect.title });
   if (inc) entries.push({ ts: inc.confirmedAt, icon: 'lock', title: `You confirmed ${inc.id}`, detail: `Target locked: ${inc.label} · failover ${inc.failover}` });
   inc?.actions.forEach((a) => entries.push({ ts: a.ts, icon: 'check', title: ACTION_TITLE[a.kind], detail: a.detail }));
@@ -265,10 +289,10 @@ export const incidentTimeline: W = ({ db, scope }) => {
       {inc && ev && (
         <div className="evidence" aria-label="Recovery evidence">
           <div className="eyebrow muted">Recovery check · {path}{inc.resolvedAt ? ' · at resolution' : ''}</div>
-          <div className="evidence-row"><span>During the incident</span><div className="bar grow"><div className="bar-fill tone-bad" style={{ width: `${Math.min(100, ev.before * 100 * 2)}%` }} /></div><strong className="num">{pct(ev.before)}</strong></div>
-          <div className="evidence-row"><span>Since the fix</span><div className="bar grow"><div className="bar-fill tone-accent" style={{ width: `${Math.min(100, (ev.rate ?? 0) * 100 * 2)}%` }} /></div><strong className="num">{ev.rate === null ? '—' : pct(ev.rate)}</strong></div>
+          <div className="evidence-row"><span>During the incident</span><div className="bar grow"><div className="bar-fill tone-bad" style={{ width: `${Math.min(100, ev.before * 100 * 2)}%` }} /></div><span className="ev-val num">{ev.beforeOf && <span className="muted small">{ev.beforeOf.failed} of {ev.beforeOf.settled} · </span>}<strong>{pct(ev.before)}</strong></span></div>
+          <div className="evidence-row"><span>Since the fix</span><div className="bar grow"><div className="bar-fill tone-accent" style={{ width: `${Math.min(100, (ev.rate ?? 0) * 100 * 2)}%` }} /></div><span className="ev-val num">{ev.n > 0 && <span className="muted small">{ev.failed} of {ev.n} · </span>}<strong>{ev.rate === null ? '—' : pct(ev.rate)}</strong></span></div>
           <div className="small muted">
-            {!inc.fixedAt ? 'Starts with the first reroute or rollback.'
+            {!inc.fixedAt ? `Starts with the first reroute or ${inc.suspect ? 'rollback' : 'escalation'}.`
               : ev.pass ? <><Icon name="check" size={12} /> Verified on {ev.n} payments (target ≤ {pct(ev.target, 0)}).</>
                 : `${Math.min(ev.n, OBSERVE_MIN)} of ${OBSERVE_MIN} payments seen${ev.n >= OBSERVE_MIN ? ` — still above ${pct(ev.target, 0)}` : ''}.`}
           </div>
