@@ -224,15 +224,18 @@ export function ActionPreview({ verb, noun, scope, ids, amount, note, onRun, emp
   return (
     <div className="preview">
       <div className="eyebrow muted">Preview</div>
-      <dl className="facts">
-        <div><dt>Scope</dt><dd>{scope}</dd></div>
-        <div><dt>{noun[1][0].toUpperCase() + noun[1].slice(1)}</dt><dd className="num">{n}</dd></div>
-        {amount !== undefined && <div><dt>Total</dt><dd className="num">{inr(amount)}</dd></div>}
-      </dl>
+      {/* The button sits at the end of the summary it commits to; the records follow as evidence. */}
+      <div className="act-row">
+        <dl className="facts">
+          <div><dt>Scope</dt><dd>{scope}</dd></div>
+          <div><dt>{noun[1][0].toUpperCase() + noun[1].slice(1)}</dt><dd className="num">{n}</dd></div>
+          {amount !== undefined && <div><dt>Total</dt><dd className="num">{inr(amount)}</dd></div>}
+        </dl>
+        {n > 0 && <button className="btn act" onClick={onRun}>{verb} {n} {n === 1 ? noun[0] : noun[1]}</button>}
+      </div>
       {table && n ? <DataTable columns={table.columns} rows={table.rows} maxRows={6} /> : <IdList ids={ids} />}
       {note}
-      {n ? <button className="btn self-start" onClick={onRun}>{verb} {n} {n === 1 ? noun[0] : noun[1]}</button>
-        : <div className="callout tone-good"><Icon name="check" size={14} /> {empty}</div>}
+      {!n && <div className="callout tone-good"><Icon name="check" size={14} /> {empty}</div>}
     </div>
   );
 }

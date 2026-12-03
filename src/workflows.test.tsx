@@ -271,6 +271,50 @@ describe('progress belongs to the simulation it was made in', () => {
   });
 });
 
+describe('an action sits at the end of the row it acts on', () => {
+  it('Submit ends the evidence chips; preview, mismatch and fraud actions sit beside what they act on', () => {
+    store.reset();
+    const disputes = request('Review open chargebacks').scope;
+    const bench = render('dispute_workbench', disputes, 'manage_disputes');
+    // One row: the four documents, then Submit — not a button on a line of its own under them.
+    const row = bench.match(/<div class="chips act-row">(.*?)<\/div>/s)?.[1] ?? '';
+    expect((row.match(/class="chip[ "]/g) ?? []).length).toBe(4);
+    expect(row).toMatch(/aria-label="Submit response for DSP-\d+"[^>]*>Submit response<\/button>$/);
+
+    // The preview's button sits in the summary row it commits to, before the records.
+    const refunds = request('Process pending refunds').scope;
+    const preview = render('refund_bulk', refunds, 'process_refunds');
+    const n = refundBatch(store.get(), refunds).ids.length;
+    if (n) expect(preview).toMatch(new RegExp(`<div class="act-row"><dl class="facts">.*?</dl><button class="btn act">Process ${n} refund`, 's'));
+
+    // A mismatch card: facts on the left, the shortfall and its fix on the right, the batch named once.
+    const settle = request('Reconcile settlements for the last 7 days').scope;
+    const m = settlementMismatches(store.get(), settle);
+    const cards = render('settlement_mismatches', settle, 'reconcile_settlements');
+    m.mismatches.forEach((s) => expect(cards).toContain(`aria-label="Re-request file and reconcile ${s.id}">Re-request file &amp; reconcile</button>`));
+
+    // Close-out: the tile says why the export waits; the button names the action, not the reason again.
+    const close = render('closeout', settle, 'reconcile_settlements');
+    if (m.mismatches.length) {
+      expect(close).toContain('Not yet');
+      expect(close).toContain(`reconcile ${m.mismatches.length} mismatch`);
+      expect(close).toMatch(/<button class="btn self-start" disabled="">Export (\d+ batches )?&amp; sign off<\/button>/);
+    }
+
+    // Fraud: Block / Allow stand in the card's header; once decided, the header shows the decision instead.
+    const fraud = request('Check suspicious card testing activity').scope;
+    const who = suspiciousCustomers(store.get(), fraud);
+    if (who.length) {
+      const html = render('fraud_actions', fraud, 'review_fraud');
+      expect(html).toMatch(new RegExp(`<header class="act-row"><strong class="decision-id">${who[0].customer}</strong>.*?aria-label="Block ${who[0].customer}">Block</button>`, 's'));
+      api.blockCustomer(who[0].customer);
+      const after = render('fraud_actions', fraud, 'review_fraud');
+      expect(after).not.toContain(`aria-label="Block ${who[0].customer}"`);
+      expect(after).not.toContain('On the denylist');
+    }
+  });
+});
+
 describe('pinned widgets pack without freezing', () => {
   const w = (id: string, kind: PlannedWidget['kind']) => ({ id, title: id, kind, span: 1, variant: 'full', score: 1, reasons: [], pinned: true, primary: false }) as PlannedWidget;
   const kpis = (n: number) => Array.from({ length: n }, (_, i) => w(`k${i}`, 'kpi'));

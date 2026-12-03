@@ -41,11 +41,16 @@ export const settlementMismatchesW: W = ({ db, scope, widen, openRecord }) => {
         {m.mismatches.map((s) => {
           const evidence = db.events.find((e) => e.source === 'Settlements' || (e.source === s.gateway && /settle/i.test(e.title)));
           return (
-            <li key={s.id} className="card-item">
-              <div className="row between"><button type="button" className="linkish strong" onClick={() => openRecord({ kind: 'settlement', id: s.id })}>{s.id} · {s.gateway} · {dateOf(s.date)}</button><span className="tone-bad num">short {inr(s.expected - s.settled)}</span></div>
-              <div className="muted small">Expected {inr(s.expected)} from {s.txCount} payments, settled {inr(s.settled)}.</div>
-              {evidence && s.gateway === 'Nimbus' && <div className="small">Likely cause: <em>{evidence.title}</em></div>}
-              <button className="btn sm self-start" onClick={() => api.reconcileSettlements([s.id], at)}>Re-request file & reconcile {s.id}</button>
+            <li key={s.id} className="card-item act-card">
+              <div className="act-main">
+                <button type="button" className="linkish strong self-start" onClick={() => openRecord({ kind: 'settlement', id: s.id })}>{s.id} · {s.gateway} · {dateOf(s.date)}</button>
+                <div className="muted small">Expected {inr(s.expected)} from {s.txCount} payments, settled {inr(s.settled)}.</div>
+                {evidence && s.gateway === 'Nimbus' && <div className="small">Likely cause: <em>{evidence.title}</em></div>}
+              </div>
+              <div className="act-side">
+                <span className="tone-bad num">short {inr(s.expected - s.settled)}</span>
+                <button className="btn sm" aria-label={`Re-request file and reconcile ${s.id}`} onClick={() => api.reconcileSettlements([s.id], at)}>Re-request file & reconcile</button>
+              </div>
             </li>
           );
         })}
@@ -67,6 +72,7 @@ export const closeout: W = ({ db, scope }) => {
   const byYou = new Set(db.receipts.filter((r) => r.kind === 'reconcile' && r.scopeKey === at.scopeKey).flatMap((r) => r.ids));
   const days = [...new Set([...m.batches].sort((a, b) => a.date - b.date).map((s) => dateOf(s.date)))];
   const onlyPending = !batches.length && m.pending.length > 0;
+  const blocked = m.mismatches.length;
   const items = [
     { label: `Mismatches in ${scope.timeLabel ?? 'scope'} reconciled`, ok: m.mismatches.length === 0 },
     ...(m.pending.length ? [{ label: `${m.pending.length} batches for ${dateOf(m.pending[0].date)} pending — they settle tomorrow`, ok: !onlyPending }] : []),
@@ -83,12 +89,14 @@ export const closeout: W = ({ db, scope }) => {
         <Kpi label="Period" value={scope.timeLabel ?? 'All dates'} sub={days.length ? (days.length > 1 ? `${days[0]} – ${days[days.length - 1]}` : days[0]) : 'no batches'} />
         <Kpi label="Settled batches" value={String(batches.length)} sub={`${byYou.size} reconciled by you · ${m.mismatches.length} open${m.pending.length ? ` · ${m.pending.length} pending` : ''}`} tone={m.mismatches.length ? 'bad' : 'neutral'} />
         <Kpi label="Settled amount" value={inr(amount)} sub={onlyPending ? 'nothing settled yet' : m.short ? `${inr(m.short)} still short` : 'matches expected'} />
-        <Kpi label="Export" value={signed ? 'Signed off' : onlyPending ? 'Not yet' : 'Ready'} sub={signed ? `${timeOf(signed.ts)} · ${signed.ids.length} batches` : onlyPending ? 'after the batches settle' : 'CSV of these batches only'} />
+        <Kpi label="Export" value={signed ? 'Signed off' : onlyPending || blocked ? 'Not yet' : 'Ready'}
+          sub={signed ? `${timeOf(signed.ts)} · ${signed.ids.length} batches` : onlyPending ? 'after the batches settle' : blocked ? `reconcile ${plural(blocked, 'mismatch', 'mismatches')} first` : 'CSV of these batches only'} />
       </KpiRow>
       <div className="split closeout-act">
         <ul className="checklist">{items.map((i) => <li key={i.label} className={i.ok ? 'ok' : ''}><Icon name={i.ok ? 'check' : 'circle'} size={14} /> {i.label}</li>)}</ul>
-        {signed ? <ReceiptCard r={signed} /> : <button className="btn self-start" disabled={m.mismatches.length > 0 || !batches.length} onClick={exportNow}>
-          {onlyPending ? 'Nothing settled to sign off yet' : m.mismatches.length ? `Resolve ${m.mismatches.length} mismatch${m.mismatches.length > 1 ? 'es' : ''} first` : `Export ${batches.length} batches & sign off`}
+        {/* The button names the action; why it can't run yet is in the Export tile above it and the checklist beside it. */}
+        {signed ? <ReceiptCard r={signed} /> : <button className="btn self-start" disabled={blocked > 0 || !batches.length} onClick={exportNow}>
+          {batches.length ? `Export ${batches.length} batches & sign off` : 'Export & sign off'}
         </button>}
       </div>
     </div>
@@ -173,7 +181,7 @@ export const refundReview: W = ({ db, scope, openRecord }) => {
             <div className="review-head">
               <button type="button" className="linkish strong" onClick={() => openRecord({ kind: 'refund', id: r.id })}>{r.id} · {r.merchant}</button>
               <strong className="num review-amount">{inr(r.amount)}</strong>
-              <div className="row gap review-actions"><button className="btn sm" onClick={() => api.processRefunds([r.id])}>Approve {r.id}</button><button className="btn ghost sm" onClick={() => api.rejectRefund(r.id)}>Reject</button></div>
+              <div className="row gap review-actions"><button className="btn sm" aria-label={`Approve ${r.id}`} onClick={() => api.processRefunds([r.id])}>Approve</button><button className="btn ghost sm" aria-label={`Reject ${r.id}`} onClick={() => api.rejectRefund(r.id)}>Reject</button></div>
             </div>
             <dl className="case-facts review-facts">
               <div><dt>Why flagged</dt><dd className="tone-bad">{r.amount > 6000 ? 'High value' : 'Unusual pattern'}{disputes ? ' · also disputed' : ''}</dd></div>
@@ -293,13 +301,8 @@ function CasePanel({ d, db, onSubmit, openRecord }: { d: Database['disputes'][0]
         <div><dt>Payment</dt><dd>{t ? <button type="button" className="linkish num" onClick={() => openRecord({ kind: 'tx', id: t.id })}>{t.id}</button> : d.txId}{t ? <span className="muted"> · {t.method} · {t.bank} · {dateOf(t.ts)}</span> : null}</dd></div>
       </dl>
       <div className="case-evidence">
-        <div className="eyebrow muted">Evidence · <span className="num">{d.evidence.length}</span> attached, 2 needed{best && <span className="case-best"> · strongest: {best.join(' + ')}</span>}</div>
-        <div className="chips">{docs.map((doc) => (
-          <button key={doc} className={`chip ${d.evidence.includes(doc) ? 'on' : ''}`} aria-pressed={d.evidence.includes(doc)} onClick={() => api.attachEvidence(d.id, doc)}><Icon name={d.evidence.includes(doc) ? 'check' : 'plus'} size={12} /> {doc}</button>
-        ))}</div>
-        <button className="btn self-start" disabled={d.evidence.length < 2} onClick={onSubmit}>
-          {d.evidence.length < 2 ? 'Attach at least 2 documents' : `Submit response for ${d.id}`}
-        </button>
+        <div className="eyebrow muted" id={`need-${d.id}`}>Evidence · <span className="num">{d.evidence.length}</span> attached, 2 needed{best && <span className="case-best"> · strongest: {best.join(' + ')}</span>}</div>
+        <EvidenceChips d={d} docs={docs} onSubmit={onSubmit} describedBy={`need-${d.id}`} />
       </div>
       <div className="stack-sm">
         <div className="eyebrow muted">Earlier at {d.merchant}{won + lost ? <> · <span className="num">{won} won · {lost} lost</span></> : null}</div>
@@ -309,6 +312,20 @@ function CasePanel({ d, db, onSubmit, openRecord }: { d: Database['disputes'][0]
             ))}</ul>
           : <p className="small muted">None.</p>}
       </div>
+    </div>
+  );
+}
+
+/** The documents to attach, with Submit at the end of the same row (it wraps under them, still at the right). */
+export function EvidenceChips({ d, docs, onSubmit, describedBy }: { d: Database['disputes'][0]; docs: readonly string[]; onSubmit: () => void; describedBy: string }) {
+  const ready = d.evidence.length >= 2;
+  return (
+    <div className="chips act-row">
+      {docs.map((doc) => (
+        <button key={doc} type="button" className={`chip ${d.evidence.includes(doc) ? 'on' : ''}`} aria-pressed={d.evidence.includes(doc)} onClick={() => api.attachEvidence(d.id, doc)}><Icon name={d.evidence.includes(doc) ? 'check' : 'plus'} size={12} /> {doc}</button>
+      ))}
+      <button type="button" className="btn act" disabled={!ready} aria-describedby={describedBy} title={ready ? undefined : 'Attach at least 2 documents first'}
+        aria-label={`Submit response for ${d.id}`} onClick={onSubmit}>Submit response</button>
     </div>
   );
 }
@@ -398,19 +415,18 @@ export const fraudActions: W = ({ db, scope, widen, openRecord }) => {
           const d = decisionOf(db, c.customer);
           return (
             <article key={c.customer} className={`decision ${d ?? 'open'}`} aria-label={`Decision for ${c.customer}`}>
-              <header className="row between"><strong className="decision-id">{c.customer}</strong>{d ? <StatusPill s={d} /> : <Pill tone="bad">undecided</Pill>}</header>
+              <header className="act-row"><strong className="decision-id">{c.customer}</strong>
+                {d ? <span className="act"><StatusPill s={d} /></span> : <div className="act-group">
+                  <button className="btn sm" aria-label={`Block ${c.customer}`} onClick={() => api.blockCustomer(c.customer, at)}>Block</button>
+                  <button className="btn ghost sm" aria-label={`Allow ${c.customer}`} onClick={() => api.allowCustomer(c.customer, at)}>Allow</button>
+                </div>}
+              </header>
               <p className="decision-why">{c.attempts} low-value card attempts in {c.span.toFixed(1)} h · avg {inr(c.avg)} · {c.banks} banks · {c.failed} failed · {c.merchants.join(', ')}</p>
               <ul className="evidence-list" aria-label="Latest attempts">
                 {c.list.slice(0, 4).map((t) => (
                   <li key={t.id}><button type="button" className="linkish num" onClick={() => openRecord({ kind: 'tx', id: t.id })}>{timeOf(t.ts)}</button><span className="num">{inr(t.amount)}</span><span className="muted">{t.bank}</span><StatusPill s={t.status} /></li>
                 ))}
               </ul>
-              <div className="row gap">
-                {d ? <span className="muted small">{d === 'blocked' ? 'On the denylist' : 'Marked legitimate'}</span> : <>
-                  <button className="btn sm" onClick={() => api.blockCustomer(c.customer, at)}>Block {c.customer}</button>
-                  <button className="btn ghost sm" onClick={() => api.allowCustomer(c.customer, at)}>Allow</button>
-                </>}
-              </div>
             </article>
           );
         })}

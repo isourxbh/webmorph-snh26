@@ -8,6 +8,7 @@ import { decisionOf, txById } from '../data/scoped';
 import type { IntentId } from '../engine/intents';
 import type { RecordRef } from '../widgets/registry';
 import { StatusPill } from '../widgets/shared';
+import { EvidenceChips } from '../widgets/operations';
 import { BrandName, Icon } from './Icons';
 import { Drawer } from './Panels';
 
@@ -66,7 +67,8 @@ function renderRecord(db: Database, ref: RecordRef, open: (r: RecordRef) => void
       title: `Refund ${r.id}`,
       content: (
         <div className="stack">
-          <div className="row gap"><StatusPill s={r.status} />{r.flagged && r.status === 'pending' && <span className="pill tone-warn"><span className="pill-dot" />flagged</span>}</div>
+          <div className="act-row"><StatusPill s={r.status} />{r.flagged && r.status === 'pending' && <span className="pill tone-warn"><span className="pill-dot" />flagged</span>}
+            {r.status === 'pending' && <div className="act-group"><button className="btn sm" onClick={() => api.processRefunds([r.id])}>Approve</button><button className="btn ghost sm" onClick={() => api.rejectRefund(r.id)}>Reject</button></div>}</div>
           <Facts items={[['Amount', <span className="num">{inr(r.amount)}</span>], ['Merchant', <BrandName name={r.merchant} />], ['Reason', r.reason], ['Requested', when(r.requestedTs)],
             ['Why flagged', r.flagged ? (r.amount > 6000 ? 'High value' : 'Unusual pattern') : undefined]]} />
           <h3>Timeline</h3>
@@ -75,7 +77,6 @@ function renderRecord(db: Database, ref: RecordRef, open: (r: RecordRef) => void
           <h3>Related</h3>
           <ul className="rel-list">{t && <Rel r={{ kind: 'tx', id: t.id }} label={`Payment ${t.id}`} sub={inr(t.amount)} open={open} />}
             {db.disputes.filter((d) => d.txId === r.txId).map((d) => <Rel key={d.id} r={{ kind: 'dispute', id: d.id }} label={`Dispute ${d.id}`} sub={d.status} open={open} />)}</ul>
-          {r.status === 'pending' && <div className="row gap"><button className="btn sm" onClick={() => api.processRefunds([r.id])}>Approve {r.id}</button><button className="btn ghost sm" onClick={() => api.rejectRefund(r.id)}>Reject</button></div>}
         </div>
       ),
     };
@@ -89,18 +90,19 @@ function renderRecord(db: Database, ref: RecordRef, open: (r: RecordRef) => void
       title: `Dispute ${d.id}`,
       content: (
         <div className="stack">
-          <div className="row gap"><StatusPill s={d.status} /><span className="muted small">due {dateOf(d.dueTs)} · {Math.max(0, (d.dueTs - db.now) / DAY).toFixed(1)} days left</span></div>
+          <div className="row gap"><StatusPill s={d.status} /><span className="muted small">{open_ ? <>due {dateOf(d.dueTs)} · {Math.max(0, (d.dueTs - db.now) / DAY).toFixed(1)} days left</> : <>response was due {dateOf(d.dueTs)}</>}</span></div>
           <Facts items={[['Amount', <span className="num">{inr(d.amount)}</span>], ['Merchant', <BrandName name={d.merchant} />], ['Reason', d.reason], ['Opened', when(d.openedTs)],
-            ['Evidence', d.evidence.length ? d.evidence.join(', ') : 'none yet']]} />
+            ['Evidence', open_ ? undefined : d.evidence.length ? d.evidence.join(', ') : 'none']]} />
+          {open_ && <>
+            <h3 id={`rec-need-${d.id}`}>Evidence · <span className="num">{d.evidence.length}</span> attached, 2 needed</h3>
+            <EvidenceChips d={d} docs={['Invoice', 'Delivery proof', 'Customer messages', 'Refund policy']} onSubmit={() => api.submitDispute(d.id)} describedBy={`rec-need-${d.id}`} />
+          </>}
           <h3>Timeline</h3>
           <Timeline steps={[...(t ? [{ ts: t.ts, title: 'Payment captured', detail: t.id }] : []), { ts: d.openedTs, title: 'Dispute opened', detail: d.reason }, { ts: d.dueTs, title: 'Response due' },
             ...db.events.filter((e) => e.kind === 'action' && e.title.includes(d.id)).map((e) => ({ ts: e.ts, title: e.title }))]} />
           <h3>Related</h3>
           <ul className="rel-list">{t && <Rel r={{ kind: 'tx', id: t.id }} label={`Payment ${t.id}`} sub={inr(t.amount)} open={open} />}
             {db.refunds.filter((x) => x.txId === d.txId).map((x) => <Rel key={x.id} r={{ kind: 'refund', id: x.id }} label={`Refund ${x.id}`} sub={x.status} open={open} />)}</ul>
-          {open_ && <div className="row gap wrap">{['Invoice', 'Delivery proof', 'Customer messages', 'Refund policy'].map((doc) => (
-            <button key={doc} className={`chip ${d.evidence.includes(doc) ? 'on' : ''}`} aria-pressed={d.evidence.includes(doc)} onClick={() => api.attachEvidence(d.id, doc)}><Icon name={d.evidence.includes(doc) ? 'check' : 'plus'} size={12} /> {doc}</button>))}
-            <button className="btn sm" disabled={d.evidence.length < 2} onClick={() => api.submitDispute(d.id)}>Submit response</button></div>}
         </div>
       ),
     };
@@ -112,7 +114,8 @@ function renderRecord(db: Database, ref: RecordRef, open: (r: RecordRef) => void
     title: `Settlement batch ${s.id}`,
     content: (
       <div className="stack">
-        <div className="row gap"><StatusPill s={s.status} /><span className="muted small">{s.gateway} · {dateOf(s.date)}</span></div>
+        <div className="act-row"><StatusPill s={s.status} /><span className="muted small">{s.gateway} · {dateOf(s.date)}</span>
+          {s.status === 'mismatch' && <button className="btn sm act" onClick={() => api.reconcileSettlements([s.id])}>Re-request file & reconcile</button>}</div>
         <Facts items={[['Expected', <span className="num">{inr(s.expected)}</span>], ['Settled', <span className="num">{inr(s.settled)}</span>],
           ['Difference', s.expected - s.settled ? <span className="tone-bad num">{inr(s.expected - s.settled)} short</span> : 'none'], ['Payments', <span className="num">{s.txCount}</span>]]} />
         <h3>Timeline</h3>
@@ -120,7 +123,6 @@ function renderRecord(db: Database, ref: RecordRef, open: (r: RecordRef) => void
           ...db.events.filter((e) => (e.kind === 'action' && e.title.includes(s.id)) || (e.source === 'Settlements' && s.status !== 'matched' && s.gateway === 'Nimbus')).map((e) => ({ ts: e.ts, title: e.title, detail: e.detail }))]} />
         <h3>Largest payments in this batch</h3>
         <ul className="rel-list">{dayTx.sort((a, b) => b.amount - a.amount).slice(0, 5).map((t) => <Rel key={t.id} r={{ kind: 'tx', id: t.id }} label={<><code>{t.id}</code> · <BrandName name={t.merchant} /></>} sub={inr(t.amount)} open={open} />)}</ul>
-        {s.status === 'mismatch' && <button className="btn sm self-start" onClick={() => api.reconcileSettlements([s.id])}>Re-request file & reconcile {s.id}</button>}
       </div>
     ),
   };
@@ -139,7 +141,13 @@ function PaymentView({ db, t, open, goIntent }: { db: Database; t: Transaction; 
   if (dispute) steps.push({ ts: dispute.openedTs, title: `Dispute ${dispute.id} opened`, detail: dispute.status });
   return (
     <div className="stack">
-      <div className="row gap"><StatusPill s={t.status} /><span className="num record-amount">{inr(t.amount)}</span></div>
+      <div className="act-row"><StatusPill s={t.status} /><span className="num record-amount">{inr(t.amount)}</span>
+        <div className="act-group">
+          {retryable && <button className="btn sm" onClick={() => api.retryFailed([t.id])}><Icon name="retry" size={13} /> Retry payment</button>}
+          {t.riskScore >= 80 && !decision && <button className="btn sm" onClick={() => api.blockCustomer(t.customerId)}>Block {t.customerId}</button>}
+          <button className="btn ghost sm" onClick={() => goIntent('merchant_health', `How is ${t.merchant} doing?`)}>Open {t.merchant} health</button>
+        </div>
+      </div>
       <Facts items={[['Time', when(t.ts)], ['Merchant', <BrandName name={t.merchant} />], ['Method', <BrandName name={t.method} />], ['Gateway', <BrandName name={t.gateway} />],
         ['Bank', t.bank], ['Region', t.region], ['Customer', <>{t.customerId}{decision ? <> · <StatusPill s={decision} /></> : null}</>], ['Risk score', <span className="num">{t.riskScore}</span>],
         ['Error', t.errorCode ? <><code>{t.errorCode}</code> <span className="muted small">{ERROR_CODES[t.errorCode]}</span></> : undefined]]} />
@@ -153,11 +161,6 @@ function PaymentView({ db, t, open, goIntent }: { db: Database; t: Transaction; 
         {sameCustomer.map((x) => <Rel key={x.id} r={{ kind: 'tx', id: x.id }} label={<>Same customer · <code>{x.id}</code></>} sub={<>{inr(x.amount)} · {x.status}</>} open={open} />)}
         {!refund && !dispute && !batch && !sameCustomer.length && <li className="muted small">No related records.</li>}
       </ul>
-      <div className="row gap wrap">
-        {retryable && <button className="btn sm" onClick={() => api.retryFailed([t.id])}><Icon name="retry" size={13} /> Retry payment</button>}
-        {t.riskScore >= 80 && !decision && <button className="btn sm" onClick={() => api.blockCustomer(t.customerId)}>Block {t.customerId}</button>}
-        <button className="btn ghost sm" onClick={() => goIntent('merchant_health', `How is ${t.merchant} doing?`)}>Open {t.merchant} health</button>
-      </div>
     </div>
   );
 }

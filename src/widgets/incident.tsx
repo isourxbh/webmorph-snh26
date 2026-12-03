@@ -90,12 +90,15 @@ export const rootCause: W = ({ db, scope, refine, completeStage, variant }) => {
         <div className="eyebrow">{inc ? <><Icon name="lock" size={12} /> Confirmed incident {inc.id}</> : 'Most likely root cause'}</div>
         <div className="callout-title">{inc ? inc.label : top.label}</div>
         {inc ? <p>{pct(inc.failRate, 0)} failing vs {pct(inc.baselineRate)} normally when you confirmed it at {timeOf(inc.confirmedAt)}.</p> : <p>{describeCluster(top)}</p>}
-        {(inc?.onset ?? onset) && <p className="muted small">Change-point detected at <strong>{timeOf((inc?.onset ?? onset)!)}</strong> — failures in this segment jumped from baseline.</p>}
         {drifted && <p className="small note-line"><Icon name="info" size={13} /> Now ranked first: <strong>{top.label}</strong> (after retries). The incident stays on <strong>{inc.label}</strong>.</p>}
-        <div className="row gap wrap">
-          {inc ? <span className="pill tone-neutral"><Icon name="lock" size={11} /> Target locked {timeOf(inc.confirmedAt)}</span>
-            : <button className="btn sm" onClick={() => { confirmFrom(db, scope); completeStage('root'); }}>Confirm root cause</button>}
-          <button className="btn ghost sm" onClick={() => focus(inc?.dims ?? top.dims)}>Focus all widgets on this segment</button>
+        {/* The last line carries the actions at its end, so they don't sit alone under the text. */}
+        <div className="act-row">
+          {(inc?.onset ?? onset) && <p className="muted small act-text">Change-point detected at <strong>{timeOf((inc?.onset ?? onset)!)}</strong> — failures in this segment jumped from baseline.</p>}
+          <div className="act-group">
+            {inc ? <span className="pill tone-neutral"><Icon name="lock" size={11} /> Target locked {timeOf(inc.confirmedAt)}</span>
+              : <button className="btn sm" onClick={() => { confirmFrom(db, scope); completeStage('root'); }}>Confirm root cause</button>}
+            <button className="btn ghost sm" onClick={() => focus(inc?.dims ?? top.dims)}>Focus all widgets on this segment</button>
+          </div>
         </div>
       </div>
       {variant !== 'compact' && rest.length > 0 && (
@@ -147,8 +150,10 @@ export const resolution: W = ({ db, scope }) => {
       <div className="stack">
         <div className="callout">
           <div className="eyebrow muted">Not confirmed yet</div>
-          <p>{top ? <>Most likely cause: <strong>{top.label}</strong>, {pct(top.failRate, 0)} failing vs {pct(top.baselineRate)} normally. Confirm it to unlock the playbook.</> : 'No abnormal segment in this window.'}</p>
-          {top && <button className="btn sm self-start" onClick={() => confirmFrom(db, scope)}><Icon name="lock" size={13} /> Confirm {top.label}</button>}
+          <div className="act-row">
+            <p className="act-text">{top ? <>Most likely cause: <strong>{top.label}</strong>, {pct(top.failRate, 0)} failing vs {pct(top.baselineRate)} normally. Confirm it to unlock the playbook.</> : 'No abnormal segment in this window.'}</p>
+            {top && <button className="btn sm act" aria-label={`Confirm ${top.label}`} onClick={() => confirmFrom(db, scope)}><Icon name="lock" size={13} /> Confirm</button>}
+          </div>
         </div>
         <ol className="playbook locked" aria-label="Playbook (unlocks after confirmation)">
           {plan.map((t, i) => <li key={t}><span className="step-dot" aria-hidden>{i + 1}</span><div className="grow"><strong>{t}</strong></div><Icon name="lock" size={13} className="muted" /></li>)}

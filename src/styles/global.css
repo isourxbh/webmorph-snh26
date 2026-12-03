@@ -209,6 +209,20 @@ code, .mono { font-family: var(--mono); font-size: 0.86em; }
 .linkish:hover { text-decoration-color: var(--ink); }
 
 .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+/* An action sits at the right end of the row it acts on (chips, a summary, a status line, the last line of text);
+   when the row is too narrow it wraps under them, still at the right, instead of sitting alone under them. */
+.act-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.chips.act-row { gap: 6px; }
+.act-row > .act, .act-row > .act-group { margin-left: auto; }
+.act-group { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
+.act-row > .act-text { flex: 1 1 280px; min-width: 0; margin: 0; }
+.act-row > .facts { flex: 1 1 320px; }
+/* A card whose facts read on the left and whose state and fix stand on the right. */
+.card-item.act-card { flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; }
+.act-main { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.act-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; margin-left: auto; }
+/* Narrow: the state and the fix share one line under the facts. */
+@container (max-width: 520px) { .act-side { flex: 1 1 100%; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; } }
 .chip {
   display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: transparent; color: var(--ink-2);
   border-radius: 999px; padding: 4px 12px; font-size: 13px; line-height: 18px; cursor: pointer; white-space: nowrap;
@@ -1140,7 +1154,8 @@ button.recap-cell:hover { border-color: var(--ink-2); color: var(--ink); }
 /* Close out: the recap's history line fills its row (rows get taller when the step has room). */
 .recap-grid th.recap-history, .recap-grid td.recap-history { width: 34%; min-width: 160px; text-align: left; padding-left: 20px; padding-right: 20px; }
 .recap-grid td.recap-history .sparkline.always { height: calc(var(--recap-row, 46px) - 18px); margin: 0; }
-.closeout-act > .btn { justify-self: start; }
+/* The sign-off stands at the right, under the Export tile it completes. */
+.closeout-act > .btn { justify-self: end; }
 /* A timeline evened out to a taller neighbour spreads its events instead of leaving a gap under them. */
 .widget.filled .widget-body > .timeline:has(> li:nth-child(4)) { flex: 1 1 auto; justify-content: space-between; }
 .device-mobile .recap-history { display: none; }
