@@ -189,8 +189,9 @@ export default function App() {
     doc.startViewTransition(run).ready.catch(() => undefined);
   }, [ctx.a11y.reducedMotion]);
 
-  const setTheme = (t: Theme) => morph(() => setThemeState(t));
-  const setAccent = (a: Accent) => morph(() => setAccentState(a));
+  // Context settings (theme, accent, device, large text…) apply in place, without morph(): a document-wide view
+  // transition snapshots the whole page, so its dashboard layer animated over the open drawer and backdrop and
+  // briefly mixed old and new themes. The dashboard updates behind the drawer, which stays readable and focused.
   const stageId = (i: number) => plan.stages[Math.max(0, Math.min(i, plan.stages.length - 1))]?.id;
   // Switching Step view ↔ All steps keeps the active step's heading where it was on screen (or just below the
   // sticky step bar), and keyboard focus stays on the toggle.
@@ -484,7 +485,7 @@ export default function App() {
       <div className="sr-only" aria-live="polite">{announce}</div>
 
       {panel === 'explain' && <ExplainPanel result={session.result} plan={plan} ctx={ctx} entities={session.entities} onClose={() => setPanel('none')} />}
-      {panel === 'context' && <SimulatorPanel sim={sim} setSim={(s) => morph(() => setSim(s))} env={env} theme={theme} setTheme={setTheme} accent={accent} setAccent={setAccent} onClose={() => setPanel('none')}
+      {panel === 'context' && <SimulatorPanel sim={sim} setSim={setSim} env={env} theme={theme} setTheme={setThemeState} accent={accent} setAccent={setAccentState} onClose={() => setPanel('none')}
         live={live} setLive={(v) => { setLive(v); if (v) setSnapshotAt(null); }}
         onResetLearning={() => { setLearned(emptyLearned()); setPanel('none'); }} onResetData={() => { setPanel('none'); resetScenario(); }} />}
       {panel === 'workspaces' && <WorkspacesPanel items={workspaces} error={wsError} onClose={() => setPanel('none')} onSave={saveWorkspace} onOpen={openWorkspace} onDelete={deleteWorkspace}
