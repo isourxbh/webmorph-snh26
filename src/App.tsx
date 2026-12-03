@@ -280,9 +280,9 @@ export default function App() {
   const removeMention = (i: number) => {
     const m = session.entities.mentions[i];
     const scope: Scope = { ...session.entities.scope };
-    let { urgency, timeExplicit, compare } = session.entities;
+    let { urgency, timeExplicit, compare, periods } = session.entities;
     let focus = session.entities.focus;
-    if (m.key === 'timeLabel') { delete scope.from; delete scope.to; delete scope.timeLabel; timeExplicit = false; }
+    if (m.key === 'timeLabel') { for (const k of ['from', 'to', 'timeLabel', 'live', 'rolling', 'day'] as const) delete scope[k]; timeExplicit = false; periods = undefined; }
     else if (m.key === 'urgency') urgency = 0;
     else if (m.key === 'focus') focus = focus && { ...focus, areas: focus.areas.filter((a) => a !== m.value) };
     else if (m.key === 'minAmount' || m.key === 'maxAmount') delete scope[m.key];
@@ -292,7 +292,7 @@ export default function App() {
       if (compare) { const values = compare.values.filter((v) => v !== m.value); compare = values.length >= 2 ? { ...compare, values } : undefined; }
     }
     const mentions = session.entities.mentions.filter((_, j) => j !== i);
-    morph(() => setSession({ ...session, entities: { ...session.entities, scope, urgency, timeExplicit, compare, mentions, focus } }));
+    morph(() => setSession({ ...session, entities: { ...session.entities, scope, urgency, timeExplicit, compare, periods, mentions, focus } }));
   };
 
   const widen = useCallback((keys: (keyof Scope)[]) => {

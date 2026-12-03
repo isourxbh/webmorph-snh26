@@ -851,6 +851,14 @@ td .brand-name { gap: 7px; }
 .compare-rate { font-size: clamp(26px, 5cqi, 38px); font-weight: 650; letter-spacing: -0.035em; line-height: 1.1; color: var(--ink); }
 .compare-tile.empty .compare-rate { color: var(--faint); }
 .lead-tag { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .07em; color: var(--accent); }
+/* Two periods side by side: each tile names its exact window. */
+.period-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; }
+.period-note { margin: 2px 0 0; }
+.period-splits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; align-items: start; }
+@container (max-width: 640px) { .period-splits { grid-template-columns: minmax(0, 1fr); } }
+.period-split { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.period-split h4 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.compare-tile .act-row .btn.on { background: var(--surface); border-color: var(--line-strong); color: var(--ink); }
 
 /* Fraud decisions: customer, reason, evidence and the decision together, in a bounded card. */
 .decisions-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }

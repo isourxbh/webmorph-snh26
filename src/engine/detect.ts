@@ -132,9 +132,11 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
     }
   }
   // Only filters, no task ("card payments today", "upi transactions"): show those payments on the overview.
-  if (!taskWords && !unknown && !entities.compare && !s.merchants?.length && !s.gateways?.length
+  if (!taskWords && !unknown && !entities.compare && !entities.periods && !s.merchants?.length && !s.gateways?.length
     && (s.methods?.length || s.banks?.length || s.regions?.length || s.statuses?.length || entities.timeExplicit || s.minAmount !== undefined || s.maxAmount !== undefined)) boost('overview', 'only filters were named', 3);
-  if (entities.compare) boost('compare', entities.compare.focus ? `${entities.compare.focus} against every ${entities.compare.dim}` : `${entities.compare.values.join(' & ')}`, entities.compare.values.length > 2 && !/\b(vs|versus|and|or)\b/.test(norm) || /\b(and|or|vs|versus|with|to|than|against|rest|others?|all)\b/.test(norm) ? 2.5 : 1);
+  // "Today vs yesterday": two periods side by side, whatever else the request filters by.
+  if (entities.periods) boost('compare', entities.scope.timeLabel ?? 'two periods', 4);
+  else if (entities.compare) boost('compare', entities.compare.focus ? `${entities.compare.focus} against every ${entities.compare.dim}` : `${entities.compare.values.join(' & ')}`, entities.compare.values.length > 2 && !/\b(vs|versus|and|or)\b/.test(norm) || /\b(and|or|vs|versus|with|to|than|against|rest|others?|all)\b/.test(norm) ? 2.5 : 1);
   else if (entities.compareIssue) boost('compare', `compare ${entities.compareIssue.terms.join(' & ')}`, 1.5);
 
   for (const r of ranked) r.score = r.evidence.reduce((a, e) => a + e.weight, 0);
@@ -148,7 +150,7 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
   const listing = /,|\band\b|&|\+|\bplus\b|\balong with\b|\bas well as\b/.test(norm);
   const covered = top.score > 0 && [...families].every((f) => INTENTS[top.intent].tags.includes(f));
   const competing = !!second && second.score >= 3;
-  if (families.size >= 2 && (listing || families.size >= 3) && !entities.compare && (!covered || competing)) {
+  if (families.size >= 2 && (listing || families.size >= 3) && !entities.compare && !entities.periods && (!covered || competing)) {
     const evidence = areas.map((a) => ({ term: a.label.toLowerCase(), weight: a.counts === false ? 1 : 3 }));
     const custom: RankedIntent = { intent: 'custom_view', score: evidence.reduce((x, e) => x + e.weight, 0), evidence };
     const mentions = [...entities.mentions, ...areas.map((a) => ({ key: 'focus' as const, label: a.label, value: a.id }))];

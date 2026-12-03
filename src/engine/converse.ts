@@ -2,7 +2,8 @@ import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS } from '../data/generate';
 import type { Scope } from '../data/query';
 import { AREA_BY_ID } from './catalog';
 import { detectIntent, type IntentResult } from './detect';
-import { HEALTH, extractEntities, futureTime, parseTime, type CompareDim, type Entities } from './entities';
+import { HEALTH, extractEntities, futureTime, parseTime, periodWords, type CompareDim, type Entities } from './entities';
+import { before, pairScope, periodLabel, periodStart, samePeriod, type Period } from '../data/periods';
 import { INTENTS, type IntentId } from './intents';
 import { resolveScope } from './planner';
 import { knownWord, repairQuery } from './spell';
@@ -205,9 +206,27 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
   if (kind === 'switch' && !n.scope.statuses?.length && scope.statuses?.length) { delete scope.statuses; keptKeys.delete('statuses'); }
 
   // The period: replaced when one is named, moved by "the day before", dropped by "any time".
+  // Two periods side by side ("today vs yesterday") stay side by side: one period named on its own during the
+  // comparison ("what about this week?") is compared with the one before it, unless it is "only" that period.
   const was = periodOf(prev, now);
   const t = n.scope;
-  if (n.timeExplicit && t.from !== undefined) {
+  let periods = p.periods;
+  const TIME = ['from', 'to', 'timeLabel', 'live', 'rolling', 'day'] as const;
+  const setPair = (pair: [Period, Period]) => {
+    for (const k of TIME) delete scope[k];
+    Object.assign(scope, pairScope(pair, now));
+    periods = pair;
+    timeExplicit = true;
+  };
+  const one = periods && !n.periods && n.timeExplicit && !/\b(?:only|just)\b/.test(normalise(r.query)) ? periodWords(r.query) : [];
+  if (n.periods || one.length === 1) {
+    setPair(n.periods ?? [one[0], before(one[0])]);
+    if (scope.timeLabel !== was) changed.push(`${scope.timeLabel} instead of ${was}`); else keptKeys.add('timeLabel');
+  } else if (d.shift && periods && periods[0].unit === d.shift.unit && periods[1].unit === d.shift.unit) {
+    const moved = periods.map((x) => ({ ...x, offset: x.offset + d.shift!.dir })) as [Period, Period];
+    if (moved.every((x) => x.offset <= 0)) { setPair(moved); changed.push(`${scope.timeLabel} instead of ${was}`); }
+  } else if (n.timeExplicit && t.from !== undefined) {
+    periods = undefined;
     for (const k of ['from', 'to', 'timeLabel', 'live', 'rolling', 'day'] as const) delete scope[k];
     Object.assign(scope, { from: t.from, to: t.to, timeLabel: t.timeLabel, ...(t.live ? { live: true } : {}), ...(t.rolling ? { rolling: true } : {}), ...(t.day !== undefined ? { day: t.day } : {}) });
     timeExplicit = true;
@@ -218,6 +237,7 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
     const from = (cur.day ?? cur.from ?? now) + step;
     const to = Math.min(now, (cur.day !== undefined ? cur.day + 86_400_000 - 1 : cur.to ?? now) + step);
     if (from < now) {
+      periods = undefined;
       for (const k of ['from', 'to', 'timeLabel', 'live', 'rolling', 'day'] as const) delete scope[k];
       const label = d.shift.unit === 'day' || cur.day !== undefined
         ? new Date(from).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })
@@ -227,6 +247,7 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
       changed.push(`${label} instead of ${was}`);
     }
   } else if (d.widen.includes('timeLabel')) {
+    periods = undefined;
     for (const k of ['from', 'to', 'timeLabel', 'live', 'rolling', 'day'] as const) delete scope[k];
     timeExplicit = true;
     changed.push(`every date instead of ${was}`);
@@ -237,6 +258,9 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
     else if (d.widen.includes(k)) delete scope[k];
   }
 
+  // Two periods named: a comparison of them, whatever the view was.
+  if (n.periods && intent !== 'compare') intent = 'compare';
+
   // Comparisons: a new one replaces the old (keeping the period and other filters); one value left compares it with the rest.
   if (n.compare && n.compare.values.length >= 2 && (n.compare.dim !== compare?.dim || !compare || kind === 'switch')) {
     compare = n.compare;
@@ -244,6 +268,15 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
     if (!n.compare.focus) delete scope[KEY_OF[n.compare.dim]];
     if (intent !== 'compare' && kind !== 'refine') intent = 'compare';
     changed.push(n.compare.focus ? `${n.compare.focus} against every ${KIND_LABEL[n.compare.dim][0]}` : `${n.compare.values.join(' vs ')}`);
+  }
+  // A comparison of segments, or another task, replaces a comparison of periods: the view keeps the first period.
+  if (periods && ((n.compare && n.compare.values.length >= 2 && !n.periods) || intent !== 'compare')) {
+    const [a] = periods;
+    const from = periodStart(a, now), to = Math.min(now, periodStart({ ...a, offset: a.offset + 1 }, now) - 1);
+    for (const k of TIME) delete scope[k];
+    Object.assign(scope, { from, to, timeLabel: periodLabel(a, now), ...(to === now ? { live: true } : {}), ...(a.unit === 'day' ? { day: from } : {}) });
+    changed.push(`${scope.timeLabel} instead of ${was}`);
+    periods = undefined;
   }
   if (intent !== 'compare') compare = undefined;
   else if (compare && !n.compare) {
@@ -269,8 +302,9 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
 
   const urgency = n.urgency || p.urgency;
   if (intent !== prev.intent) changed.unshift(`${INTENTS[intent].label} instead of ${INTENTS[prev.intent].label}`);
-  const base: Entities = { ...p, scope, compare, timeExplicit, urgency, focus, compareIssue: undefined, ignored: n.ignored ?? p.ignored, mentions: focusMentions };
+  const base: Entities = { ...p, scope, compare, periods, timeExplicit, urgency, focus, compareIssue: undefined, ignored: n.ignored ?? p.ignored, mentions: focusMentions };
   if (!base.ignored) delete base.ignored;
+  if (!base.periods) delete base.periods;
   const entities = { ...base, mentions: [...mentionsFor({ ...base, mentions: [] }), ...focusMentions] };
   const kept = entities.mentions.filter((m) => m.key === 'timeLabel' ? keptKeys.has('timeLabel') : m.key === 'focus' ? false : keptKeys.has(m.key)).map((m) => m.label);
   if (!p.timeExplicit && !n.timeExplicit && !d.shift && !d.widen.includes('timeLabel') && intent === prev.intent) kept.unshift(was);
@@ -279,9 +313,6 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
 
 // ---------------------------------------------------------------- what the data can't answer
 
-const PERIOD = '(today|yesterday|this week|last week|this month|last month|this year|last year|this quarter|last quarter)';
-const PERIOD_CMP = new RegExp(`\\b${PERIOD}\\b.*\\b(?:vs|versus|against|compared? (?:to|with)|and)\\b.*\\b${PERIOD}\\b`);
-const OVER_TIME = /\b(week over week|month over month|year over year|day over day|wow|mom|yoy|dod|period over period)\b/;
 const FORECAST = /\b(forecasts?|predict\w*|projections?|projected)\b/;
 const GAPS: { re: RegExp; say: (w: string) => string; note?: string; try: string[] }[] = [
   { re: /\b(churn\w*|retention|retained|cohorts?|sign ?ups?|registrations?|ltv|lifetime value|cac|nps|csat)\b/, say: (w) => `“${w}” isn't tracked — this console has payments, not customer accounts or surveys.`, try: ['How is Saffron Kitchen doing?', 'Show revenue trends for last week'] },
@@ -358,16 +389,6 @@ function gaps(text: string, n: string, r: IntentResult, prev: View | null, now: 
       choices: [as(withPeriod(base.entities, 'today', now), `${label} · today`), as(withPeriod(base.entities, 'last 7 days', now), `${label} · last 7 days`)],
     };
   }
-  const pc = n.match(PERIOD_CMP);
-  if ((pc && /\b(vs|versus|against|compar\w*)\b/.test(n)) || OVER_TIME.test(n)) {
-    const a = pc?.[1] ?? 'today', b = pc?.[2] ?? 'yesterday';
-    return {
-      kind: 'unsupported', result: r,
-      message: 'Two periods can\'t be compared side by side — comparisons run across methods, gateways, merchants, banks and regions.',
-      note: 'Every KPI already shows its change against the previous period.',
-      choices: [a, b].map((p) => as(withPeriod(base.entities, p, now), `${label} · ${p}`)),
-    };
-  }
   for (const g of GAPS) {
     const m = n.match(g.re);
     if (m) return { kind: 'unsupported', result: r, message: g.say(m[0]), note: g.note, choices: g.try.map((q) => fresh(q, now)).filter((c): c is Choice => !!c) };
@@ -432,7 +453,7 @@ function questions(n: string, r: IntentResult, now: number): Turn | undefined {
   const e = r.entities;
   const s = e.scope;
   // "Compare the payment apps": gateways or methods?
-  if (r.intent === 'compare' && !e.compare && !e.compareIssue) {
+  if (r.intent === 'compare' && !e.compare && !e.compareIssue && !e.periods) {
     const one = (dim: CompareDim): Choice => {
       const values = [...ALL[KEY_OF[dim]]];
       return choice(`${cap(KIND_LABEL[dim][1])} (${values.slice(0, 4).join(', ')}${values.length > 4 ? '…' : ''})`, `Compare all ${KIND_LABEL[dim][1]}`, 'compare',
@@ -467,9 +488,29 @@ const VIEW_NOUN: Record<IntentId, string> = {
 
 // ---------------------------------------------------------------- the turn
 
+/** The calendar period a view shows, when it is one ("Today", "This week"): what "compare with yesterday" compares. */
+function calendarOf(v: View, now: number): Period | undefined {
+  if (v.entities.periods) return v.entities.periods[0];
+  const label = periodOf(v, now);
+  for (const unit of ['day', 'week', 'month', 'quarter', 'year'] as const) {
+    for (const offset of [0, -1]) if (periodLabel({ unit, offset }, now) === label) return { unit, offset };
+  }
+  return undefined;
+}
+
 export function converse(text: string, prev: View | null, learned?: Learned, now = Date.now()): Turn {
-  const r = detectIntent(text, learned, now);
+  let r = detectIntent(text, learned, now);
   const n = normalise(repairQuery(text).text);
+  // "Compare with yesterday" on a view of today: the view's period and the one named, side by side.
+  if (prev && !r.entities.periods && !r.entities.compare && /\b(?:compar\w*|vs|versus|against|than)\b/.test(n)) {
+    const said = periodWords(text), mine = calendarOf(prev, now);
+    if (said.length === 1 && mine && !samePeriod(said[0], mine)) {
+      const pair: [Period, Period] = [mine, said[0]];
+      const w = pairScope(pair, now);
+      const entities = edit(r.entities, { from: w.from, to: w.to, timeLabel: w.timeLabel, live: w.live, rolling: undefined, day: undefined }, { periods: pair, timeExplicit: true, compare: undefined, compareIssue: undefined });
+      r = { ...r, intent: 'compare', entities, task: undefined, needsClarification: false, clarifyReason: undefined };
+    }
+  }
   const d = readDelta(n, now);
   const kind = followUpKind(n, r, prev, d);
 

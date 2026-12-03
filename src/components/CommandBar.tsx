@@ -14,6 +14,7 @@ const EXAMPLES = [
   "Reconcile yesterday's settlements",
   'Show revenue trends for last week',
   'Compare UPI vs card success rate',
+  'Card success rate today vs yesterday',
   'Any suspicious card testing today?',
   'Review open chargebacks',
   'How is Saffron Kitchen doing?',

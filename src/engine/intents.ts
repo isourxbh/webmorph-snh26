@@ -161,7 +161,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
       { id: 'drivers', label: 'Drivers', hint: 'What explains the gap', widgets: ['method_mix', 'region_breakdown', 'error_codes'] },
     ],
     defaultWindow: 24 * 7, density: 'compact',
-    examples: ['Compare UPI vs Card success rate'],
+    examples: ['Compare UPI vs Card success rate', 'Card success rate today vs yesterday'],
   },
   // Not keyword-detected: the detector builds it when a request names topics from several areas.
   custom_view: {
@@ -170,6 +170,12 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     examples: ['Show latency, error codes and refunds for Meridian Bank'],
   },
 };
+
+/** Compare, when the request puts two periods side by side ("today vs yesterday") instead of two segments. */
+export const PERIOD_STAGES: IntentDef['stages'] = [
+  { id: 'compare', label: 'Comparison', hint: 'Both periods, like for like', widgets: ['period_compare', 'period_trend'] },
+  { id: 'drivers', label: 'What changed', hint: 'Where the difference comes from', widgets: ['period_drivers'] },
+];
 
 /** The ten predefined tasks (the custom workspace is assembled on demand, never offered as a choice). */
 export const INTENT_LIST = Object.values(INTENTS).filter((d) => d.id !== 'custom_view');

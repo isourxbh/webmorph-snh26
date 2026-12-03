@@ -1,0 +1,214 @@
+import { useMemo, useState } from 'react';
+import { hasOutcome, inr, pct, rateText, series, timeOf, type Scope } from '../data/query';
+import { comparePeriods, periodDrivers, type Period, type PeriodComparison, type PeriodSide, type PeriodUnit } from '../data/periods';
+import type { CompareDim } from '../data/scoped';
+import type { Transaction } from '../data/types';
+import { BrandName, Icon } from '../components/Icons';
+import { DataTable, Empty, HatchBar, TrendRows } from './primitives';
+import { smoothRate, StatusPill, SUCCESS_TARGET, type W } from './shared';
+import { extraRows, useGrow } from './space';
+
+/**
+ * Two periods side by side ("today vs yesterday"), like for like: the running period against the same span of the
+ * other one. Every rate is over payments with an outcome; the counts behind it are always shown, and the payments
+ * themselves are one click away. With nothing settled on one side there is no difference, and none is printed.
+ */
+
+const HOUR = 3_600_000;
+const lower = (s: string) => (/^(Today|Yesterday|This|Last|Week of)/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
+const pts = (v: number) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(1)} pts`;
+const n = (v: number) => v.toLocaleString('en-IN');
+
+function useComparison(db: Parameters<W>[0]['db'], scope: Scope, pair: [Period, Period] | undefined): PeriodComparison | undefined {
+  return useMemo(() => (pair ? comparePeriods(db, scope, pair) : undefined), [db, scope, pair]);
+}
+
+/** The filters both periods share: "Saffron Kitchen · Card · Meridian Bank". */
+function filtersOf(s: Scope): string {
+  const out = [...(s.merchants ?? []), ...(s.methods ?? []), ...(s.gateways ?? []).map((g) => `${g} gateway`), ...(s.banks ?? []), ...(s.regions ?? []).map((r) => `${r} region`)];
+  if (s.minAmount !== undefined) out.push(`≥ ₹${n(s.minAmount)}`);
+  if (s.maxAmount !== undefined) out.push(`≤ ₹${n(s.maxAmount)}`);
+  return out.length ? out.join(' · ') : 'All payments';
+}
+
+/** Why the finished period stops where it does: "Yesterday is counted up to 15:30, the time it is now." */
+function cutNote(c: PeriodComparison): string | undefined {
+  const cut = [c.a, c.b].find((x) => x.cut), run = [c.a, c.b].find((x) => x.current);
+  if (!cut || !run) return undefined;
+  const at = cut.period.unit === 'day' ? timeOf(cut.to) : new Date(cut.to).toLocaleString([], { weekday: cut.period.unit === 'week' ? 'short' : undefined, day: cut.period.unit === 'week' ? undefined : 'numeric', month: cut.period.unit === 'week' ? undefined : 'short', hour: '2-digit', minute: '2-digit' });
+  return `${cut.label} is counted up to ${at}, the point ${lower(run.label)} has reached, so both cover the same ${cut.period.unit === 'day' ? 'hours' : 'span'}.`;
+}
+
+export const periodCompare: W = ({ db, scope, entities, variant, openRecord }) => {
+  const c = useComparison(db, scope, entities.periods);
+  const [open, setOpen] = useState<'a' | 'b' | null>(null);
+  if (!c) return <Empty>Name two periods to compare, such as “today vs yesterday”.</Empty>;
+  const { a, b, diff, ci } = c;
+  const level = diff !== null && (Math.abs(diff) < 0.05 || rateText(a.s.successRate) === rateText(b.s.successRate));
+  const none = [a, b].filter((x) => x.s.successRate === null);
+  const headline = diff === null
+    ? <>No difference to report: {none.length === 2 ? 'neither period has' : <>{lower(none[0].label)} has</>} no settled payments</>
+    : level ? <>{a.label} and {lower(b.label)} are level at <span className="num">{rateText(a.s.successRate)}</span></>
+      : <>{a.label} is <span className="num">{Math.abs(diff).toFixed(1)}</span> percentage points {diff < 0 ? 'below' : 'above'} {lower(b.label)}</>;
+  const note = cutNote(c);
+  const side = open === 'a' ? a : open === 'b' ? b : undefined;
+  const tile = (x: PeriodSide, k: 'a' | 'b') => (
+    <div key={k} className={`compare-tile ${x.s.successRate === null ? 'empty' : ''}`}>
+      <div className="period-head"><strong>{x.label}</strong><span className="muted small num">{x.range}</span></div>
+      <div className="compare-rate num">{rateText(x.s.successRate)}</div>
+      <div className="act-row">
+        <span className="muted small num act-text">{x.s.settled ? `${n(x.s.succeeded)} of ${n(x.s.settled)} settled payments went through` : 'No settled payments'}</span>
+        {x.s.settled > 0 && (
+          <button type="button" className={`btn ghost sm act ${open === k ? 'on' : ''}`} aria-pressed={open === k} onClick={() => setOpen(open === k ? null : k)}
+            aria-label={`${open === k ? 'Hide' : 'Show'} the ${n(x.s.settled)} payments behind ${lower(x.label)}'s ${rateText(x.s.successRate)}`}>
+            Payments <Icon name={open === k ? 'caretUp' : 'caretDown'} size={12} />
+          </button>
+        )}
+      </div>
+      {variant !== 'text' && x.s.successRate !== null && <HatchBar value={x.s.successRate} marker={SUCCESS_TARGET} caption="" label={`${x.label} success rate ${pct(x.s.successRate)} against the ${pct(SUCCESS_TARGET, 0)} target`} />}
+    </div>
+  );
+  return (
+    <div className="stack">
+      <div className="compare-answer">
+        <div className="eyebrow muted">Success rate · {filtersOf(scope)}</div>
+        <div className="compare-headline">{headline}</div>
+        {diff !== null && ci !== null && !level && (
+          <div className={`compare-verdict ${Math.abs(diff) > ci ? 'real' : 'noise'}`}>
+            <Icon name={Math.abs(diff) > ci ? 'check' : 'info'} size={13} />
+            {Math.abs(diff) > ci ? <>A real change: larger than the ±{ci.toFixed(1)} pt margin at 95% confidence.</> : <>Within normal variation (±{ci.toFixed(1)} pts at 95%) — not a meaningful change yet.</>}
+          </div>
+        )}
+        {(note || c.dataFrom) && <p className="small muted period-note">{note}{note && c.dataFrom ? ' ' : ''}{c.dataFrom ? `Payments are on record from ${new Date(c.dataFrom).toLocaleDateString([], { day: 'numeric', month: 'short' })}.` : ''}</p>}
+      </div>
+      <div className="compare-tiles" style={{ '--n': 2 } as React.CSSProperties}>{tile(a, 'a')}{tile(b, 'b')}</div>
+      {side ? <Behind side={side} compact={variant === 'compact'} openRecord={openRecord} onClose={() => setOpen(null)} />
+        : <DataTable columns={['', a.label, b.label, ...(variant === 'compact' ? [] : ['Change'])]} rows={([
+          ['Payments', n(a.s.count), n(b.s.count), change(a.s.count, b.s.count)],
+          ['Failed', n(a.s.failed), n(b.s.failed), change(a.s.failed, b.s.failed)],
+          ['Pending (not counted)', n(a.s.count - a.s.settled), n(b.s.count - b.s.settled), change(a.s.count - a.s.settled, b.s.count - b.s.settled)],
+          ['Revenue', inr(a.s.revenue), inr(b.s.revenue), change(a.s.revenue, b.s.revenue)],
+          ['Avg latency', a.s.count ? `${Math.round(a.s.avgLatency)} ms` : '—', b.s.count ? `${Math.round(b.s.avgLatency)} ms` : '—', a.s.count && b.s.count ? `${a.s.avgLatency >= b.s.avgLatency ? '+' : '−'}${Math.abs(Math.round(a.s.avgLatency - b.s.avgLatency))} ms` : '—'],
+        ] as React.ReactNode[][]).map((r) => (variant === 'compact' ? r.slice(0, 3) : r))} />}
+    </div>
+  );
+};
+
+/** "+12%", "−3%", or "—" when there is nothing to change from. */
+const change = (x: number, y: number) => (y ? `${x >= y ? '+' : '−'}${Math.abs(Math.round(((x - y) / y) * 100))}%` : '—');
+
+/** The payments behind one period's figure: the settled ones, failed first; each opens its record. */
+function Behind({ side, compact, openRecord, onClose }: { side: PeriodSide; compact: boolean; openRecord: Parameters<W>[0]['openRecord']; onClose: () => void }) {
+  const list = useMemo(() => {
+    const settled = side.tx.filter(hasOutcome);
+    return [...settled.filter((t) => t.status === 'failed'), ...settled.filter((t) => t.status !== 'failed')];
+  }, [side]);
+  const pending = side.s.count - side.s.settled;
+  return (
+    <div className="stack-sm period-behind">
+      <div className="act-row">
+        <span className="small act-text"><strong>{side.label}</strong> · the {n(list.length)} settled payments behind {rateText(side.s.successRate)}, failed first{pending ? ` · ${n(pending)} pending ones have no outcome yet and aren't counted` : ''}</span>
+        <button type="button" className="btn ghost sm act" onClick={onClose}>Close</button>
+      </div>
+      <DataTable maxRows={6} caption={`Payments behind ${side.label}`} onRow={(i) => openRecord({ kind: 'tx', id: list[i].id })} rowLabel={(i) => `Open payment ${list[i].id}`}
+        columns={compact ? ['Time', 'Amount', 'Status'] : ['Time', 'ID', 'Method', 'Bank', 'Amount', 'Status']}
+        rows={list.map((t: Transaction) => compact ? [stamp(t.ts, side), inr(t.amount), <StatusPill s={t.status} />]
+          : [stamp(t.ts, side), <code>{t.id}</code>, <BrandName name={t.method} />, t.bank, inr(t.amount), <StatusPill s={t.status} />])} />
+    </div>
+  );
+}
+const stamp = (ts: number, side: PeriodSide) => (side.period.unit === 'day' ? timeOf(ts) : `${new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${timeOf(ts)}`);
+
+/** Bucket size for each kind of period: hours of a day, quarter-days of a week, days of a month… */
+const STEP: Record<PeriodUnit, number> = { day: HOUR, week: 6 * HOUR, month: 24 * HOUR, quarter: 7 * 24 * HOUR, year: 30 * 24 * HOUR };
+const STEP_WORD: Record<PeriodUnit, string> = { day: 'hours', week: 'quarter-days', month: 'days', quarter: 'weeks', year: 'months' };
+
+/** Both periods on one scale, from the start of each: is the change one bad hour, or all day? */
+export const periodTrend: W = ({ db, scope, entities }) => {
+  const c = useComparison(db, scope, entities.periods);
+  if (!c) return <Empty>Name two periods to compare.</Empty>;
+  const unit = c.a.period.unit;
+  if (c.b.period.unit !== unit) return <Empty>Drawn for two periods of the same kind, such as two days or two weeks.</Empty>;
+  const size = STEP[unit];
+  const span = Math.max(c.a.to - c.a.from, c.b.to - c.b.from);
+  const count = Math.max(2, Math.ceil(span / size));
+  const rows = [c.a, c.b].map((x) => {
+    const s = series(x.tx, x.from, x.from + count * size, count);
+    const has = s.map((b) => b.settled > 0);
+    const raw = smoothRate(s);
+    let last = raw.find((_, i) => has[i]) ?? 1;
+    return { x, has, rate: raw.map((v, i) => (has[i] ? (last = v) : last)) };
+  }).filter((r) => r.x.s.settled > 0);
+  if (!rows.length) return <Empty>No settled payments in either period.</Empty>;
+  const at = (i: number) => {
+    const from = new Date(c.a.from + i * size), to = new Date(c.a.from + (i + 1) * size);
+    if (unit === 'day') return `${timeOf(+from)}–${timeOf(+to)}`;
+    if (unit === 'week') return `${from.toLocaleDateString([], { weekday: 'short' })} ${timeOf(+from)}–${timeOf(+to)}`;
+    return `${unit === 'month' ? 'Day' : unit === 'quarter' ? 'Week' : 'Month'} ${i + 1}`;
+  };
+  const ticks = Array.from({ length: count }, (_, i) => at(i));
+  const lo = Math.min(0.8, ...rows.flatMap((r) => r.rate)) - 0.02;
+  const both = ticks.map((_, i) => rows.length === 2 && rows.every((r) => r.has[i]));
+  const ahead = (k: number) => both.filter((ok, i) => ok && rows[k].rate[i] > rows[1 - k].rate[i]).length;
+  const m = both.filter(Boolean).length;
+  return (
+    <TrendRows domain={[lo, 1]} ticks={ticks} format={(v) => rateText(v)} axis={[ticks[0].split('–')[0], `${Math.round(lo * 100)}–100 %`, ticks[count - 1].split('–').pop()!]} rows={rows.map((r, k) => {
+      const low = r.rate.reduce((mi, v, i) => (v < r.rate[mi] ? i : mi), 0);
+      return {
+        key: r.x.label, name: <strong>{r.x.label}</strong>, values: r.rate,
+        label: `${r.x.label}: success rate from the start of the period, lowest ${rateText(r.rate[low])} at ${ticks[low]}`,
+        value: `low ${rateText(r.rate[low])}`, sub: rows.length === 2 ? `ahead in ${ahead(k)} of ${m} ${STEP_WORD[unit]}` : `at ${ticks[low]}`,
+      };
+    })} />
+  );
+};
+
+const DIMS: [CompareDim, string, keyof Scope][] = [['gateway', 'gateway', 'gateways'], ['bank', 'bank', 'banks'], ['method', 'method', 'methods'], ['region', 'region', 'regions'], ['merchant', 'merchant', 'merchants']];
+
+/**
+ * Where the difference comes from, split every way at once (gateway, bank, method, region, merchant): each split's
+ * rows add up to the change, so the split with one dominant row names the cause. Splits grow into spare height.
+ */
+export const periodDriversW: W = ({ db, scope, entities, variant }) => {
+  const c = useComparison(db, scope, entities.periods);
+  const grow = useGrow();
+  // A filter pinned to one value explains everything and nothing: it is not offered as a split.
+  const dims = DIMS.filter(([, , k]) => (scope[k] as string[] | undefined)?.length !== 1);
+  const splits = useMemo(() => (c && c.diff !== null ? dims.map(([d, word]) => ({ d, word, rows: periodDrivers(c, d) })).filter((x) => x.rows.length) : []), [c, dims.map(([d]) => d).join()]);
+  if (!c) return <Empty>Name two periods to compare.</Empty>;
+  if (c.diff === null) {
+    const none = [c.a, c.b].filter((x) => x.s.successRate === null).map((x) => lower(x.label));
+    return <Empty>No change to explain: {none.join(' and ')} {none.length > 1 ? 'have' : 'has'} no settled payments.</Empty>;
+  }
+  if (!splits.length) return <Empty>No settled payments to split.</Empty>;
+  // The split whose largest row carries the most of the change leads.
+  const ranked = [...splits].sort((x, y) => Math.abs(y.rows[0].effect) - Math.abs(x.rows[0].effect));
+  const top = ranked[0].rows[0];
+  const diff = c.diff;
+  const per = Math.max(3, Math.min(8, (variant === 'compact' ? 3 : 4) + extraRows(grow / Math.ceil(ranked.length / 2), 34)));
+  const rate = (x: { failed: number; settled: number }) => (x.settled ? `${pct(1 - x.failed / x.settled)} · ${n(x.settled)}` : '—');
+  return (
+    <div className="stack">
+      <div className="compare-sub">
+        {Math.abs(diff) < 0.05
+          ? <>The rate is level; the largest shift is <strong><BrandName name={top.value} /></strong> at <span className="num">{pts(top.effect)}</span>.</>
+          : <><strong><BrandName name={top.value} /></strong> accounts for <span className="num">{pts(top.effect)}</span> of the <span className="num">{pts(diff)}</span> change.</>}
+      </div>
+      <div className="period-splits" data-grow>
+        {ranked.map(({ d, word, rows }) => {
+          const shown = rows.slice(0, per), rest = rows.slice(per);
+          return (
+            <section key={d} className="period-split" aria-label={`The change by ${word}`}>
+              <h4>By {word}</h4>
+              <DataTable columns={['', c.a.label, c.b.label, 'Share']} rowClass={(i) => (d === ranked[0].d && i === 0 ? 'row-mark' : undefined)}
+                caption={`${c.a.label} and ${lower(c.b.label)} by ${word}: success rate, settled payments, and each one's share of the change`}
+                rows={[...shown.map((r) => [<BrandName name={r.value} />, rate(r.a), rate(r.b), <span className="num">{pts(r.effect)}</span>]),
+                  ...(rest.length ? [[<span className="muted">{rest.length} more</span>, '', '', <span className="num muted">{pts(rest.reduce((s, r) => s + r.effect, 0))}</span>]] : [])]} />
+            </section>
+          );
+        })}
+      </div>
+      <p className="small muted">Each cell: success rate · settled payments. Share: a row's failures as a share of all settled payments in each period, so each split adds up to the {pts(diff)} change.</p>
+    </div>
+  );
+};

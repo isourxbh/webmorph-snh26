@@ -1,7 +1,7 @@
 import type { Scope } from '../data/query';
 import { startOfDay, todayWindow } from '../data/generate';
 import { AREA_BY_ID, CATALOG, DASHBOARD_WIDGETS, META, SUBSUMES, SUMMARY_WIDGETS, type WidgetKind } from './catalog';
-import { INTENTS, type IntentId } from './intents';
+import { INTENTS, PERIOD_STAGES, type IntentId } from './intents';
 import type { Entities, Urgency } from './entities';
 import type { Density, UIContext } from './context';
 import type { Learned } from './adaptation';
@@ -214,7 +214,9 @@ export function fillRows(ws: PlannedWidget[], cols: number): PlannedWidget[] {
 }
 
 export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): LayoutPlan {
-  const def = INTENTS[intent];
+  // Two periods side by side have their own steps; the hour-by-hour chart needs two periods of the same kind.
+  const pair = intent === 'compare' ? entities.periods : undefined;
+  const def = pair ? { ...INTENTS[intent], verb: 'Comparing periods', stages: PERIOD_STAGES.map((st) => ({ ...st, widgets: st.widgets.filter((w) => w !== 'period_trend' || pair[0].unit === pair[1].unit) })) } : INTENTS[intent];
   const mode: LayoutPlan['mode'] = intent === 'custom_view' ? 'custom' : def.stages.length ? 'workflow' : 'dashboard';
   const stepView = mode === 'workflow' && (ctx.device === 'mobile' || (ctx.stepView ?? 'step') === 'step');
   const urgency: Urgency = ctx.urgencyOverride ?? entities.urgency;

@@ -4,6 +4,7 @@ import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS, startOfDay, todayWindow }
 import { levenshtein, matchRoot, normalise, tokenize } from './text';
 import { AREAS } from './catalog';
 import { repairQuery } from './spell';
+import { pairScope, periodPair, periodsIn, type Period } from '../data/periods';
 
 export type Urgency = 0 | 1 | 2;
 export type CompareDim = 'method' | 'merchant' | 'gateway' | 'region' | 'bank';
@@ -19,6 +20,8 @@ export interface Entities {
    * console does not track ("card vs cash"), or only one recognisable name ("saffron kitchen vs acme").
    */
   compareIssue?: { kind: 'duplicate' | 'unsupported' | 'single'; dim: CompareDim; terms: string[]; known: string[] };
+  /** Two calendar periods side by side ("today vs yesterday"); the scope's own period then spans both. */
+  periods?: [Period, Period];
   /** Human-readable chips ("Today", "Card", "Kestrel"…). */
   mentions: { key: keyof Scope | 'urgency' | 'focus'; label: string; value?: string }[];
   timeExplicit: boolean;
@@ -104,14 +107,22 @@ export function futureTime(text: string, now: number): string | undefined {
   return r && 'future' in r ? r.future : undefined;
 }
 
+/** A request's time words in one spelling: "lastweek" → "last week", "this weeks'" → "this week", "yday" → "yesterday". */
+function timeWords(text: string) {
+  return normalise(text)
+    .replace(/\b(last|past|previous|prior|this)[-\s]?(day|week|month|year|quarter|fortnight)(s?)\b/g, '$1 $2$3')
+    .replace(/\bthis (week|month|year)s\b/g, 'this $1')
+    .split(' ').map((tok) => dayWord(tok) ?? tok).join(' ');
+}
+
+/** The calendar periods a request names ("this week", "yesterday"), in the order typed. */
+export const periodWords = (typed: string): Period[] => periodsIn(timeWords(repairQuery(typed).text));
+
 type TimeHit = { from: number; to: number; label: string; day?: number };
 
 function parseTimeRaw(text: string, now: number): TimeHit | { future: string } | undefined {
   // "lastday" / "lastweek" / "pastmonth" / "last-year" read like their spaced forms; "this weeks'" like "this week".
-  const t = normalise(text)
-    .replace(/\b(last|past|previous|prior|this)[-\s]?(day|week|month|year|quarter|fortnight)(s?)\b/g, '$1 $2$3')
-    .replace(/\bthis (week|month|year)s\b/g, 'this $1')
-    .split(' ').map((tok) => dayWord(tok) ?? tok).join(' ');
+  const t = timeWords(text);
   const sod = startOfDay(now);
   const ahead = t.match(/\b(tomorrow|tmrw|tmr|day after tomorrow|next (?:day|week|month|year|quarter|fortnight|\d+ (?:days|weeks|months))|coming (?:week|month|days)|upcoming|later today|tonight onwards)\b/);
   if (ahead) return { future: ahead[0] };
@@ -119,7 +130,8 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
   // "2 days ago", "the day before yesterday". Read before the clock-time forms ("since 1 Dec" is not 01:00).
   const dated = parseDates(text, now);
   if (dated) return dated;
-  if (/\bsince yesterday\b/.test(t)) return { from: sod - DAY, to: now, label: 'Since yesterday' };
+  // "Since yesterday"; "today and yesterday" (without "vs": that is two periods side by side) is the same window.
+  if (/\bsince yesterday\b/.test(t) || (/\byesterday\b/.test(t) && /\btoday\b/.test(t))) return { from: sod - DAY, to: now, label: 'Since yesterday' };
   if (/\byesterday\b/.test(t)) return { from: sod - DAY, to: sod - 1, label: 'Yesterday', day: sod - DAY };
   // "This morning" before 6 AM is the morning so far: since midnight (never a window that ends before it starts).
   if (/\b(this morning|since morning)\b/.test(t)) return now >= sod + 6 * HOUR ? { from: sod + 6 * HOUR, to: now, label: 'Since 6 AM' } : { from: sod, to: now, label: 'Since midnight' };
@@ -392,8 +404,14 @@ export function extractEntities(typed: string, now: number): Entities {
   const scope: Scope = {};
   const mentions: Entities['mentions'] = [];
 
+  // "Today vs yesterday", "week over week": two periods side by side; the view's own period spans both.
+  const periods = periodPair(timeWords(text));
   const time = parseTime(text, now);
-  if (time) {
+  if (periods) {
+    const w = pairScope(periods, now);
+    Object.assign(scope, w);
+    mentions.push({ key: 'timeLabel', label: w.timeLabel! });
+  } else if (time) {
     Object.assign(scope, { from: time.from, to: time.to, timeLabel: time.label, live: time.live, rolling: time.rolling, ...(time.day !== undefined ? { day: time.day } : {}) });
     mentions.push({ key: 'timeLabel', label: time.label });
   }
@@ -489,7 +507,9 @@ export function extractEntities(typed: string, now: number): Entities {
   const areas = AREAS.filter((a) => tokens.some((tok) => a.roots.some((r) => matchRoot(tok, r) > 0))).map((a) => a.id);
   const focus = { areas, terms: [...new Set(tokens.filter((tok) => tok.length >= 4))] };
 
-  return { scope, urgency, urgencyTerms: [...strong, ...weak], compare, ...(compareIssue ? { compareIssue } : {}), mentions, timeExplicit: !!time, ...(ignored.length ? { ignored } : {}), focus };
+  // A period comparison is the comparison: the names around it are its filters ("Saffron Kitchen's card success rate").
+  if (periods) { compare = undefined; compareIssue = undefined; }
+  return { scope, urgency, urgencyTerms: [...strong, ...weak], compare, ...(compareIssue ? { compareIssue } : {}), ...(periods ? { periods } : {}), mentions, timeExplicit: !!time || !!periods, ...(ignored.length ? { ignored } : {}), focus };
 }
 
 /**
@@ -505,5 +525,5 @@ export function droppedMentions(current: Entities, next: Entities): string[] {
  * timestamps, so "last week" → "last month" or "card" → "upi" is a change, but re-typing the same text is not.
  */
 export function entitySignature(e: Entities): string {
-  return JSON.stringify([e.mentions.map((m) => `${m.key}:${m.value ?? m.label}`).sort(), e.urgency, e.compare?.values ?? [], e.compareIssue ? [e.compareIssue.kind, ...e.compareIssue.terms] : [], e.focus?.areas ?? []]);
+  return JSON.stringify([e.mentions.map((m) => `${m.key}:${m.value ?? m.label}`).sort(), e.urgency, e.compare?.values ?? [], e.periods ?? [], e.compareIssue ? [e.compareIssue.kind, ...e.compareIssue.terms] : [], e.focus?.areas ?? []]);
 }

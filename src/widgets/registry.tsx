@@ -7,6 +7,7 @@ import {
   alertsFeed, disputesTable, errorCodes, failureTrend, gatewayStatus, kpiDisputes, kpiFailed, kpiLatency, kpiRefunds, kpiRevenue, kpiRisk,
   kpiSuccess, kpiVolume, methodMix, recentTx, refundsQueue, regionBreakdown, settlementsTable, topMerchants, volumeTrend,
 } from './dashboard';
+import { periodCompare, periodDriversW, periodTrend } from './periods';
 import { failedTx, impactSummary, incidentTimeline, relatedEvents, resolution, rootCause } from './incident';
 import { compareTrend, disputeCalendar, disputeReasons, latencyTrend, merchantTrend, mismatchTrend, recoveryTrend, refundTrend, riskSpread, riskTrend, settlementTrend } from './trends';
 import {
@@ -26,6 +27,7 @@ export const WIDGETS: Record<string, W> = {
   volume_trend: volumeTrend, failure_trend: failureTrend, method_mix: methodMix, region_breakdown: regionBreakdown,
   gateway_status: gatewayStatus, top_merchants: topMerchants, error_codes: errorCodes, recent_tx: recentTx, alerts_feed: alertsFeed,
   settlements_table: settlementsTable, refunds_queue: refundsQueue, disputes_table: disputesTable,
+  period_compare: periodCompare, period_trend: periodTrend, period_drivers: periodDriversW,
   impact_summary: impactSummary, failed_tx: failedTx, root_cause: rootCause, related_events: relatedEvents, resolution, incident_timeline: incidentTimeline,
   settlement_mismatches: settlementMismatchesW, closeout, revenue_breakdown: revenueBreakdown, report_export: reportExport,
   dispute_deadlines: disputeDeadlines, dispute_workbench: disputeWorkbench, refund_review: refundReview, refund_bulk: refundBulk,

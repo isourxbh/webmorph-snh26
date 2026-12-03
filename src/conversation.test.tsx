@@ -7,6 +7,9 @@ import { DEFAULT_CONTEXT } from './engine/context';
 import { emptyLearned } from './engine/adaptation';
 import { generateDatabase, startOfDay } from './data/generate';
 import { applyScope } from './data/query';
+import { comparePeriods, periodDrivers } from './data/periods';
+import { resolveScope } from './engine/planner';
+import { WIDGETS } from './widgets/registry';
 import { ClarifyCard, ContextBar } from './components/Panels';
 import type { IntentId } from './engine/intents';
 
@@ -235,7 +238,6 @@ describe('requests the data can’t answer say what is missing', () => {
     ['payments in usd', /rupees/],
     ['revenue tomorrow', /no data for “tomorrow”/],
     ['forecast next month revenue', /Forecasts aren't available/],
-    ['today vs yesterday failures', /Two periods can't be compared/],
     ['visa vs mastercard', /card network/],
     ['refunds for amazon', /no merchant, gateway or bank called “Amazon”/],
     ['how is acme doing', /no merchant called “Acme”/],
@@ -258,15 +260,116 @@ describe('requests the data can’t answer say what is missing', () => {
     expect(near.choices.map((c) => [c.intent, c.entities.scope.merchants])).toEqual([['merchant_health', ['Lumen Books']]]);
   });
 
-  it('a period comparison offers each period on its own, for the task that was asked', () => {
-    const t = gap('today vs yesterday failures');
-    expect(t.choices.map((c) => [c.intent, c.entities.scope.timeLabel])).toEqual([['investigate_failures', 'Today'], ['investigate_failures', 'Yesterday']]);
-  });
-
   it('a gap in a follow-up leaves the view as it was', () => {
     const [, byCity] = talk(['Why are card payments failing on Kestrel today?', 'what about by city?']);
     expect(byCity.turn.kind).toBe('unsupported');
     expect(chips(byCity.view)).toEqual(['Today', 'Card', 'Failed', 'Kestrel gateway']);
+  });
+});
+
+describe('two periods side by side', () => {
+  const scopeOf = (v: View) => resolveScope(v.intent, v.entities, NOW).scope;
+  const render = (id: string, v: View) => {
+    const C = WIDGETS[id];
+    return renderToStaticMarkup(<C db={{ ...db, now: NOW }} scope={scopeOf(v)} variant="full" intent={v.intent} entities={v.entities}
+      refine={noop} completeStage={noop} goIntent={noop} widen={noop} openRecord={noop} />);
+  };
+  const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, ' ');
+
+  it('“Compare Saffron Kitchen’s card success rate today vs yesterday” → “Only Meridian Bank.”', () => {
+    const [first, second] = talk(["Compare Saffron Kitchen's card success rate today vs yesterday", 'Only Meridian Bank.']);
+    expect(applied(first.turn).intent).toBe('compare');
+    expect(chips(first.view)).toEqual(['Today vs yesterday', 'Card', 'Saffron Kitchen']);
+    expect(first.view.entities.periods).toEqual([{ unit: 'day', offset: 0 }, { unit: 'day', offset: -1 }]);
+    expect(plan(first.view).stages.map((s) => s.widgets.map((w) => w.id))).toEqual([['period_compare', 'period_trend'], ['period_drivers']]);
+
+    // The follow-up adds the bank; both periods, the merchant and the method stay.
+    expect(applied(second.turn).followUp).toMatchObject({ changed: ['Meridian Bank'], kept: ['Today vs yesterday', 'Card', 'Saffron Kitchen'] });
+    expect(second.view.entities.periods).toEqual(first.view.entities.periods);
+    const c = comparePeriods({ ...db, now: NOW }, scopeOf(second.view), second.view.entities.periods!);
+    for (const t of [...c.a.tx, ...c.b.tx]) expect([t.merchant, t.method, t.bank]).toEqual(['Saffron Kitchen', 'Card', 'Meridian Bank']);
+
+    // Like for like: today so far against yesterday up to the same time.
+    expect(c.a).toMatchObject({ from: SOD, to: NOW, current: true, cut: false });
+    expect(c.b).toMatchObject({ from: SOD - DAY, to: SOD - DAY + (NOW - SOD), cut: true });
+    // Settled payments only; the difference is in points of success rate.
+    for (const x of [c.a, c.b]) {
+      expect(x.s.settled).toBe(x.tx.filter((t) => t.status !== 'pending').length);
+      expect(x.s.settled).toBeGreaterThan(0);
+    }
+    expect(c.diff).toBeCloseTo((c.a.s.successRate! - c.b.s.successRate!) * 100, 6);
+
+    // On screen: both ranges, the counts, both rates, the difference, and the payments behind each figure.
+    const raw = render('period_compare', second.view).replace(/&#x27;|&#39;/g, "'");
+    const html = text(raw);
+    expect(html).toContain(c.a.range);
+    expect(html).toContain(c.b.range);
+    for (const x of [c.a, c.b]) {
+      expect(html).toContain(`${x.s.succeeded} of ${x.s.settled} settled payments went through`);
+      expect(raw).toContain(`aria-label="Show the ${x.s.settled} payments behind ${x.label.toLowerCase()}'s`);
+    }
+    expect(html).toMatch(new RegExp(`Today is ${Math.abs(c.diff!).toFixed(1)} percentage points (below|above) yesterday`));
+    expect(html).toContain('Yesterday is counted up to');
+  });
+
+  it('with nothing settled on one side, there is no difference to report', () => {
+    const [v] = talk(['card success rate this month vs last month']).map((x) => x.view);
+    const c = comparePeriods({ ...db, now: NOW }, scopeOf(v), v.entities.periods!);
+    expect(c.b.s.settled).toBe(0);
+    expect(c.diff).toBeNull();
+    const html = text(render('period_compare', v));
+    expect(html).toContain('No difference to report: last month has no settled payments');
+    expect(html).not.toMatch(/percentage points/);
+    expect(html).toMatch(/Payments are on record from/);
+    expect(text(render('period_drivers', v))).toContain('No change to explain');
+  });
+
+  it('the rows of every split add up to the change', () => {
+    const [v] = talk(['card success rate today vs yesterday']).map((x) => x.view);
+    const c = comparePeriods({ ...db, now: NOW }, scopeOf(v), v.entities.periods!);
+    for (const dim of ['gateway', 'bank', 'region', 'merchant'] as const) {
+      expect(periodDrivers(c, dim).reduce((s, d) => s + d.effect, 0), dim).toBeCloseTo(c.diff!, 6);
+    }
+    // The failing Kestrel path explains most of today's drop.
+    expect(periodDrivers(c, 'gateway')[0].value).toBe('Kestrel');
+    expect(text(render('period_drivers', v))).toMatch(/Kestrel accounts for −\d+\.\d pts of the −\d+\.\d pts change/);
+  });
+
+  it('one period named during a comparison is compared with the one before it; “only” ends the comparison', () => {
+    const [, week, before, only] = talk(['today vs yesterday', 'what about this week?', 'the week before', 'only yesterday']);
+    expect(chips(week.view)).toEqual(['This week vs last week']);
+    expect(chips(before.view)).toEqual(['Last week vs week of 16 Nov']);
+    expect(applied(before.turn).followUp?.changed).toEqual(['Last week vs week of 16 Nov instead of This week vs last week']);
+    expect(only.view.entities.periods).toBeUndefined();
+    expect(chips(only.view)).toEqual(['Yesterday']);
+  });
+
+  it('“compare with yesterday” puts the view’s own day beside it, filters kept', () => {
+    const [, cmp] = talk(['Why are card payments failing on Kestrel today?', 'compare with yesterday']);
+    expect(applied(cmp.turn).intent).toBe('compare');
+    expect(chips(cmp.view)).toEqual(['Today vs yesterday', 'Card', 'Failed', 'Kestrel gateway']);
+    // From the home page too.
+    const [home] = talk(['compare with yesterday']);
+    expect(chips(home.view)).toEqual(['Today vs yesterday']);
+  });
+
+  it('another task keeps the first period; two periods without “vs” are one window', () => {
+    const [, refunds] = talk(['today vs yesterday', 'what about refunds?']);
+    expect(refunds.view.intent).toBe('process_refunds');
+    expect(refunds.view.entities.periods).toBeUndefined();
+    expect(chips(refunds.view)).toEqual(['Today']);
+    const [both] = talk(['refunds today and yesterday']);
+    expect(both.view.entities.periods).toBeUndefined();
+    expect(both.view.entities.scope).toMatchObject({ from: SOD - DAY, timeLabel: 'Since yesterday' });
+  });
+
+  it.each([
+    ['week over week', 'This week vs last week'], ['is today worse than yesterday?', 'Today vs yesterday'],
+    ['upi success rate yesterday vs today', 'Yesterday vs today'], ['mom', 'This month vs last month'],
+  ])('“%s” → %s', (q, label) => {
+    const [v] = talk([q]);
+    expect(applied(v.turn).intent).toBe('compare');
+    expect(v.view.entities.scope.timeLabel).toBe(label);
   });
 });
 

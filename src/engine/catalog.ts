@@ -79,6 +79,9 @@ export const CATALOG: WidgetMeta[] = [
   W('settlement_recap', 'Settlement recap', 'status', ['settlements'], 0.4, { sub: 'Every batch in the period, by gateway and day', timed: true }),
   // ---- each short step's own picture of its question (fills the step instead of showing the next one) ----
   W('compare_trend', 'Success rate over time', 'chart', ['compare'], 0.4, { sub: 'Each segment on one scale', timed: true }),
+  W('period_compare', 'Two periods side by side', 'chart', ['compare', 'analysis'], 0.4, { sub: 'Success rate over settled payments, like for like' }),
+  W('period_trend', 'Hour by hour', 'chart', ['compare'], 0.4, { sub: 'Both periods on one scale, from the start of each' }),
+  W('period_drivers', 'Where the change comes from', 'analysis', ['compare', 'analysis'], 0.4, { sub: 'Each value’s share of the difference; they add up to it' }),
   W('latency_trend', 'Auth latency by gateway', 'chart', ['gateway', 'latency'], 0.4, { sub: 'Average authorisation time, one scale', timed: true }),
   W('recovery_trend', 'Recovery check', 'chart', ['failures', 'action'], 0.4, { sub: 'The affected segment against everything else', timed: true }),
   W('settlement_trend', 'Settled per day', 'chart', ['settlements'], 0.4, { sub: 'Each gateway, every settled day on record' }),
