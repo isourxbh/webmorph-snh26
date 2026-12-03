@@ -153,8 +153,9 @@ export const comparison: W = ({ db, scope, entities, variant, goIntent }) => {
   const best = (f: (s: (typeof r.rows)[0]['s']) => number, hi = true) => (withData.length ? withData.reduce((a, b) => ((f(b.s) > f(a.s)) === hi ? b : a)).v : undefined);
   const bestVol = best((s) => s.volume), bestLat = best((s) => s.avgLatency, false);
   const mark = (v: string, w?: string) => (v === w ? <Icon name="star" size={12} className="inline-icon tone-accent" label="best" /> : null);
-  // Within a twentieth of a point is a tie: "level", never "leads by 0.0".
-  const level = !!r.gap && r.gap.pts < 0.05;
+  // A tie is what the reader sees: rates that display the same (or within a twentieth of a point) are "level",
+  // never "leads by 0.1" over two cards that both say 97.2%.
+  const level = !!r.gap && !!r.leader && !!r.runner && (r.gap.pts < 0.05 || rateText(r.leader.s.successRate) === rateText(r.runner.s.successRate));
   const headline = r.leader && r.runner
     ? level ? <>{r.leader.v} and {r.runner.v} are level at <span className="num">{rateText(r.leader.s.successRate)}</span></>
       : <>{r.leader.v} leads {r.runner.v} by <span className="num">{r.gap!.pts.toFixed(1)}</span> percentage points</>
@@ -232,7 +233,9 @@ function CompareField({ db, scope, cmp, variant }: { db: Parameters<W>[0]['db'];
         {gap && rival && (
           <div className={`compare-verdict ${gap.real ? 'real' : 'noise'}`}>
             <Icon name={gap.real ? 'check' : 'info'} size={13} />
-            {(me ?? top).v} {pos === 1 || !me ? 'ahead of' : 'behind'} {rival.v} by <span className="num">{gap.pts.toFixed(1)}</span> pts: {gap.real ? <>a real gap (±{gap.ci.toFixed(1)} at 95%).</> : <>within normal variation (±{gap.ci.toFixed(1)} at 95%).</>}
+            {rateText((me ?? top).s.successRate) === rateText(rival.s.successRate)
+              ? <>{(me ?? top).v} level with {rival.v} at <span className="num">{rateText(rival.s.successRate)}</span>: within normal variation.</>
+              : <>{(me ?? top).v} {pos === 1 || !me ? 'ahead of' : 'behind'} {rival.v} by <span className="num">{gap.pts.toFixed(1)}</span> pts: {gap.real ? <>a real gap (±{gap.ci.toFixed(1)} at 95%).</> : <>within normal variation (±{gap.ci.toFixed(1)} at 95%).</>}</>}
           </div>
         )}
       </div>
