@@ -88,14 +88,16 @@ export const periodCompare: W = ({ db, scope, entities, variant, openRecord }) =
           ['Failed', n(a.s.failed), n(b.s.failed), change(a.s.failed, b.s.failed)],
           ['Pending (not counted)', n(a.s.count - a.s.settled), n(b.s.count - b.s.settled), change(a.s.count - a.s.settled, b.s.count - b.s.settled)],
           ['Revenue', inr(a.s.revenue), inr(b.s.revenue), change(a.s.revenue, b.s.revenue)],
-          ['Avg latency', a.s.count ? `${Math.round(a.s.avgLatency)} ms` : '—', b.s.count ? `${Math.round(b.s.avgLatency)} ms` : '—', a.s.count && b.s.count ? `${a.s.avgLatency >= b.s.avgLatency ? '+' : '−'}${Math.abs(Math.round(a.s.avgLatency - b.s.avgLatency))} ms` : '—'],
+          ['Avg latency', a.s.count ? `${Math.round(a.s.avgLatency)} ms` : '—', b.s.count ? `${Math.round(b.s.avgLatency)} ms` : '—', a.s.count && b.s.count ? signed(Math.round(a.s.avgLatency - b.s.avgLatency), ' ms') : '—'],
         ] as React.ReactNode[][]).map((r) => (variant === 'compact' ? r.slice(0, 3) : r))} />}
     </div>
   );
 };
 
 /** "+12%", "−3%", or "—" when there is nothing to change from. */
-const change = (x: number, y: number) => (y ? `${x >= y ? '+' : '−'}${Math.abs(Math.round(((x - y) / y) * 100))}%` : '—');
+const change = (x: number, y: number) => (y ? signed(Math.round(((x - y) / y) * 100), '%') : '—');
+/** "+12%", "−3 ms", and a plain "0%" when it rounds to nothing (never "−0%"). */
+const signed = (v: number, unit: string) => (v === 0 ? `0${unit}` : `${v > 0 ? '+' : '−'}${Math.abs(v)}${unit}`);
 
 /** The payments behind one period's figure: the settled ones, failed first; each opens its record. */
 function Behind({ side, compact, openRecord, onClose }: { side: PeriodSide; compact: boolean; openRecord: Parameters<W>[0]['openRecord']; onClose: () => void }) {
