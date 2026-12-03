@@ -110,7 +110,7 @@ describe('comparisons as asked', () => {
   it('three names, all-method requests and regions still work', () => {
     expect(detectIntent('compare upi vs card vs wallet', undefined, NOW).entities.compare).toEqual({ dim: 'method', values: ['UPI', 'Card', 'Wallet'] });
     const all = detectIntent('compare payment methods', undefined, NOW).entities;
-    expect(all.compare).toBeUndefined();
+    expect(all.compare).toEqual({ dim: 'method', values: ['UPI', 'Card', 'NetBanking', 'Wallet'] });
     expect(all.compareIssue).toBeUndefined();
     expect(detectIntent('compare north vs south', undefined, NOW).entities.compare).toEqual({ dim: 'region', values: ['North', 'South'] });
   });
@@ -293,7 +293,7 @@ describe('review fixes (ASTRA, 3 Dec)', () => {
 describe('final steps carry their own context', () => {
   const planFor = (q: string, intent: IntentId) => planLayout({ intent, entities: detectIntent(q, undefined, NOW).entities, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now: NOW });
   it.each([
-    ['Review open chargebacks', 'manage_disputes', 'respond', 'dispute_queue'],
+    ['Review open chargebacks', 'manage_disputes', 'respond', 'dispute_reasons'],
     ['Is the Kestrel gateway healthy?', 'gateway_health', 'routing', 'card_success_trend'],
     ['Any suspicious card testing today?', 'review_fraud', 'decide', 'customer_payments'],
     ["Reconcile yesterday's settlements", 'reconcile_settlements', 'close', 'settlement_recap'],
@@ -305,21 +305,24 @@ describe('final steps carry their own context', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it('the evidence workbench and its Due next list sit side by side on a desktop', () => {
-    const st = planFor('Review open chargebacks', 'manage_disputes').stages.find((s) => s.id === 'respond')!;
-    expect(st.widgets.slice(0, 2).map((w) => [w.id, !!w.half])).toEqual([['dispute_workbench', true], ['dispute_queue', true]]);
+  it('the evidence workbench lists the open cases itself: no separate Due next list beside it or in the rail', () => {
+    const p = planFor('Review open chargebacks', 'manage_disputes');
+    const st = p.stages.find((s) => s.id === 'respond')!;
+    expect(st.widgets.map((w) => [w.id, !!w.half])).toEqual([['dispute_workbench', false], ['dispute_reasons', false]]);
+    expect([...p.stages.flatMap((s) => s.widgets), ...p.supporting].map((w) => w.id)).not.toContain('dispute_queue');
   });
 
-  it('Due next lists only cases awaiting a response, soonest deadline first, one of them picked', () => {
+  it('the workbench lists only cases awaiting a response, soonest deadline first, with one case open', () => {
     store.reset();
     const db = store.get();
-    const html = render('dispute_queue', 'Review open chargebacks');
+    const html = render('dispute_workbench', 'Review open chargebacks');
     const ids = [...html.matchAll(/<strong class="num">(DSP-\d+)<\/strong>/g)].map((m) => m[1]);
     const open = db.disputes.filter((d) => d.status === 'open' || d.status === 'evidence').sort((a, b) => a.dueTs - b.dueTs).map((d) => d.id);
     // six beside the workbench, the rest one click away
     expect(ids).toEqual(open.slice(0, 6));
     expect(Number(html.match(/Show all \(\+(\d+) more\)/)?.[1] ?? 0)).toBe(Math.max(0, open.length - 6));
-    expect((html.match(/aria-pressed="true"/g) ?? []).length).toBe(1);
+    expect((html.match(/aria-expanded="true"/g) ?? []).length).toBe(1);
+    expect(html).toContain('class="case-panel"');
   });
 
   it('the settlement recap has one cell per batch and opens each one', () => {

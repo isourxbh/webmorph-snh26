@@ -46,14 +46,18 @@ export const compareTrend: W = ({ db, scope, entities }) => {
     return { v, b, rate: carry(smoothRate(b.s), b.s.map((x) => x.count > 0)) };
   }).filter((r) => r.b.s.some((x) => x.count));
   if (!rows.length) return <Empty>No payments to compare in this window.</Empty>;
-  const { labels, hourly } = rows[0].b;
+  const { labels, hourly, tips } = rows[0].b;
   const lo = Math.min(0.8, ...rows.flatMap((r) => r.rate)) - 0.02;
   // Buckets where every segment had payments: who was ahead in each.
   const both = labels.map((_, i) => rows.every((r) => r.b.s[i].count > 0));
   const ahead = (k: number) => both.filter((ok, i) => ok && rows.every((r, j) => j === k || r.rate[i] < rows[k].rate[i])).length;
   const n = both.filter(Boolean).length, unit = hourly ? 'hours' : 'days';
+  // A whole field (ten merchants) would be ten lines: yours and the four busiest, still ranked against all of them.
+  const vol = (r: (typeof rows)[0]) => r.b.s.reduce((a, x) => a + x.count, 0);
+  const shown = rows.length <= 5 ? rows : [...rows.filter((r) => r.v === cmp.focus), ...rows.filter((r) => r.v !== cmp.focus).sort((a, b) => vol(b) - vol(a))].slice(0, 5);
   return (
-    <TrendRows domain={[lo, 1]} axis={[labels[0], `${Math.round(lo * 100)}–100 %`, labels[labels.length - 1]]} rows={rows.map((r, k) => {
+    <TrendRows domain={[lo, 1]} ticks={tips} format={(v) => rateText(v)} axis={[labels[0], `${Math.round(lo * 100)}–100 %`, labels[labels.length - 1]]} rows={shown.map((r) => {
+      const k = rows.indexOf(r);
       const low = argMin(r.rate);
       return {
         key: r.v, name: <strong><BrandName name={r.v} size={18} /></strong>, values: r.rate,
@@ -71,15 +75,15 @@ export const latencyTrend: W = ({ db, scope }) => {
     const b = bucketsWhere(db, base, (t) => t.gateway === g.name);
     return { g, b, ms: carry(b.s.map((x) => x.avgLatency), b.s.map((x) => x.count > 0)) };
   });
-  const { labels } = rows[0].b;
+  const { labels, tips, hourly } = rows[0].b;
   const hi = Math.max(LATENCY_SLO, ...rows.flatMap((r) => r.ms)) * 1.05;
   return (
-    <TrendRows domain={[0, hi]} axis={[labels[0], `0–${(hi / 1000).toFixed(1)} s`, labels[labels.length - 1]]} rows={rows.map(({ g, ms }) => {
+    <TrendRows domain={[0, hi]} ticks={tips} format={(v) => `${Math.round(v).toLocaleString('en-IN')} ms`} axis={[labels[0], `0–${(hi / 1000).toFixed(1)} s`, labels[labels.length - 1]]} rows={rows.map(({ g, ms }) => {
       const peak = argMax(ms), over = ms.filter((x) => x > LATENCY_SLO).length;
       return {
         key: g.name, name: <strong><BrandName name={g.name} size={18} /></strong>, values: ms, bad: over > 0,
         label: `${g.name}: average authorisation time, peak ${Math.round(ms[peak])} ms at ${labels[peak]}`,
-        value: `peak ${Math.round(ms[peak]).toLocaleString('en-IN')} ms`, sub: over ? `over the ${LATENCY_SLO / 1000} s SLO in ${over} buckets` : `at ${labels[peak]} · within SLO`,
+        value: `peak ${Math.round(ms[peak]).toLocaleString('en-IN')} ms`, sub: over ? `over the ${LATENCY_SLO / 1000} s SLO in ${plural(over, hourly ? 'hour' : 'day')}` : `at ${labels[peak]} · within SLO`,
       };
     })} />
   );
@@ -104,7 +108,7 @@ export const recoveryTrend: W = ({ db, scope }) => {
   const now = (v: number[]) => rateText(v[v.length - 1]);
   return (
     <div className="stack">
-      <TrendRows domain={[lo, 1]} axis={[labels[0], `${Math.round(lo * 100)}–100 %`, labels[labels.length - 1]]} rows={[
+      <TrendRows domain={[lo, 1]} ticks={seg.tips} format={(v) => rateText(v)} axis={[labels[0], `${Math.round(lo * 100)}–100 %`, labels[labels.length - 1]]} rows={[
         { key: 'seg', name: <strong>{name}</strong>, values: segRate, bad: segRate[segRate.length - 1] < 0.9, value: now(segRate), sub: 'success now', label: `${name}: success rate over time, now ${now(segRate)}` },
         { key: 'rest', name: <span>Everything else</span>, values: restRate, value: now(restRate), sub: 'success now', label: `Everything else: success rate over time, now ${now(restRate)}` },
       ]} />
@@ -132,7 +136,7 @@ export const settlementTrend: W = ({ db, scope }) => {
   });
   const hi = Math.max(...rows.flatMap((r) => r.vals)) * 1.05;
   return (
-    <TrendRows domain={[0, hi]} axis={[dateOf(days[0]), `${plural(days.length, 'day')}`, dateOf(days[days.length - 1])]} rows={rows.map((r) => ({
+    <TrendRows domain={[0, hi]} ticks={days.map(dateOf)} format={(v) => (v ? `${inr(v)} settled` : 'no batch')} axis={[dateOf(days[0]), `${plural(days.length, 'day')}`, dateOf(days[days.length - 1])]} rows={rows.map((r) => ({
       key: r.g, name: <strong><BrandName name={r.g} size={18} /></strong>, values: r.vals, bad: r.short,
       label: `${r.g}: settled per day, average ${inr(r.avg)}`,
       value: `${inr(r.avg)} a day`, sub: r.pAvg !== undefined && scope.timeLabel ? `${scope.timeLabel}: ${signed(r.pAvg / r.avg - 1)} vs usual` : 'average',
@@ -148,10 +152,10 @@ export const merchantTrend: W = ({ db, scope }) => {
     .sort((a, b) => b.rev - a.rev).slice(0, 5);
   if (!top.length) return <Empty>No payments in this window.</Empty>;
   const rows = top.map(({ m }) => ({ m, b: bucketsWhere(db, base, (t) => t.merchant === m) }));
-  const { labels } = rows[0].b;
+  const { labels, tips } = rows[0].b;
   const hi = Math.max(...rows.flatMap((r) => r.b.s.map((x) => x.revenue))) * 1.05;
   return (
-    <TrendRows domain={[0, hi]} axis={[labels[0], `0–${inr(hi)}`, labels[labels.length - 1]]} rows={rows.map(({ m, b }) => {
+    <TrendRows domain={[0, hi]} ticks={tips} format={(v) => inr(v)} axis={[labels[0], `0–${inr(hi)}`, labels[labels.length - 1]]} rows={rows.map(({ m, b }) => {
       const v = b.s.map((x) => x.revenue), h = Math.floor(v.length / 2);
       const early = v.slice(0, h).reduce((a, x) => a + x, 0), late = v.slice(v.length - h).reduce((a, x) => a + x, 0);
       const best = argMax(v);
@@ -164,14 +168,19 @@ export const merchantTrend: W = ({ db, scope }) => {
 };
 
 /** Refund verification: requests per day, so a burst of requests is visible next to the flagged ones. */
+/** Requests over the span the queue actually covers (no run of empty days before the first request). */
 export const refundTrend: W = ({ db, variant }) => {
-  const start = Math.min(...db.refunds.map((r) => r.requestedTs), db.now - 7 * DAY);
-  const n = Math.max(2, Math.ceil((db.now - start) / DAY));
-  const from = db.now - n * DAY;
-  const days = Array.from({ length: n }, (_, i) => db.refunds.filter((r) => r.requestedTs >= from + i * DAY && r.requestedTs < from + (i + 1) * DAY));
-  const labels = days.map((_, i) => dateOf(from + i * DAY));
-  return <LineChart title="Refund requests per day" values={days.map((d) => d.length)} labels={labels} text={variant === 'text'}
-    tips={days.map((d, i) => `${labels[i]} · ${plural(d.length, 'request')} · ${inr(d.reduce((a, r) => a + r.amount, 0))}${d.some((r) => r.flagged) ? ` · ${d.filter((r) => r.flagged).length} flagged` : ''}`)}
+  if (!db.refunds.length) return <Empty>No refund requests yet.</Empty>;
+  const first = Math.min(...db.refunds.map((r) => r.requestedTs));
+  // Up to four days: one point every six hours; longer: one per day.
+  const step = db.now - first <= 4 * DAY ? DAY / 4 : DAY;
+  const n = Math.max(2, Math.ceil((db.now - first) / step));
+  const from = db.now - n * step;
+  const buckets = Array.from({ length: n }, (_, i) => db.refunds.filter((r) => r.requestedTs >= from + i * step && r.requestedTs < from + (i + 1) * step));
+  const labels = buckets.map((_, i) => step < DAY ? `${dateOf(from + i * step)} ${timeOf(from + i * step)}` : dateOf(from + i * step));
+  const per = step < DAY ? '6 hours' : 'day';
+  return <LineChart title={`Refund requests per ${per}`} values={buckets.map((d) => d.length)} labels={labels} text={variant === 'text'}
+    tips={buckets.map((d, i) => `${labels[i]} · ${plural(d.length, 'request')} · ${inr(d.reduce((a, r) => a + r.amount, 0))}${d.some((r) => r.flagged) ? ` · ${d.filter((r) => r.flagged).length} flagged` : ''}`)}
     format={(v) => v.toFixed(0)} />;
 };
 
@@ -237,7 +246,7 @@ export const mismatchTrend: W = ({ db }) => {
   });
   const hi = Math.max(1, ...rows.flatMap((r) => r.v)) * 1.1;
   return (
-    <TrendRows domain={[0, hi]} axis={[dateOf(days[0]), `0–${inr(hi)} short`, dateOf(days[days.length - 1])]} rows={rows.map((r) => ({
+    <TrendRows domain={[0, hi]} ticks={days.map(dateOf)} format={(v) => (v ? `${inr(v)} short` : 'not short')} axis={[dateOf(days[0]), `0–${inr(hi)} short`, dateOf(days[days.length - 1])]} rows={rows.map((r) => ({
       key: r.g, name: <strong><BrandName name={r.g} size={18} /></strong>, values: r.v, bad: r.open > 0,
       label: `${r.g}: short on ${plural(r.n, 'day')} of ${days.length}, ${inr(r.total)} in all`,
       value: r.n ? `${plural(r.n, 'short day')}` : 'never short', sub: r.n ? `${inr(r.total)} in all${r.open ? ` · ${r.open} open` : ' · all reconciled'}` : `${days.length} days on record`,

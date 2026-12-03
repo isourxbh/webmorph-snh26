@@ -1,9 +1,11 @@
-import { ago, dateOf, groupBy, inr, inrExact, pct, plural, rateText, summarize, timeOf } from '../data/query';
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { ago, dateOf, groupBy, inr, inrExact, pct, plural, rateText, summarize, timeOf, type Summary } from '../data/query';
+import type { GatewayState } from '../data/types';
 import { ERROR_CODES } from '../data/generate';
 import { isOpenDispute, refundBatch, scopedDisputes, scopedRefunds, scopedSettlements } from '../data/scoped';
 import type { IntentId } from '../engine/intents';
 import { BrandName } from '../components/Icons';
-import { DataTable, DonutChart, Empty, Kpi, LineChart, Pill, RadialGauge, RowFills, Sparkline, VerticalBarChart, type TipRow } from './primitives';
+import { DataTable, DonutChart, Empty, Kpi, LineChart, Pill, RadialGauge, ReadableSpark, RowFills, TableWrap, VerticalBarChart, type TipRow } from './primitives';
 import { OTHER, seriesColor, severityColor } from './palette';
 import { extraRows, useGrow } from './space';
 import {
@@ -122,7 +124,7 @@ export const regionBreakdown: W = ({ db, scope, variant }) => {
  */
 export const gatewayStatus: W = ({ db, scope, variant }) => {
   const tx = useScoped(db, { ...scope, gateways: undefined });
-  const rows = db.gateways.map((g) => ({ g, s: summarize(tx.filter((t) => t.gateway === g.name)), trend: seriesOf(db, { ...scope, gateways: [g.name] }).s }));
+  const rows = db.gateways.map((g) => ({ g, s: summarize(tx.filter((t) => t.gateway === g.name)), rate: smoothRate(seriesOf(db, { ...scope, gateways: [g.name] }).s) }));
   if (variant === 'text') return <DataTable columns={['Gateway', 'Status', 'Success', 'Latency', 'Card share']} rows={rows.map(({ g, s }) => [g.name, g.status, rateText(s.successRate), s.count ? `${Math.round(s.avgLatency)} ms` : '—', pct(g.routingShare, 0)])} />;
   // Side rail and phones: one line per gateway, same numbers, no stacked tiles.
   if (variant === 'compact') {
@@ -132,40 +134,111 @@ export const gatewayStatus: W = ({ db, scope, variant }) => {
           <li key={g.name} className="gw-row">
             <BrandName name={g.name} size={18} />
             <StatusPill s={g.status} />
-            <strong className="num gw-rate">{rateText(s.successRate)}</strong>
-            <span className="muted small num gw-meta">{s.count ? `${Math.round(s.avgLatency)} ms` : '—'} · {pct(g.routingShare, 0)} card</span>
+            {/* A filter can leave a gateway with nothing ("UPI" on a card-only route): say so instead of dashes. */}
+            {s.count ? <strong className="num gw-rate">{rateText(s.successRate)}</strong> : <span className="muted gw-rate gw-none">{scope.methods?.length === 1 ? `No ${scope.methods[0]} payments` : 'No payments'}</span>}
+            <span className="muted small num gw-meta">{s.count ? `${Math.round(s.avgLatency)} ms · ` : ''}{pct(g.routingShare, 0)} card</span>
           </li>
         ))}
       </ul>
     );
   }
-  return (
-    <div className="gateway-grid">
-      {rows.map(({ g, s, trend }) => (
-        <div key={g.name} className={`gateway lift tone-${statusTone[g.status]}`}>
-          <div className="gateway-head"><BrandName name={g.name} size={20} /><StatusPill s={g.status} /></div>
-          <div className="gateway-body">
-            <RadialGauge value={s.successRate ?? 0} size={66} thickness={10} display={rateText(s.successRate)} label={s.successRate === null ? 'no traffic' : 'success'} />
-            <dl className="gateway-metrics">
-              <div><dt>Latency</dt><dd className="num">{s.count ? `${Math.round(s.avgLatency)} ms` : '—'}</dd></div>
-              <div><dt>Card share</dt><dd className="num">{pct(g.routingShare, 0)}</dd></div>
-              <div><dt>Payments</dt><dd className="num">{s.count.toLocaleString('en-IN')}</dd></div>
-            </dl>
-          </div>
-          <div className="gateway-trend">
-            <span className="muted small">Success rate</span>
-            <Sparkline always values={smoothRate(trend)} domain={[Math.min(0.8, ...smoothRate(trend)), 1]}
-              label={`${g.name} success rate over the period`} color={statusTone[g.status] === 'good' ? 'var(--t3)' : 'var(--bad)'} />
-          </div>
-        </div>
-      ))}
-    </div>
-  );
+  // One label per row, one column per gateway: the numbers line up across gateways and the gauges get the room.
+  return <GatewayTable rows={rows} tips={seriesOf(db, scope).tips} />;
 };
 
-export const topMerchants: W = ({ db, scope, variant, goIntent }) => {
+/** Gateway health, full size: one label per row and one column per gateway, so numbers line up and gauges get the room. */
+function GatewayTable({ rows, tips }: { rows: { g: GatewayState; s: Summary; rate: number[] }[]; tips: string[] }) {
+  const grow = useGrow();
+  const [at, setAt] = useState<number | null>(null);
+  // Spare height first enlarges the gauges, never past their column (CSS caps them; `col` is that width); the
+  // success-over-time row takes the rest, plus whatever the card still has free below the table (measured), so
+  // neither a short step nor a tall neighbour leaves a hole.
+  const gauge = Math.min(150, 96 + Math.floor(grow / 3));
+  const ref = useRef<HTMLTableElement>(null);
+  const [col, setCol] = useState(0);
+  const [fill, setFill] = useState(0);
+  useEffect(() => {
+    setFill(0);
+    const t = ref.current, wrap = t?.parentElement, box = t?.querySelector<HTMLElement>('.gw-gauge-box');
+    if (!t || !wrap || typeof ResizeObserver === 'undefined') return;
+    let w = -1;
+    const fit = () => {
+      // Column width first: it decides how much the gauges take. Measure the free space only once it is settled.
+      const c = box?.clientWidth ?? 0;
+      if (c !== w) { w = c; setCol(c); return; }
+      setFill((f) => {
+        const n = Math.max(0, Math.min(220, f + wrap.clientHeight - t.offsetHeight));
+        return Math.abs(n - f) >= 4 ? n : f;
+      });
+    };
+    const ro = new ResizeObserver(fit);
+    ro.observe(wrap);
+    ro.observe(t);
+    return () => ro.disconnect();
+  }, [grow]);
+  const used = (col ? Math.min(gauge, col) : gauge) - 96;
+  const spark = Math.min(220, Math.max(0, grow - Math.max(0, used) - 8) + fill);
+  const lo = Math.min(0.8, ...rows.flatMap((r) => r.rate)) - 0.02;
+  const n = Math.max(0, ...rows.map((r) => r.rate.length));
+  const onKey = (e: KeyboardEvent<HTMLTableRowElement>) => {
+    if (e.key === 'ArrowRight') { e.preventDefault(); setAt((i) => Math.min(n - 1, (i ?? n - 1) + 1)); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); setAt((i) => Math.max(0, (i ?? n) - 1)); }
+    else if (e.key === 'Escape') setAt(null);
+  };
+  return (
+    <TableWrap>
+      <table ref={ref} className="gw-table" data-grow="" style={{ '--gw-spark-extra': `${spark}px` } as CSSProperties}>
+        <caption className="sr-only">Gateway health</caption>
+        <colgroup><col className="gw-label" /><col span={rows.length} /></colgroup>
+        <thead>
+          <tr>
+            <td />
+            {rows.map(({ g }) => (
+              <th key={g.name} scope="col" className={`tone-${statusTone[g.status]}`}>
+                <span className="gw-col-head"><BrandName name={g.name} size={20} /><StatusPill s={g.status} /></span>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          <tr className="gw-gauges">
+            <th scope="row">Success</th>
+            {rows.map(({ g, s }) => (
+              <td key={g.name} className={`tone-${statusTone[g.status]}`}>
+                <div className="gw-gauge-box"><RadialGauge value={s.successRate ?? 0} size={gauge} thickness={10} display={rateText(s.successRate)} label={s.successRate === null ? 'no traffic' : 'success'} /></div>
+              </td>
+            ))}
+          </tr>
+          <tr><th scope="row">Latency</th>{rows.map(({ g, s }) => <td key={g.name} className={`num tone-${statusTone[g.status]}`}>{s.count ? `${Math.round(s.avgLatency).toLocaleString('en-IN')} ms` : '—'}</td>)}</tr>
+          <tr><th scope="row">Card share</th>{rows.map(({ g }) => <td key={g.name} className={`num tone-${statusTone[g.status]}`}>{pct(g.routingShare, 0)}</td>)}</tr>
+          <tr><th scope="row">Payments</th>{rows.map(({ g, s }) => <td key={g.name} className={`num tone-${statusTone[g.status]}`}>{s.count.toLocaleString('en-IN')}</td>)}</tr>
+          <tr className="gw-trend" tabIndex={0} aria-label="Success rate over time. Use the left and right arrow keys to read all three gateways at one moment." onKeyDown={onKey} onBlur={() => setAt(null)}>
+            <th scope="row">Success over time</th>
+            {rows.map(({ g, rate }) => (
+              <td key={g.name} className={`tone-${statusTone[g.status]}`}>
+                <ReadableSpark values={rate} domain={[lo, 1]} ticks={tips} format={(v) => rateText(v)} at={at} onAt={setAt}
+                  label={`${g.name} success rate over the period`} color={statusTone[g.status] === 'good' ? 'var(--t3)' : 'var(--bad)'} />
+              </td>
+            ))}
+          </tr>
+        </tbody>
+      </table>
+    </TableWrap>
+  );
+}
+
+export const topMerchants: W = ({ db, scope, variant, goIntent, wide }) => {
   const grow = useGrow();
   const all = groupBy(useScoped(db, { ...scope, merchants: undefined }), (t) => t.merchant).sort((a, b) => b.revenue - a.revenue);
+  // A full-width card with a long ranking stands its bars upright, one column per merchant; a short ranking
+  // (or a narrow card) keeps rows that run the width of the card.
+  if (variant === 'full' && wide && all.length >= 7) {
+    return <VerticalBarChart title="Net revenue by merchant" valueHeader="Net revenue" height={210} items={all.slice(0, 12).map((g, i) => ({
+      key: g.key, label: g.key, brand: true, value: g.revenue, display: inr(g.revenue), color: i < 3 ? 'var(--accent-fill)' : 'var(--t3)', head: `${i + 1}. ${g.key}`,
+      rows: [{ label: 'Net revenue', value: inr(g.revenue) }, { label: 'Success rate', value: rateText(g.successRate) }, { label: 'Payments', value: g.count.toLocaleString('en-IN') }],
+      open: { run: () => goIntent('merchant_health', `How is ${g.key} doing?`), label: `Open merchant health for ${g.key}` },
+    }))} />;
+  }
   // Six by default; a step with room shows more of the ranking instead of empty space.
   const groups = all.slice(0, 6 + extraRows(grow, 40));
   if (variant === 'text') return <DataTable columns={['Merchant', 'Revenue', 'Success']} rows={groups.map((g) => [g.key, inr(g.revenue), rateText(g.successRate)])} />;

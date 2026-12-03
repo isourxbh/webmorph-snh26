@@ -1,8 +1,9 @@
 import type { PaymentMethod, Region, TxStatus } from '../data/types';
 import type { Scope } from '../data/query';
-import { BANKS, GATEWAYS, MERCHANTS, startOfDay, todayWindow } from '../data/generate';
+import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS, startOfDay, todayWindow } from '../data/generate';
 import { levenshtein, matchRoot, normalise, tokenize } from './text';
 import { AREAS } from './catalog';
+import { repairQuery } from './spell';
 
 export type Urgency = 0 | 1 | 2;
 export type CompareDim = 'method' | 'merchant' | 'gateway' | 'region' | 'bank';
@@ -11,7 +12,8 @@ export interface Entities {
   scope: Scope;
   urgency: Urgency;
   urgencyTerms: string[];
-  compare?: { dim: CompareDim; values: string[] };
+  /** `focus`: one value ranked against all the others ("compare Lumen Books with all merchants"). */
+  compare?: { dim: CompareDim; values: string[]; focus?: string };
   /**
    * A comparison was asked for but cannot run as typed: the same value twice ("card vs card"), a method this
    * console does not track ("card vs cash"), or only one recognisable name ("saffron kitchen vs acme").
@@ -211,7 +213,35 @@ function methodMentions(t: string): { term: string; method: PaymentMethod | null
   return out;
 }
 
-export function extractEntities(text: string, now: number): Entities {
+const ALL_OF: Record<CompareDim, readonly string[]> = { method: METHODS, merchant: MERCHANTS, gateway: GATEWAYS, region: REGIONS, bank: BANKS };
+const KIND_WORDS: [RegExp, CompareDim][] = [
+  [/\b(merchants|sellers|stores|shops)\b/, 'merchant'], [/\b(gateways|processors|providers)\b/, 'gateway'],
+  [/\b(banks|issuers)\b/, 'bank'], [/\bregions\b/, 'region'], [/\b(methods|payment methods|payment types)\b/, 'method'],
+];
+const EVERYONE = /\b(all|every|each|other|others|rest|everyone|everybody|peers|field)\b/;
+/** "How is X doing?" and its everyday variants: X is the subject, not a filter. */
+export const HEALTH = /\b(how (is|are|s|was|were)|doing|performing|performance|health|healthy|status of|update on|check on|success rates?)\b/;
+/** Nothing but one name (plus a period and filler): "upi", "north region today", "meridian bank last 7 days". Asking
+ *  for "card payments" or "upi transactions" is a request to see them, not a question about how the method is doing. */
+export function bare(t: string, named: [CompareDim, string[]][]) {
+  const words = named.flatMap(([, v]) => v).flatMap((v) => v.toLowerCase().split(' '));
+  if (!words.length) return false;
+  const rest = t.split(' ').filter((w) => w && !words.includes(w) && !/^(the|a|an|my|our|methods?|banks?|regions?|today|yesterday|this|last|past|week|weeks|month|months|days?|hours?|\d+|now|please|show|me|for|of|on|in|via|through|by|all|upis?|cards?|net|banking|nb|wallets?)$/.test(w));
+  return rest.length === 0;
+}
+
+function fieldCompare(t: string, named: [CompareDim, string[]][]): Entities['compare'] {
+  const kind = KIND_WORDS.find(([re]) => re.test(t))?.[1];
+  const one = named.filter(([, v]) => v.length === 1);
+  // The kind is the plural that was typed ("all merchants"), else the kind of the one name given ("X vs the rest").
+  const dim = kind ?? (EVERYONE.test(t) && one.length === 1 ? one[0][0] : undefined);
+  if (!dim) return undefined;
+  const focus = named.find(([d, v]) => d === dim && v.length === 1)?.[1][0];
+  return { dim, values: focus ? [focus, ...ALL_OF[dim].filter((v) => v !== focus)] : [...ALL_OF[dim]], ...(focus ? { focus } : {}) };
+}
+
+export function extractEntities(typed: string, now: number): Entities {
+  const text = repairQuery(typed).text;
   const t = normalise(text);
   const scope: Scope = {};
   const mentions: Entities['mentions'] = [];
@@ -277,7 +307,20 @@ export function extractEntities(text: string, now: number): Entities {
     const i = re ? t.search(re) : t.indexOf(lower);
     return i >= 0 ? i : Math.min(...lower.split(' ').map((w) => (t.indexOf(w) < 0 ? Infinity : t.indexOf(w))));
   };
+  // "Compare Lumen Books with all merchants", "Kestrel vs the other gateways", "rank the merchants": one value (or
+  // none) against every value of its kind, the named one first.
+  const field = !best && (compareAsked || /\b(rank\w*|stack up|league)\b/.test(t)) ? fieldCompare(t, candidates) : undefined;
   if (best) compare = { dim: best[0], values: [...best[1]].sort((a, b) => at(a) - at(b)) };
+  else if (field) compare = field;
+  else if (!compareAsked && !merchants.length && !gateways.length && (HEALTH.test(t) || bare(t, candidates))) {
+    // "How is UPI doing?", "Meridian Bank success rate", or just "upi": one method, bank or region is the subject,
+    // so it is read against the rest of its kind ("UPI ranks 2nd of 4 methods"). "How are the regions (or my
+    // merchants) doing?" ranks them all. One merchant or gateway has a view of its own (merchant / gateway health).
+    const one = candidates.filter(([, v]) => v.length === 1);
+    const kind = KIND_WORDS.find(([re]) => re.test(t))?.[1];
+    if (one.length === 1) compare = { dim: one[0][0], values: [one[0][1][0], ...ALL_OF[one[0][0]].filter((v) => v !== one[0][1][0])], focus: one[0][1][0] };
+    else if (!one.length && kind && kind !== 'gateway' && HEALTH.test(t)) compare = { dim: kind, values: [...ALL_OF[kind]] };
+  }
   else if (compareAsked) {
     const said = methodMentions(t);
     const known = [...new Set(said.map((m) => m.method).filter((m): m is PaymentMethod => !!m))];

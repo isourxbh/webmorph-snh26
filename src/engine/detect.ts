@@ -1,7 +1,8 @@
 import { INTENTS, INTENT_LIST, type IntentId } from './intents';
 import { AREA_BY_ID } from './catalog';
-import { extractEntities, type Entities } from './entities';
+import { HEALTH, bare, extractEntities, type CompareDim, type Entities } from './entities';
 import { matchRoot, normalise, tokenize } from './text';
+import { knownWord, repairQuery, type Repair } from './spell';
 import type { Learned } from './adaptation';
 
 export interface RankedIntent {
@@ -21,6 +22,8 @@ export interface IntentResult {
   needsClarification: boolean;
   /** Why we are asking, in plain words (shown on the clarification card). */
   clarifyReason?: string;
+  /** Words read as something else ("upivs" → "upi vs"), shown under the command bar. */
+  repairs?: Repair['fixes'];
 }
 
 /** Below this confidence WebMorph asks instead of morphing. */
@@ -40,17 +43,22 @@ const WEAK_FUZZY = 2.5;
  * and refunds") becomes a custom workspace instead of being forced into one of the ten tasks.
  */
 export function detectIntent(query: string, learned?: Learned, now = Date.now()): IntentResult {
-  const tokens = tokenize(query);
-  const norm = normalise(query);
-  const entities = extractEntities(query, now);
+  // Run-together words and typos are repaired first ("upivs" → "upi vs"); the repairs are reported, never hidden.
+  const fixed = repairQuery(query);
+  const tokens = tokenize(fixed.text);
+  const norm = normalise(fixed.text);
+  const entities = extractEntities(fixed.text, now);
+  const repairs = fixed.fixes.length ? { repairs: fixed.fixes } : {};
+  // A word repaired from a typo is still only a typo-match: it counts for less and can't carry a guess alone.
+  const typoOf = new Map(fixed.fixes.filter((f) => !f.to.includes(' ')).map((f) => [f.to, f.from.toLowerCase()]));
 
   const ranked: RankedIntent[] = INTENT_LIST.map((def) => {
     const evidence: RankedIntent['evidence'] = [];
     for (const [root, w] of Object.entries(def.keywords)) {
       let best = 0, term = '';
       for (const tok of tokens) {
-        const m = matchRoot(tok, root);
-        if (m > best) { best = m; term = tok; }
+        const m = matchRoot(tok, root) * (typoOf.has(tok) ? 0.8 : 1);
+        if (m > best) { best = m; term = typoOf.get(tok) ?? tok; }
       }
       if (best) evidence.push({ term: best < 1 ? `${term} (≈${root})` : term, weight: w * best, fuzzy: best < 1 });
     }
@@ -66,6 +74,9 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
     return { intent: def.id, score: 0, evidence };
   });
 
+  // Before any entity evidence: did the request contain a single task word? And a word this console doesn't know?
+  const taskWords = ranked.some((r) => r.evidence.length > 0);
+  const unknown = norm.split(' ').some((w) => w.length >= 3 && !/\d/.test(w) && !knownWord(w));
   const boost = (id: IntentId, term: string, weight: number) => ranked.find((r) => r.intent === id)!.evidence.push({ term, weight });
   const s = entities.scope;
   if (s.statuses?.includes('failed')) boost('investigate_failures', 'status: failed', 1.5);
@@ -77,8 +88,34 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
     // "Overview of Saffron Kitchen" is about the merchant, not the platform dashboard.
     boost('overview', 'a merchant was named', -3);
   }
-  if (s.gateways?.length) boost('gateway_health', `gateway: ${s.gateways[0]}`, 1);
-  if (entities.compare) boost('compare', `${entities.compare.values.join(' & ')}`, /\b(and|or|vs|versus|with)\b/.test(norm) ? 2.5 : 1);
+  // Same for a gateway: "how is Kestrel?" is about the gateway; "refunds via Kestrel" only filters by it.
+  if (s.gateways?.length) boost('gateway_health', `gateway: ${s.gateways[0]}`, otherTask >= 3 ? 1 : 2);
+  // "How is X doing?" with no merchant named is not about a merchant: X is a gateway (gateway health) or a
+  // method, bank or region (read against the rest of its kind: see `compare.focus`).
+  const named: [CompareDim, string[]][] = [['method', s.methods ?? []], ['merchant', s.merchants ?? []], ['gateway', s.gateways ?? []], ['region', s.regions ?? []], ['bank', s.banks ?? []]];
+  if ((HEALTH.test(norm) || bare(norm, named)) && !s.merchants?.length) {
+    const c = entities.compare;
+    const merchantWords = /\b(merchants?|sellers?|stores?|shops?|partners?|clients?)\b/.test(norm);
+    const gatewayWords = /\bgateways?\b/.test(norm);
+    // Nobody to review: merchant health fits only "merchant performance", and "how are my merchants doing" is a
+    // ranking of them all (compare).
+    // An unknown word ("how is acme performing") may be a merchant this console doesn't know: that stays a
+    // merchant question (the merchant picker), so only a recognised non-merchant subject argues against it.
+    const named1 = s.gateways?.length || s.methods?.length || s.banks?.length || s.regions?.length || c;
+    if (named1 && (!merchantWords || c)) boost('merchant_health', 'no merchant named', -2);
+    if (s.gateways?.length === 1 && otherTask < 3) boost('gateway_health', `how ${s.gateways[0]} is doing`, 1.5);
+    else if (!s.gateways?.length && gatewayWords) boost('gateway_health', 'how the gateways are doing', 1.5);
+    if (c && !/\b(compare\w*|vs|versus|against|between|rank\w*)\b/.test(norm)) boost('compare', c.focus ? `how ${c.focus} is doing` : `how the ${c.dim}s are doing`, c.focus ? 1.5 : 2.5);
+    // "How are payments doing?", "how is business?": no subject and no task of its own → the overview.
+    if (!named1 && !merchantWords && !gatewayWords && !unknown && otherTask < 2) {
+      boost('overview', 'how things are doing overall', 2.5);
+      boost('merchant_health', 'no merchant named', -2);
+    }
+  }
+  // Only filters, no task ("card payments today", "upi transactions"): show those payments on the overview.
+  if (!taskWords && !unknown && !entities.compare && !s.merchants?.length && !s.gateways?.length
+    && (s.methods?.length || s.banks?.length || s.regions?.length || s.statuses?.length || entities.timeExplicit)) boost('overview', 'only filters were named', 3);
+  if (entities.compare) boost('compare', entities.compare.focus ? `${entities.compare.focus} against every ${entities.compare.dim}` : `${entities.compare.values.join(' & ')}`, entities.compare.values.length > 2 && !/\b(vs|versus|and|or)\b/.test(norm) || /\b(and|or|vs|versus|with|to|than|against|rest|others?|all)\b/.test(norm) ? 2.5 : 1);
   else if (entities.compareIssue) boost('compare', `compare ${entities.compareIssue.terms.join(' & ')}`, 1.5);
 
   for (const r of ranked) r.score = r.evidence.reduce((a, e) => a + e.weight, 0);
@@ -98,7 +135,7 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
     const mentions = [...entities.mentions, ...areas.map((a) => ({ key: 'focus' as const, label: a.label, value: a.id }))];
     return {
       query, intent: 'custom_view', confidence: Math.min(0.94, 0.62 + 0.08 * families.size),
-      ranked: [custom, ...ranked.filter((r) => r.score > 0)], entities: { ...entities, mentions }, needsClarification: false,
+      ranked: [custom, ...ranked.filter((r) => r.score > 0)], entities: { ...entities, mentions }, needsClarification: false, ...repairs,
     };
   }
 
@@ -120,5 +157,6 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
     entities,
     needsClarification: !!clarifyReason,
     clarifyReason,
+    ...repairs,
   };
 }

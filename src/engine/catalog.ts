@@ -83,7 +83,7 @@ export const CATALOG: WidgetMeta[] = [
   W('recovery_trend', 'Recovery check', 'chart', ['failures', 'action'], 0.4, { sub: 'The affected segment against everything else', timed: true }),
   W('settlement_trend', 'Settled per day', 'chart', ['settlements'], 0.4, { sub: 'Each gateway, every settled day on record' }),
   W('merchant_trend', 'Top merchants over time', 'chart', ['merchants', 'revenue'], 0.4, { sub: 'Net revenue, one scale', timed: true }),
-  W('refund_trend', 'Refund requests', 'chart', ['refunds'], 0.4, { sub: 'Requests per day, every merchant' }),
+  W('refund_trend', 'Refund requests', 'chart', ['refunds'], 0.4, { sub: 'New requests over time, every merchant' }),
   W('dispute_calendar', 'Amount due by day', 'chart', ['disputes'], 0.4, { sub: 'Open disputes over the next two weeks' }),
   W('risk_spread', 'Payments by risk score', 'chart', ['fraud', 'risk'], 0.4, { sub: 'Scores of 80 or more count as high risk', timed: true }),
   W('risk_trend', 'High-risk payments over time', 'chart', ['fraud', 'risk'], 0.4, { sub: 'Payments scored 80 or more', timed: true }),
@@ -100,6 +100,14 @@ export const SUMMARY_WIDGETS = new Set(['dispute_summary', 'refund_summary', 'ri
 export const SUBSUMES: Record<string, string[]> = {
   dispute_summary: ['kpi_disputes'], refund_summary: ['kpi_refunds'], risk_summary: ['kpi_risk'],
   revenue_summary: ['kpi_revenue', 'kpi_volume'], impact_summary: ['kpi_failed'],
+  // The evidence workbench lists every open case itself.
+  dispute_workbench: ['dispute_queue'],
+  // The merchant's profile shows its revenue, success rate, open disputes and pending refunds.
+  merchant_profile: ['kpi_revenue', 'kpi_success', 'kpi_disputes', 'kpi_refunds'],
+  // Revenue by method lists each method's payments, share and success rate: the whole method mix.
+  revenue_breakdown: ['method_mix'],
+  // The failed-payments table's filters already count each error code.
+  failed_tx: ['error_codes'],
 };
 
 /**

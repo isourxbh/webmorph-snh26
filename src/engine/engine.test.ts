@@ -5,10 +5,12 @@ import { fillRows, planLayout, type PlannedWidget } from './planner';
 import { DEFAULT_CONTEXT, type UIContext } from './context';
 import { emptyLearned, implicitIntent, learnCorrection, rateLayout, rateWidget, recordInteraction, setHidden, togglePin } from './adaptation';
 import { matchRoot } from './text';
+import { repairQuery } from './spell';
 import { generateDatabase, startOfDay } from '../data/generate';
 import { applyScope } from '../data/query';
 import { correlateEvents, detectOnset, findRootCauses } from './analysis';
 import { api, store } from '../data/store';
+import { rootCauseOf } from '../widgets/shared';
 
 const NOW = new Date('2026-12-03T15:30:00').getTime();
 const plan = (q: string, ctx: Partial<UIContext> = {}, learned = emptyLearned()) => {
@@ -79,6 +81,64 @@ describe('intent detection', () => {
     expect(detectIntent(q, undefined, NOW).intent).not.toBe('investigate_failures');
     const learned = learnCorrection(learnCorrection(emptyLearned(), q, 'investigate_failures'), q, 'investigate_failures');
     expect(detectIntent('leaky bucket please', learned, NOW).intent).toBe('investigate_failures');
+  });
+});
+
+describe('reading what was meant', () => {
+  const read = (q: string) => detectIntent(q, undefined, NOW);
+  it('repairs slips of the keyboard towards known words only, and reports each one', () => {
+    expect(repairQuery('upii success rate').text).toBe('upi success rate');
+    expect(repairQuery('compare upivs card').text).toBe('compare upi vs card');
+    expect(repairQuery('how is lumenbooks doing').text).toBe('how is lumen books doing');
+    expect(repairQuery('show failedtransactions').text).toBe('show failed transactions');
+    expect(repairQuery('process refnds').text).toBe('process refunds');
+    expect(repairQuery('crad vs walllet').text).toBe('card vs wallet');
+    expect(repairQuery('upi v/s card').text).toBe('upi vs card');
+    expect(repairQuery('comparision of upi and card').fixes).toEqual([{ from: 'comparision', to: 'comparison' }]);
+    // Ordinary words are never "corrected" into filters.
+    expect(repairQuery('list the rest of the filed disputes').fixes).toEqual([]);
+    expect(repairQuery('state of the gateways').fixes).toEqual([]);
+  });
+  it('a missing space or a typo gives the same answer as the clean request', () => {
+    for (const [typo, clean] of [['compare upivs card', 'compare upi vs card'], ['how is upii doing', 'how is upi doing'], ['how is lumenbooks doing', 'how is lumen books doing']]) {
+      const a = read(typo), b = read(clean);
+      expect(a.intent).toBe(b.intent);
+      expect(a.entities.scope).toEqual(b.entities.scope);
+      expect(a.entities.compare).toEqual(b.entities.compare);
+      expect(a.repairs?.length).toBeGreaterThan(0);
+    }
+  });
+  it('one value against all of its kind', () => {
+    const c = read('compare all the merchants with lumen books');
+    expect(c.intent).toBe('compare');
+    expect(c.entities.compare).toMatchObject({ dim: 'merchant', focus: 'Lumen Books' });
+    expect(c.entities.compare!.values).toHaveLength(10);
+    expect(read('rank gateways').entities.compare).toMatchObject({ dim: 'gateway', values: ['Kestrel', 'Nimbus', 'Aurora'] });
+  });
+  it('"how is X doing?" depends on what X is', () => {
+    const cases: [string, string, string | undefined][] = [
+      ['how is saffron kitchen doing', 'merchant_health', undefined],
+      ['how is kestrel doing', 'gateway_health', undefined],
+      ['kestrel', 'gateway_health', undefined],
+      ['how is upi doing', 'compare', 'UPI'],
+      ['upi', 'compare', 'UPI'],
+      ['upi success rate', 'compare', 'UPI'],
+      ['how is meridian bank doing', 'compare', 'Meridian Bank'],
+      ['how is the north region doing', 'compare', 'North'],
+      ['how are the gateways doing', 'gateway_health', undefined],
+      ['how are payments doing', 'overview', undefined],
+    ];
+    for (const [q, intent, focus] of cases) {
+      const r = read(q);
+      expect([q, r.intent, r.needsClarification]).toEqual([q, intent, false]);
+      expect([q, r.entities.compare?.focus]).toEqual([q, focus]);
+    }
+    expect(read('how are my merchants doing').entities.compare).toMatchObject({ dim: 'merchant' });
+    // Only filters, no task: those payments on the overview. Still filters inside a task of their own.
+    expect(read('card payments today')).toMatchObject({ intent: 'overview', needsClarification: false });
+    expect(read('show me the leaky bucket').needsClarification).toBe(true);
+    expect(read('refunds for upi').intent).toBe('process_refunds');
+    expect(read('failed upi payments today').intent).toBe('investigate_failures');
   });
 });
 
@@ -230,10 +290,26 @@ describe('layout planner', () => {
 
   it('pairs compact charts side by side instead of stacking full-width rows', () => {
     const drivers = plan('compare UPI vs card success rate').stages.find((s) => s.id === 'drivers')!;
-    expect(drivers.widgets.map((w) => [w.id, !!w.half])).toEqual([['method_mix', false], ['region_breakdown', true], ['error_codes', true]]);
+    expect(drivers.widgets.map((w) => [w.id, !!w.half])).toEqual([['region_breakdown', true], ['error_codes', true]]);
     const breakdown = plan('show revenue trends for last week').stages.find((s) => s.id === 'breakdown')!;
-    expect(breakdown.widgets.filter((w) => w.half).map((w) => w.id)).toEqual(['method_mix', 'region_breakdown']);
+    expect(breakdown.widgets.filter((w) => w.half).map((w) => w.id)).toEqual(['revenue_breakdown', 'region_breakdown']);
     expect(plan('compare UPI vs card', { device: 'mobile', width: 390 }).stages.flatMap((s) => s.widgets).some((w) => w.half)).toBe(false);
+  });
+
+  it('leaves out widgets that would only repeat the view', () => {
+    const where = (p: ReturnType<typeof plan>, id: string) => [...p.stages.flatMap((s) => s.widgets), ...p.supporting].some((w) => w.id === id);
+    // Comparing methods: the comparison already shows every method, so no method mix in Drivers.
+    const methods = plan('compare UPI vs card success rate');
+    expect(where(methods, 'method_mix')).toBe(false);
+    expect(methods.tray.find((w) => w.id === 'method_mix')?.hiddenWhy).toMatch(/already shows every method/);
+    // One merchant ranked against all: its table is the ranking, so no Top merchants beside it.
+    expect(where(plan('compare lumen books with all merchants'), 'top_merchants')).toBe(false);
+    // Card testing is about cards only: a "mix" of one method says nothing.
+    const fraud = plan('any suspicious card testing today?');
+    if (fraud.scope.methods?.length === 1) expect(where(fraud, 'method_mix')).toBe(false);
+    // Revenue by method is the method mix; the failed-payments filters count every error code.
+    expect(where(plan('show revenue trends for last week'), 'method_mix')).toBe(false);
+    expect(plan('how is saffron kitchen doing?').supporting.some((w) => w.id === 'error_codes')).toBe(false);
   });
 
   it('labels hidden widgets: hidden by you vs auto-hidden for the task', () => {
@@ -325,6 +401,25 @@ describe('root cause analysis on the demo data', () => {
     expect(onset).toBeDefined();
     const [first] = correlateEvents(db.events, onset, top, NOW);
     expect(first.event.title).toMatch(/Kestrel gateway v4.12/);
+  });
+});
+
+describe('the incident story holds at any hour', () => {
+  // The demo data is anchored to the clock, so the same request is checked at every 20 minutes of a day: the onset
+  // lands within half an hour of the injected spike, and the Kestrel rollout is the likely cause.
+  it('onset near the spike and the Kestrel rollout as the likely cause, all day', () => {
+    const bad: string[] = [];
+    for (let m = 0; m < 24 * 60; m += 20) {
+      const now = new Date('2026-12-04T00:00:00').getTime() + m * 60_000;
+      const db = generateDatabase(now);
+      const r = detectIntent("Investigate today's failed transactions", undefined, now);
+      const scope = planLayout({ intent: r.intent!, entities: r.entities, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now }).scope;
+      const { onset, events } = rootCauseOf(db, scope);
+      const cause = events.find((e) => e.role === 'likely cause')?.event.title ?? '';
+      const off = onset === undefined ? Infinity : Math.abs(onset - (now - 3 * 3_600_000)) / 60_000;
+      if (off > 30 || !/Kestrel gateway v4.12/.test(cause)) bad.push(`${Math.floor(m / 60)}:${m % 60} off ${off} cause ${cause}`);
+    }
+    expect(bad).toEqual([]);
   });
 });
 

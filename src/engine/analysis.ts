@@ -99,11 +99,14 @@ export function describeCluster(c: Cluster) {
  * split that maximises the log-likelihood gain of "two failure rates" over "one rate".
  * Robust to low-traffic noise (e.g. a couple of failures at 3 AM), unlike threshold rules.
  */
-export function detectOnset(tx: Transaction[], from: number, to: number): number | undefined {
+export function detectOnset(tx: Transaction[], from: number, to: number, prior: Transaction[] = []): number | undefined {
   const sorted = tx.filter((t) => t.ts >= from && t.ts <= to).sort((a, b) => a.ts - b.ts);
-  const N = sorted.length;
-  const F = sorted.filter((t) => t.status === 'failed').length;
-  if (N < 30 || F < 5) return undefined;
+  const Fw = sorted.filter((t) => t.status === 'failed').length;
+  if (sorted.length < 30 || Fw < 5) return undefined;
+  // The same segment's earlier days (if given) always sit on the "before" side: a quiet night leaves only a
+  // handful of payments ahead of the spike, and the usual rate still has to come from somewhere.
+  const P = prior.length, PF = prior.filter((t) => t.status === 'failed').length;
+  const N = sorted.length + P, F = Fw + PF;
   const ll = (f: number, n: number) => {
     if (!n) return 0;
     const p = Math.min(Math.max(f / n, 1e-6), 1 - 1e-6);
@@ -111,11 +114,12 @@ export function detectOnset(tx: Transaction[], from: number, to: number): number
   };
   const base = ll(F, N);
   const cands: { t: number; gain: number }[] = [];
-  let i = 0, fBefore = 0;
+  let i = 0, fBefore = PF;
   for (let t = from + 30 * 60_000; t < to - 15 * 60_000; t += 5 * 60_000) {
-    while (i < N && sorted[i].ts < t) { if (sorted[i].status === 'failed') fBefore++; i++; }
-    const n1 = i, n2 = N - i, f2 = F - fBefore;
-    if (n1 < 15 || n2 < 15) continue;
+    while (i < sorted.length && sorted[i].ts < t) { if (sorted[i].status === 'failed') fBefore++; i++; }
+    const n1 = P + i, n2 = N - n1, f2 = F - fBefore;
+    // A quiet night can leave only a handful of payments before the spike; that is still a clean "before".
+    if (n1 < 5 || n2 < 15) continue;
     if (f2 / n2 < 2 * Math.max(fBefore / n1, 0.005)) continue; // only rate *increases* count as onset
     const gain = ll(fBefore, n1) + ll(f2, n2) - base;
     cands.push({ t, gain });
@@ -130,9 +134,10 @@ export function detectOnset(tx: Transaction[], from: number, to: number): number
 export interface CorrelatedEvent { event: OpsEvent; relevance: number; raw: number; why: string; role: 'likely cause' | 'symptom' | 'context' }
 
 /** Ranks ops events by closeness to the failure onset and overlap with the suspected cluster. */
-export function correlateEvents(events: OpsEvent[], onset: number | undefined, cluster: Cluster | undefined, now: number): CorrelatedEvent[] {
+export function correlateEvents(events: OpsEvent[], onset: number | undefined, cluster: Cluster | undefined, now: number, also: string[] = []): CorrelatedEvent[] {
   const ref = onset ?? now - 2 * 3_600_000;
-  const terms = cluster ? Object.values(cluster.dims).map((v) => v!.toLowerCase()) : [];
+  // `also`: names the failures point to without being part of the segment (the gateway carrying most of them).
+  const terms = [...(cluster ? Object.values(cluster.dims).map((v) => v!.toLowerCase()) : []), ...also.map((v) => v.toLowerCase())];
   return events
     .filter((e) => e.ts >= ref - 6 * 3_600_000 && e.kind !== 'action')
     .map((e) => {
@@ -144,9 +149,11 @@ export function correlateEvents(events: OpsEvent[], onset: number | undefined, c
       const kindWeight = e.kind === 'deploy' || e.kind === 'config' ? 1.3 : e.kind === 'alert' ? 1 : 0.6;
       const raw = timeScore * kindWeight * (1 + 0.6 * hits.length) * 0.75;
       const relevance = Math.min(1, raw);
-      const role: CorrelatedEvent['role'] = (e.kind === 'deploy' || e.kind === 'config') && minutes <= 0 && minutes > -120 ? 'likely cause'
+      // The onset is an estimate (5-minute grid, and a stray failure just before the spike pulls it earlier),
+      // so a change up to 15 minutes after it still counts as a likely cause.
+      const role: CorrelatedEvent['role'] = (e.kind === 'deploy' || e.kind === 'config') && minutes <= 15 && minutes > -120 ? 'likely cause'
         : (e.kind === 'alert' || e.kind === 'incident' || e.kind === 'traffic') && minutes >= 0 ? 'symptom' : 'context';
-      const rel = minutes <= 0 ? `${Math.round(-minutes)} min before onset` : `${Math.round(minutes)} min after onset`;
+      const rel = Math.abs(minutes) < 1 ? 'at the onset' : minutes <= 0 ? `${Math.round(-minutes)} min before onset` : `${Math.round(minutes)} min after onset`;
       const why = `${rel}${hits.length ? ` · mentions ${hits.join(', ')}` : ''}${e.kind === 'deploy' ? ' · change event' : ''}`;
       return { event: e, relevance, raw, why, role };
     })

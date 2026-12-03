@@ -283,7 +283,7 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
   const refs = useRef<(HTMLElement | null)[]>([]);
   const mainRef = useRef<HTMLElement>(null);
   const railRef = useRef<HTMLElement>(null);
-  const railHeights = useRef(new Map<string, number>());
+  const railInfo = useRef(new Map<string, { h: number; spark: boolean }>());
   const lastStage = useRef({ stage: activeStage, step: plan.oneStageAtATime, intent: plan.intent });
   /** Set when a click inside a step selects it: that must highlight the step, not scroll the page. */
   const quiet = useRef(false);
@@ -339,24 +339,33 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
     if (!main || fit.phase === 'done') return;
     if (fit.phase === 'trim') {
       // Some content can't use all of its share (a table with only ten rows): drop trailing rail cards that now
-      // hang below the step and past the first screen.
-      const railEl = railRef.current, kept = fit.rail;
+      // hang below the step and past the first screen; then let the side cards' sparklines meet the step's real end.
+      const railEl = railRef.current, kept = fit.rail, info = railInfo.current;
       if (railEl && kept && !fit.more) {
         const step = ((plan.oneStageAtATime && main.querySelector<HTMLElement>('.stage.active')) || main).getBoundingClientRect().bottom;
         const end = Math.max(step, window.innerHeight - 20 - window.scrollY) + 48;
         const cards = [...railEl.querySelectorAll<HTMLElement>('[data-wid]')];
+        const button = (n: number) => (n < info.size ? 40 : 0); // the "Show more" line under a trimmed rail
+        const sparkFor = (ids: string[], spare: number, base = 0) => {
+          const n = ids.filter((id) => info.get(id)?.spark).length;
+          return plan.oneStageAtATime && n && Math.abs(spare) > 40 ? Math.max(0, Math.min(84, base + Math.floor(spare / n))) : base;
+        };
         if (cards.length > 1 && cards[cards.length - 1].getBoundingClientRect().bottom > end) {
           // Refit in rank order to the step's real end (heights from the first pass, which saw every card),
           // skipping a card too tall for the space left.
           const gap = cards[1].getBoundingClientRect().top - cards[0].getBoundingClientRect().bottom;
           let y = cards[0].getBoundingClientRect().top;
           const keep: string[] = [];
-          for (const [id, h] of railHeights.current) {
+          for (const [id, { h }] of info) {
             if (keep.length && y + h > end) continue;
             keep.push(id); y += h + gap;
           }
-          setFit({ ...fit, phase: 'done', rail: keep, spark: 0 });
+          setFit({ ...fit, phase: 'done', rail: keep, spark: Math.max(0, sparkFor(keep, step - (y - gap) - button(keep.length))) });
           return;
+        }
+        if (cards.length) {
+          const spark = sparkFor(kept, step - cards[cards.length - 1].getBoundingClientRect().bottom - button(kept.length), fit.spark);
+          if (spark !== fit.spark) { setFit({ ...fit, phase: 'done', spark }); return; }
         }
       }
       setFit({ ...fit, phase: 'done' });
@@ -385,7 +394,7 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
       const gap = cards.length > 1 ? cards[1].getBoundingClientRect().top - cards[0].getBoundingClientRect().bottom : 10;
       let y = cards.length ? cards[0].getBoundingClientRect().top - top : 0;
       rail = [];
-      railHeights.current = new Map(cards.map((c) => [c.dataset.wid!, c.offsetHeight]));
+      railInfo.current = new Map(cards.map((c) => [c.dataset.wid!, { h: c.offsetHeight, spark: !!c.querySelector('.kind-kpi .kpi > .sparkline') || (c.matches('.kind-kpi') && !!c.querySelector('.kpi > .sparkline')) }]));
       for (const c of cards) {
         if (rail.length && y + c.offsetHeight > cap) continue;
         rail.push(c.dataset.wid!); railH = y + c.offsetHeight; y = railH + gap;
@@ -397,9 +406,9 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
     const grow = canGrow && extra > 24 ? Math.min(640, Math.floor(extra / rows.size)) : 0;
     // A task with only a few side cards leaves the rail short of the step: their sparklines take the rest.
     let spark = 0;
-    if (railEl && rail && rail.length === railEl.querySelectorAll('[data-wid]').length) {
-      const end = Math.max(avail, railH, canGrow ? mainH : main.offsetHeight);
-      const sparks = railEl.querySelectorAll('.kind-kpi .kpi > .sparkline').length;
+    if (railEl && rail && plan.oneStageAtATime) {
+      const end = Math.max(avail, railH, canGrow ? mainH : main.offsetHeight) - (rail.length < railInfo.current.size ? 40 : 0);
+      const sparks = rail.filter((id) => railInfo.current.get(id)?.spark).length;
       if (sparks && end - railH > 40) spark = Math.min(84, Math.floor((end - railH) / sparks));
     }
     setFit({ ...fit, phase: 'trim', rail, grow, spark });
@@ -408,7 +417,7 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
 
   const frame = (w: PlannedWidget, cols: number, opts: { stretch?: boolean; hero?: boolean; minHeight?: number; extra?: number; hideTitle?: boolean } = {}) => (
     <WidgetFrame key={w.id} w={w} span={tracks(w, cols)} stretch={opts.stretch} hero={opts.hero} minHeight={opts.minHeight} extra={opts.extra} hideTitle={opts.hideTitle}
-      props={{ ...widgetProps, variant: w.variant }} handlers={handlers} rated={ratings[w.id]} />
+      props={{ ...widgetProps, variant: w.variant, wide: cols >= 3 && tracks(w, cols) === 12 }} handlers={handlers} rated={ratings[w.id]} />
   );
   /** Renders a packed widget list as grid rows and masonry blocks. */
   const layout = (ws: PlannedWidget[], cols: number, heroFirst = false, stageLabel?: string) => {

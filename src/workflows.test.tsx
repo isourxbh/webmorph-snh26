@@ -4,6 +4,7 @@ import { api, fromSnapshot, store, toSnapshot } from './data/store';
 import { applyScope, summarize, type Scope } from './data/query';
 import { compareSegments, refundBatch, scopeKey, scopedRefunds, settlementMismatches, suspiciousCustomers, txById } from './data/scoped';
 import { incidentStatus, OBSERVE_MIN, TRANSIENT } from './data/incident';
+import type { Transaction } from './data/types';
 import { derivedCompletion } from './data/progress';
 import { detectIntent } from './engine/detect';
 import { packPinned, planLayout, type PlannedWidget } from './engine/planner';
@@ -210,13 +211,18 @@ describe('the incident record', () => {
     store.reset();
     const { inc } = confirm();
     const st = incidentStatus(store.get())!;
-    expect(st.recoverable.every((t) => TRANSIENT.includes(t.errorCode!) && !t.retried && t.gateway === 'Kestrel')).toBe(true);
+    // (The confirmed segment depends on the hour the data is generated: "Kestrel · Card" or "Meridian Bank · Card".)
+    const inSeg = (t: Transaction) => Object.entries(inc.dims).every(([k, v]) => String(t[k as keyof Transaction]) === v);
+    expect(st.recoverable.length).toBeGreaterThan(0);
+    expect(st.recoverable.every((t) => TRANSIENT.includes(t.errorCode!) && !t.retried && inSeg(t))).toBe(true);
     api.retryFailed(st.recoverable.map((t) => t.id), { incident: true }); // path still broken: ~30 % recover
     const stillFailed = incidentStatus(store.get())!;
     expect(stillFailed.recoverable).toHaveLength(0); // nothing to retry again until the path is fixed
+    // ~30 % recover on a broken path, so a small batch can all recover; the rest must be offered again after the fix.
+    const left = st.recoverable.filter((t) => txById(store.get()).get(t.id)?.status === 'failed').length;
     api.reroute(inc.gateway, inc.failover);
     const afterFix = incidentStatus(store.get())!;
-    expect(afterFix.recoverable.length).toBeGreaterThan(0);
+    expect(afterFix.recoverable.length).toBe(left);
     api.retryFailed(afterFix.recoverable.map((t) => t.id), { incident: true });
     expect(incidentStatus(store.get())!.recoverable).toHaveLength(0);
   });

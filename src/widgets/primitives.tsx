@@ -103,6 +103,40 @@ export function Sparkline({ values, label, color = 'var(--accent-fill)', always,
   );
 }
 
+/**
+ * A sparkline you can read: pointing at it (or `at` from a parent that keeps several lines in step) marks the
+ * moment and shows its value and time.
+ */
+export function ReadableSpark({ values, domain, label, color, ticks, format, at, onAt }: {
+  values: number[]; domain?: [number, number]; label: string; color?: string; ticks: string[]; format: (v: number) => string;
+  /** Controlled: the parent keeps several lines on the same moment. */ at?: number | null; onAt?: (i: number | null) => void;
+}) {
+  const [own, setOwn] = useState<number | null>(null);
+  const i = onAt ? at ?? null : own;
+  const set = onAt ?? setOwn;
+  const n = values.length;
+  if (n < 2) return null;
+  const [lo, hi] = domain ?? [0, Math.max(...values) * 1.1 || 1];
+  const pick = (e: PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    set(Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left) / r.width) * (n - 1)))));
+  };
+  const x = i !== null ? (i / (n - 1)) * 100 : 0;
+  return (
+    <div className="read-spark" onPointerMove={pick} onPointerDown={pick} onPointerLeave={() => set(null)}>
+      <Sparkline always values={values} domain={domain} label={label} color={color} />
+      {i !== null && (
+        <>
+          <span className="trend-cursor" aria-hidden style={{ left: `${x}%` }}>
+            <span className="trend-dot" style={{ top: `${((60 - ((values[i] - lo) / (hi - lo || 1)) * 56) / 60) * 100}%` }} />
+          </span>
+          <span className="spark-tip num" style={{ left: `${Math.min(80, Math.max(20, x))}%` }}><strong>{format(values[i])}</strong> {ticks[i]}</span>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Diagonal-hatched progress bar (texture without noise) with an optional target / previous marker. */
 export function HatchBar({ value, marker, warn, label }: KpiProgress) {
   const v = Math.max(0, Math.min(1, value));
@@ -288,7 +322,11 @@ export function DonutChart({ slices, title, centerValue, centerLabel, format = (
     return <DataTable caption={title} columns={['Segment', valueHeader, 'Share']} rows={slices.map((s) => [s.label, format(s.value), pctText(s.value / sum)])} />;
   }
   const R = 84, r = 57;
-  size = Math.round(size + Math.min(grow, 150) * 0.6);
+  // With room to spare, a narrow card puts the legend under the donut (CSS decides "narrow") instead of
+  // squeezing it beside a bigger ring; the legend's height comes out of the spare room first.
+  const tall = grow >= 220;
+  const room = tall ? grow - 220 : grow;
+  size = Math.round(size + Math.min(room, 150) * 0.6);
   let acc = 0;
   const arcs = slices.map((s) => {
     const a0 = (acc / sum) * Math.PI * 2;
@@ -310,7 +348,7 @@ export function DonutChart({ slices, title, centerValue, centerLabel, format = (
   const value = (a: DonutSlice, label: string) => a.rows.find((r) => r.label === label)?.value ?? '';
 
   return (
-    <figure ref={figRef} className="donut viz" data-grow style={{ '--ds': `${size}px`, minHeight: 220 + Math.min(grow, 150) * 0.6 } as CSSProperties} aria-label={`${title}: ${arcs.map((a) => `${a.label} ${pctText(a.value / sum)}`).join(', ')}`}>
+    <figure ref={figRef} className={`donut viz ${tall ? 'tall' : ''}`} data-grow style={{ '--ds': `${size}px`, minHeight: 220 + Math.min(room, 150) * 0.6 } as CSSProperties} aria-label={`${title}: ${arcs.map((a) => `${a.label} ${pctText(a.value / sum)}`).join(', ')}`}>
       <div className="donut-plot" style={{ width: size, height: size }} onPointerLeave={leave}>
         <svg viewBox="-100 -100 200 200" width={size} height={size} aria-hidden>
           {arcs.map((a) => {
@@ -361,7 +399,7 @@ export function DonutChart({ slices, title, centerValue, centerLabel, format = (
 
 // ---------------------------------------------------------------- vertical bars
 
-export interface ColumnItem { key: string; label: string; value: number; display: string; color: string; head?: string; note?: string; brand?: boolean; rows: TipRow[] }
+export interface ColumnItem { key: string; label: string; value: number; display: string; color: string; head?: string; note?: string; brand?: boolean; rows: TipRow[]; /** Click / Enter opens this (e.g. the merchant's health). */ open?: { run: () => void; label: string } }
 
 /** Thick rounded-top columns with value labels on the caps and a rich hover / focus tooltip. */
 export function VerticalBarChart({ items, title, valueHeader = 'Value', text, height = 220 }: {
@@ -386,8 +424,9 @@ export function VerticalBarChart({ items, title, valueHeader = 'Value', text, he
         {items.map((i) => {
           const h = Math.max(1.5, (i.value / max) * 100);
           return (
-            <div key={i.key} className={`vbar-col ${hover ? (hover.key === i.key ? 'on' : 'dim') : ''}`} tabIndex={0} role="img"
-              aria-label={`${i.head ?? i.label}: ${i.display || `no ${valueHeader.toLowerCase()}`}`} onPointerEnter={(e) => show(i.key, e.currentTarget)} onFocus={(e) => show(i.key, e.currentTarget)} onBlur={() => setHover(null)}>
+            <div key={i.key} className={`vbar-col ${hover ? (hover.key === i.key ? 'on' : 'dim') : ''} ${i.open ? 'opens' : ''}`} tabIndex={0} role={i.open ? 'button' : 'img'}
+              aria-label={`${i.head ?? i.label}: ${i.display || `no ${valueHeader.toLowerCase()}`}${i.open ? `. ${i.open.label}` : ''}`} onPointerEnter={(e) => show(i.key, e.currentTarget)} onFocus={(e) => show(i.key, e.currentTarget)} onBlur={() => setHover(null)}
+              {...(i.open ? { onClick: i.open.run, onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); i.open!.run(); } } } : {})}>
               <span className="vbar-value num" style={{ bottom: `calc(${h}% + 5px)` }}>{i.display}</span>
               <span className="vbar-bar" style={{ height: `${h}%`, background: i.color }} />
             </div>
@@ -469,8 +508,9 @@ export function TableWrap({ children, ...rest }: HTMLAttributes<HTMLDivElement>)
   );
 }
 
-export function DataTable({ columns, rows, maxRows, caption, onRow, rowLabel }: {
+export function DataTable({ columns, rows, maxRows, caption, onRow, rowLabel, rowClass }: {
   columns: string[]; rows: ReactNode[][]; maxRows?: number; caption?: string;
+  /** Marks a row (e.g. the one you asked about). */ rowClass?: (i: number) => string | undefined;
   /** Opens the row's record; the first cell becomes a button so keyboard users can reach it too. */
   onRow?: (i: number) => void; rowLabel?: (i: number) => string;
 }) {
@@ -488,7 +528,7 @@ export function DataTable({ columns, rows, maxRows, caption, onRow, rowLabel }: 
         <thead><tr>{columns.map((c, i) => <th key={c + i} scope="col">{c}</th>)}</tr></thead>
         <tbody>
           {shown.map((r, i) => (
-            <tr key={i} onClick={onRow ? () => onRow(i) : undefined} className={onRow ? 'clickable' : undefined}>
+            <tr key={i} onClick={onRow ? () => onRow(i) : undefined} className={[onRow ? 'clickable' : '', rowClass?.(i) ?? ''].join(' ').trim() || undefined}>
               {r.map((c, j) => (
                 <td key={j}>{onRow && j === 0
                   ? <button type="button" className="row-open" aria-label={rowLabel?.(i) ?? 'Open details'} onClick={(e) => { e.stopPropagation(); onRow(i); }}>{c}</button>
@@ -524,19 +564,54 @@ export interface TrendRowItem { key: string; name: ReactNode; values: number[]; 
 /**
  * Small multiples: one line per segment on one shared scale, so heights compare; name left, reading right.
  * The lines get taller when the step has spare height, so a short step fills with the same chart, not padding.
+ * With `ticks` and `format`, pointing at any line (or the arrow keys) reads every row at that moment.
  */
-export function TrendRows({ rows, domain, axis }: { rows: TrendRowItem[]; domain: [number, number]; /** first label, scale, last label */ axis?: [string, string, string] }) {
+export function TrendRows({ rows, domain, axis, ticks, format }: {
+  rows: TrendRowItem[]; domain: [number, number];
+  /** first label, scale, last label */ axis?: [string, string, string];
+  /** One label per point ("2 Dec · 14:00–15:00") and how to print a value: enables the hover reading. */
+  ticks?: string[]; format?: (v: number) => string;
+}) {
   const grow = useGrow();
+  const [at, setAt] = useState<number | null>(null);
   const h = Math.min(180, 44 + Math.floor(grow / Math.max(1, rows.length)));
+  const n = Math.max(0, ...rows.map((r) => r.values.length));
+  const live = !!(ticks && format && n > 1);
+  const pick = (e: PointerEvent<HTMLElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setAt(Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left) / r.width) * (n - 1)))));
+  };
+  const onKey = (e: KeyboardEvent<HTMLUListElement>) => {
+    if (e.key === 'ArrowRight') { e.preventDefault(); setAt((i) => Math.min(n - 1, (i ?? n - 1) + 1)); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); setAt((i) => Math.max(0, (i ?? n) - 1)); }
+    else if (e.key === 'Escape') setAt(null);
+  };
+  const [lo, hi] = domain;
+  const yAt = (v: number) => ((60 - ((v - lo) / (hi - lo || 1)) * 56) / 60) * 100;
   return (
-    <ul className="trend-rows" data-grow style={{ '--spark-h': `${h}px` } as CSSProperties}>
-      {rows.map((r) => (
-        <li key={r.key} className="trend-row">
-          <span className="trend-name">{r.name}</span>
-          <Sparkline always values={r.values} domain={domain} label={r.label} color={r.bad ? 'var(--bad)' : 'var(--t3)'} />
-          <span className="trend-now"><strong className={`num ${r.bad ? 'tone-bad' : ''}`}>{r.value}</strong>{r.sub && <span className="muted small num">{r.sub}</span>}</span>
-        </li>
-      ))}
+    <ul className={`trend-rows ${live ? 'readable' : ''}`} data-grow style={{ '--spark-h': `${h}px` } as CSSProperties}
+      {...(live ? { tabIndex: 0, 'aria-label': 'Trend lines. Use the left and right arrow keys to read each line at one moment.', onKeyDown: onKey, onBlur: () => setAt(null) } : {})}>
+      {rows.map((r) => {
+        const v = at !== null ? r.values[at] : undefined;
+        return (
+          <li key={r.key} className="trend-row">
+            <span className="trend-name">{r.name}</span>
+            <div className="trend-plot" {...(live ? { onPointerMove: pick, onPointerDown: pick, onPointerLeave: () => setAt(null) } : {})}>
+              <Sparkline always values={r.values} domain={domain} label={r.label} color={r.bad ? 'var(--bad)' : 'var(--t3)'} />
+              {v !== undefined && (
+                <span className="trend-cursor" aria-hidden style={{ left: `${(at! / (n - 1)) * 100}%` }}>
+                  <span className="trend-dot" style={{ top: `${yAt(v)}%` }} />
+                </span>
+              )}
+            </div>
+            <span className="trend-now" aria-live={v !== undefined ? 'polite' : undefined}>
+              {v !== undefined
+                ? <><strong className="num">{format!(v)}</strong><span className="muted small num">{ticks![at!]}</span></>
+                : <><strong className={`num ${r.bad ? 'tone-bad' : ''}`}>{r.value}</strong>{r.sub && <span className="muted small num">{r.sub}</span>}</>}
+            </span>
+          </li>
+        );
+      })}
       {axis && <li className="trend-row trend-axis small muted" aria-hidden><span /><span className="trend-ends num"><span>{axis[0]}</span><span>{axis[1]}</span><span>{axis[2]}</span></span><span /></li>}
     </ul>
   );

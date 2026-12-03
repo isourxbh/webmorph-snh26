@@ -147,13 +147,17 @@ function CompareIssue({ db, scope, entities, goIntent }: Pick<Parameters<W>[0], 
 export const comparison: W = ({ db, scope, entities, variant, goIntent }) => {
   if (entities.compareIssue) return <CompareIssue db={db} scope={scope} entities={entities} goIntent={goIntent} />;
   const cmp = entities.compare ?? { dim: 'method' as CompareDim, values: METHODS as string[] };
+  if (cmp.values.length > 4 || cmp.focus) return <CompareField db={db} scope={scope} cmp={cmp} variant={variant} />;
   const r = compareSegments(db, scope, cmp);
   const withData = r.rows.filter((x) => x.s.count);
   const best = (f: (s: (typeof r.rows)[0]['s']) => number, hi = true) => (withData.length ? withData.reduce((a, b) => ((f(b.s) > f(a.s)) === hi ? b : a)).v : undefined);
   const bestVol = best((s) => s.volume), bestLat = best((s) => s.avgLatency, false);
   const mark = (v: string, w?: string) => (v === w ? <Icon name="star" size={12} className="inline-icon tone-accent" label="best" /> : null);
+  // Within a twentieth of a point is a tie: "level", never "leads by 0.0".
+  const level = !!r.gap && r.gap.pts < 0.05;
   const headline = r.leader && r.runner
-    ? <>{r.leader.v} leads {r.runner.v} by <span className="num">{r.gap!.pts.toFixed(1)}</span> percentage points</>
+    ? level ? <>{r.leader.v} and {r.runner.v} are level at <span className="num">{rateText(r.leader.s.successRate)}</span></>
+      : <>{r.leader.v} leads {r.runner.v} by <span className="num">{r.gap!.pts.toFixed(1)}</span> percentage points</>
     : r.leader ? <>Only {r.leader.v} has settled payments here</> : <>No settled payments to compare</>;
   return (
     <div className="stack">
@@ -170,8 +174,8 @@ export const comparison: W = ({ db, scope, entities, variant, goIntent }) => {
       {variant !== 'text' && (
         <div className="compare-tiles" style={{ '--n': Math.min(4, r.rows.length) } as React.CSSProperties}>
           {r.rows.map(({ v, s }) => (
-            <div key={v} className={`compare-tile ${v === r.leader?.v ? 'lead' : ''} ${s.successRate === null ? 'empty' : ''}`}>
-              <div className="row between"><BrandName name={v} size={18} />{v === r.leader?.v && r.runner && <span className="lead-tag">leads</span>}</div>
+            <div key={v} className={`compare-tile ${v === r.leader?.v && !level ? 'lead' : ''} ${s.successRate === null ? 'empty' : ''}`}>
+              <div className="row between"><BrandName name={v} size={18} />{v === r.leader?.v && r.runner && !level && <span className="lead-tag">leads</span>}</div>
               <div className="compare-rate num">{rateText(s.successRate)}</div>
               <div className="muted small num">{s.successRate === null ? 'No settled payments' : `${s.settled.toLocaleString('en-IN')} settled of ${s.count.toLocaleString('en-IN')}`}</div>
               {s.successRate !== null && <HatchBar value={s.successRate} marker={SUCCESS_TARGET} caption="" label={`${v} success rate ${pct(s.successRate)} against the ${pct(SUCCESS_TARGET, 0)} target`} />}
@@ -181,10 +185,82 @@ export const comparison: W = ({ db, scope, entities, variant, goIntent }) => {
       )}
       <DataTable columns={['', 'Payments', 'Volume', 'Success rate', 'Avg latency', 'Avg ticket']}
         rows={r.rows.map(({ v, s }) => [<strong><BrandName name={v} /></strong>, s.count.toLocaleString('en-IN'), <>{inr(s.volume)}{mark(v, bestVol)}</>,
-          <>{rateText(s.successRate)}{mark(v, r.leader?.v)}</>, s.count ? <>{Math.round(s.avgLatency)} ms{mark(v, bestLat)}</> : '—', s.count ? inr(s.volume / s.count) : '—'])} />
+          <>{rateText(s.successRate)}{!level && mark(v, r.leader?.v)}</>, s.count ? <>{Math.round(s.avgLatency)} ms{mark(v, bestLat)}</> : '—', s.count ? inr(s.volume / s.count) : '—'])} />
     </div>
   );
 };
+
+const ORD = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
+const KIND: Record<CompareDim, [string, string]> = { method: ['method', 'methods'], merchant: ['merchant', 'merchants'], gateway: ['gateway', 'gateways'], region: ['region', 'regions'], bank: ['bank', 'banks'] };
+
+/**
+ * One value against all the others ("Lumen Books vs all merchants"), or a whole field ("compare merchants"):
+ * where it ranks, how far it is from the leader, and every value in one ranked table with yours marked.
+ */
+function CompareField({ db, scope, cmp, variant }: { db: Parameters<W>[0]['db']; scope: Parameters<W>[0]['scope']; cmp: { dim: CompareDim; values: string[]; focus?: string }; variant: Parameters<W>[0]['variant'] }) {
+  const r = compareSegments(db, scope, cmp);
+  const ranked = r.ranked, idle = r.rows.filter((x) => x.s.successRate === null);
+  const [one, many] = KIND[cmp.dim];
+  const all = summarize(applyScope(db.transactions, { ...scope, [r.lifted]: undefined }, { ignoreStatus: true }).filter((t) => cmp.values.includes(String(t[cmp.dim]))));
+  const me = cmp.focus ? ranked.find((x) => x.v === cmp.focus) : undefined;
+  const pos = me ? ranked.indexOf(me) + 1 : 0;
+  const rival = me ? (pos === 1 ? ranked[1] : ranked[0]) : ranked[1];
+  const top = ranked[0];
+  const vs = (a?: typeof top, b?: typeof top) => {
+    if (!a || !b) return undefined;
+    const p1 = a.s.successRate!, p2 = b.s.successRate!;
+    const ci = 1.96 * Math.sqrt((p1 * (1 - p1)) / a.s.settled + (p2 * (1 - p2)) / b.s.settled) * 100;
+    const pts = Math.abs(p1 - p2) * 100;
+    return { pts, ci, real: pts > ci };
+  };
+  const gap = me ? vs(me, rival) : vs(top, rival);
+  const rankOf = (f: (s: Summary) => number, hi = true) => {
+    const list = r.rows.filter((x) => x.s.count).sort((a, b) => (hi ? f(b.s) - f(a.s) : f(a.s) - f(b.s)));
+    const i = list.findIndex((x) => x.v === cmp.focus);
+    return i >= 0 ? ORD(i + 1) : '—';
+  };
+  const headline = !top ? <>No settled payments to compare</>
+    : me ? pos === 1 ? <>{me.v} leads all {ranked.length} {many} on success rate</> : <>{me.v} ranks {ORD(pos)} of {ranked.length} {many} on success rate</>
+      : cmp.focus ? <>{cmp.focus} has no settled payments here</> : <>{top.v} leads {ranked.length} {many} on success rate</>;
+  const tiles = [me, me ? rival : top, me ? undefined : rival].filter((x): x is NonNullable<typeof x> => !!x);
+  return (
+    <div className="stack">
+      <div className="compare-answer">
+        <div className="eyebrow muted">Success rate{r.kept ? ` · ${r.kept}` : ''}</div>
+        <div className="compare-headline">{headline}</div>
+        {me && <div className="small muted">{rankOf((s) => s.volume)} on volume · {rankOf((s) => s.avgLatency, false)} on speed</div>}
+        {gap && rival && (
+          <div className={`compare-verdict ${gap.real ? 'real' : 'noise'}`}>
+            <Icon name={gap.real ? 'check' : 'info'} size={13} />
+            {(me ?? top).v} {pos === 1 || !me ? 'ahead of' : 'behind'} {rival.v} by <span className="num">{gap.pts.toFixed(1)}</span> pts: {gap.real ? <>a real gap (±{gap.ci.toFixed(1)} at 95%).</> : <>within normal variation (±{gap.ci.toFixed(1)} at 95%).</>}
+          </div>
+        )}
+      </div>
+      {variant !== 'text' && (
+        <div className="compare-tiles" style={{ '--n': tiles.length + 1 } as React.CSSProperties}>
+          {tiles.map(({ v, s }) => (
+            <div key={v} className={`compare-tile ${v === cmp.focus || (!cmp.focus && v === top?.v) ? 'lead' : ''}`}>
+              <div className="row between"><BrandName name={v} size={18} /><span className="lead-tag">{v === cmp.focus ? 'yours' : v === top?.v ? `1st of ${ranked.length}` : ORD(ranked.findIndex((x) => x.v === v) + 1)}</span></div>
+              <div className="compare-rate num">{rateText(s.successRate)}</div>
+              <div className="muted small num">{s.settled.toLocaleString('en-IN')} settled of {s.count.toLocaleString('en-IN')}</div>
+              <HatchBar value={s.successRate ?? 0} marker={SUCCESS_TARGET} caption="" label={`${v} success rate ${pct(s.successRate ?? 0)} against the ${pct(SUCCESS_TARGET, 0)} target`} />
+            </div>
+          ))}
+          <div className="compare-tile">
+            <div className="row between"><strong>All {cmp.values.length} {many}</strong></div>
+            <div className="compare-rate num">{rateText(all.successRate)}</div>
+            <div className="muted small num">{all.settled.toLocaleString('en-IN')} settled of {all.count.toLocaleString('en-IN')}</div>
+            {all.successRate !== null && <HatchBar value={all.successRate} marker={SUCCESS_TARGET} caption="" label={`All ${many}: success rate ${pct(all.successRate)} against the ${pct(SUCCESS_TARGET, 0)} target`} />}
+          </div>
+        </div>
+      )}
+      <DataTable caption={`${many[0].toUpperCase()}${many.slice(1)} ranked by success rate`} columns={['#', one[0].toUpperCase() + one.slice(1), 'Success rate', 'Payments', 'Volume', 'Avg latency', 'Avg ticket']}
+        rowClass={(i) => ([...ranked, ...idle][i]?.v === cmp.focus ? 'row-mark' : undefined)}
+        rows={[...ranked, ...idle].map(({ v, s }, i) => [<span className="num muted">{s.successRate === null ? '—' : i + 1}</span>, <strong><BrandName name={v} /></strong>, rateText(s.successRate),
+          s.count.toLocaleString('en-IN'), inr(s.volume), s.count ? `${Math.round(s.avgLatency)} ms` : '—', s.count ? inr(s.volume / s.count) : '—'])} />
+    </div>
+  );
+}
 
 // ---------- step summaries (four metrics in a strip) ----------
 

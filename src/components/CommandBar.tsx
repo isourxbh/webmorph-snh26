@@ -186,6 +186,7 @@ export function CommandBar({ learned, current, currentKey, currentEntities, sync
                   <span className="small num">{(conf * 100).toFixed(0)}%</span>
                   {preview.entities.mentions.map((m, i) => <span key={i} className="chip static">{m.label}</span>)}
                   {preview.entities.ignored?.map((n) => <span key={n.term} className="chip static notice" title={n.note}><Icon name="info" size={12} /> “{n.term}” not tracked</span>)}
+                  {preview.repairs?.length ? <span className="small muted cmd-repairs">read {preview.repairs.map((r) => `“${r.from}” as “${r.to}”`).join(', ')}</span> : null}
                   {preview.needsClarification && <span className="small tone-warn">— not sure, I'll ask</span>}
                 </>
               ) : preview ? (

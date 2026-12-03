@@ -29,6 +29,8 @@ export interface WidgetProps {
   widen: (keys: (keyof Scope)[]) => void;
   /** Open a record in the side panel; closing it returns to the same step, filters and scroll position. */
   openRecord: (r: RecordRef) => void;
+  /** The card has a full row of a wide layout to itself (a chart may turn its bars upright to use it). */
+  wide?: boolean;
 }
 
 export type W = (p: WidgetProps) => ReactNode;
@@ -118,9 +120,19 @@ function computeRootCause(db: Database, scope: Scope) {
   const baseline = applyScope(db.transactions, { ...scope, from: from - 7 * DAY, to: from }, { ignoreStatus: true });
   const clusters = findRootCauses(windowTx, baseline);
   const top = clusters[0];
-  const segTx = top ? windowTx.filter((t) => Object.entries(top.dims).every(([k, v]) => String(t[k as keyof Transaction]) === v)) : windowTx;
-  const onset = detectOnset(segTx, from, scope.to ?? db.now);
-  return { windowTx, segTx, clusters, top, onset, events: correlateEvents(db.events, onset, top, db.now) };
+  const inTop = (t: Transaction) => !top || Object.entries(top.dims).every(([k, v]) => String(t[k as keyof Transaction]) === v);
+  const segTx = top ? windowTx.filter(inTop) : windowTx;
+  // A segment without a gateway ("Meridian Bank · Card") also holds other gateways' everyday failures, which blur
+  // when the spike began. When one gateway carries most of its failures, time the onset (and match the changes)
+  // on that gateway's share of the segment.
+  const failed = segTx.filter((t) => t.status === 'failed');
+  const byGw = new Map<string, number>();
+  failed.forEach((t) => byGw.set(t.gateway, (byGw.get(t.gateway) ?? 0) + 1));
+  const [gw, k] = [...byGw.entries()].sort((a, b) => b[1] - a[1])[0] ?? [];
+  const lead = top && !top.dims.gateway && gw && k! >= 0.6 * failed.length ? gw : undefined;
+  const timed = (t: Transaction) => inTop(t) && (!lead || t.gateway === lead);
+  const onset = detectOnset(windowTx.filter(timed), from, scope.to ?? db.now, baseline.filter(timed));
+  return { windowTx, segTx, clusters, top, onset, events: correlateEvents(db.events, onset, top, db.now, lead ? [lead] : []) };
 }
 
 export function rootCauseOf(db: Database, scope: Scope) {

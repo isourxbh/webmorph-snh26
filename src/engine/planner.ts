@@ -149,7 +149,7 @@ const urgentKeep = (ws: PlannedWidget[]) => [ws[0], ws.slice(1).find((w) => w.ki
 /** Charts that read well at half width. */
 const PAIRABLE = new Set(['method_mix', 'region_breakdown', 'error_codes', 'top_merchants', 'volume_trend', 'failure_trend', 'revenue_breakdown',
   'merchant_profile', 'merchant_activity', 'resolution', 'incident_timeline', 'related_events', 'gateway_status', 'settlement_mismatches', 'alerts_feed',
-  'dispute_workbench', 'dispute_queue', 'refund_review', 'refund_trend', 'merchant_trend', 'mismatch_trend']);
+  'refund_trend', 'mismatch_trend']);
 
 /**
  * Bento pairing: consecutive full-width charts in a stage sit side by side instead of stacking
@@ -252,6 +252,16 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
       decisions.push(`The standard ${scored.length}-widget dashboard, ordered by your feedback`);
     }
   } else {
+    // A widget that would only repeat the view is left out: the "mix" of the single method or region you filtered
+    // to, or the breakdown the comparison itself is already split by (its table shows every value).
+    const cmp = intent === 'compare' && !entities.compareIssue ? entities.compare : undefined;
+    const SPLITS: Record<string, string> = { method: 'method_mix', region: 'region_breakdown', gateway: 'gateway_status', merchant: 'top_merchants' };
+    const redundant = (id: string): string | undefined => {
+      if (id === 'method_mix' && scope.methods?.length === 1) return `Only ${scope.methods[0]} payments in this view`;
+      if (id === 'region_breakdown' && scope.regions?.length === 1) return `Only the ${scope.regions[0]} region in this view`;
+      if (cmp && SPLITS[cmp.dim] === id && (cmp.dim !== 'merchant' || cmp.focus || cmp.values.length > 2)) return `The comparison already shows every ${cmp.dim}`;
+      return undefined;
+    };
     // "Card vs Card" / "Card vs Cash": nothing to explain yet, so no Drivers step until a valid pair is chosen.
     const waiting = intent === 'compare' && !!entities.compareIssue;
     if (waiting) {
@@ -259,8 +269,13 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
       decisions.push('Drivers wait for a valid comparison');
     }
     stages = def.stages.filter((st) => !(waiting && st.id === 'drivers')).map((st) => {
-      const visible = st.widgets.filter((id) => !hidden.has(id) || st.widgets.length === 1);
+      let visible = st.widgets.filter((id) => !hidden.has(id) || st.widgets.length === 1);
       st.widgets.filter((id) => !visible.includes(id)).forEach((id) => tray.push(byUser(make(id, false, false))));
+      const repeats = visible.filter((id) => redundant(id));
+      if (repeats.length && repeats.length < visible.length) {
+        repeats.forEach((id) => tray.push(auto(make(id, false, false), redundant(id)!)));
+        visible = visible.filter((id) => !repeats.includes(id));
+      }
       // Keep authored order, but strong feedback can reorder within a stage.
       const ordered = visible
         .map((id, i) => ({ id, k: 100 - i * 5 + (learned.widgetWeights[intent]?.[id] ?? 0) * 6 }))
@@ -289,8 +304,16 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
 
     // Single KPIs a summary strip already shows are skipped, unless you pinned or brought them back.
     const pinnedIds = new Set(learned.pinned[intent] ?? []);
-    const inStages = new Set(stages.flatMap((s) => s.widgets.flatMap((w) => [w.id, ...(SUBSUMES[w.id] ?? []).filter((id) => !pinnedIds.has(id))])));
+    // A widget also covers the single figures it already shows. Gateway health, narrowed to one gateway, shows that
+    // gateway's latency and success, which is all the latency / success tiles would say.
+    const covers = (id: string) => [...(SUBSUMES[id] ?? []), ...(id === 'gateway_status' && scope.gateways?.length === 1 ? ['kpi_latency', 'kpi_success'] : [])];
+    const inStages = new Set(stages.flatMap((s) => s.widgets.flatMap((w) => [w.id, ...covers(w.id).filter((id) => !pinnedIds.has(id))])));
     const candidates = CATALOG.filter((w) => !inStages.has(w.id) && !tray.some((t) => t.id === w.id) && !def.stages.some((s) => s.widgets.includes(w.id)))
+      .filter((w) => {
+        const why = !pinnedIds.has(w.id) && redundant(w.id);
+        if (why) tray.push(auto(make(w.id, false, false), why));
+        return !why;
+      })
       .map((w) => make(w.id, false, false))
       .filter((w) => !hidden.has(w.id))
       .sort((a, b) => b.score - a.score);
@@ -308,9 +331,9 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
       : `Not needed by any step; ranked below the ${supporting.length} supporting widgets`;
     candidates.filter((w) => !supporting.includes(w) && !w.pinned).forEach((w) => tray.push(auto(w, why)));
     if (pinned.length) decisions.push(`Your ${pinned.length} pinned widget${pinned.length > 1 ? 's sit' : ' sits'} under the step`);
-    stages.flatMap((st) => st.widgets.flatMap((w) => SUBSUMES[w.id] ?? []))
+    stages.flatMap((st) => st.widgets.flatMap((w) => covers(w.id)))
       .filter((id) => META[id] && !pinnedIds.has(id) && !tray.some((t) => t.id === id) && !stages.some((st) => st.widgets.some((w) => w.id === id)))
-      .forEach((id) => tray.push(auto(make(id, false, false), 'Already shown in this step’s summary strip')));
+      .forEach((id) => tray.push(auto(make(id, false, false), 'Already part of a widget in this step')));
     decisions.push(supporting.length
       ? `${supporting.length} side widgets; ${tray.length} more in Hidden`
       : `No side widgets (${ctx.device === 'mobile' ? 'phone' : urgency ? 'urgent' : 'your preference'}); ${tray.length} in Hidden`);

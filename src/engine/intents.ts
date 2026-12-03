@@ -81,7 +81,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     tags: ['revenue', 'volume', 'trend', 'merchants', 'methods', 'regions'],
     stages: [
       { id: 'trend', label: 'Trend', hint: 'Where revenue is heading', widgets: ['revenue_summary', 'volume_trend'] },
-      { id: 'breakdown', label: 'Breakdown', hint: 'What it is made of', widgets: ['revenue_breakdown', 'method_mix', 'region_breakdown'] },
+      { id: 'breakdown', label: 'Breakdown', hint: 'What it is made of', widgets: ['revenue_breakdown', 'region_breakdown'] },
       { id: 'merchants', label: 'Top Merchants', hint: 'Who drives it', widgets: ['top_merchants', 'merchant_trend'] },
       { id: 'report', label: 'Report', hint: 'Package and share', widgets: ['report_export'], actionable: true },
     ],
@@ -95,7 +95,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
     stages: [
       { id: 'open', label: 'Open Disputes', hint: 'Everything awaiting a response', widgets: ['dispute_summary', 'disputes_table'] },
       { id: 'deadlines', label: 'Deadlines', hint: 'What expires first', widgets: ['dispute_deadlines', 'dispute_calendar'] },
-      { id: 'respond', label: 'Evidence & Respond', hint: 'Attach proof and submit', widgets: ['dispute_workbench', 'dispute_queue', 'dispute_reasons'], actionable: true },
+      { id: 'respond', label: 'Evidence & Respond', hint: 'Attach proof and submit', widgets: ['dispute_workbench', 'dispute_reasons'], actionable: true },
     ],
     density: 'comfortable',
     examples: ['Review open chargebacks'],
@@ -128,7 +128,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
   },
   merchant_health: {
     id: 'merchant_health', label: 'Merchant health', verb: 'Reviewing a merchant', icon: 'store',
-    keywords: { merchant: 3, seller: 2, store: 1, partner: 1.5, client: 1, doing: 1, perform: 1.5, stat: 1 },
+    keywords: { merchant: 3, seller: 2, store: 1, partner: 1.5, client: 1, doing: 1, perform: 1.5, stats: 1, statistic: 1 },
     phrases: { 'how is': 1.5, 'how are': 1, 'going on': 1.5, 'tell me about': 2, 'what about': 1, 'update on': 1.5, 'check on': 1.5, 'status of': 1.5, 'overview of': 1.5 },
     tags: ['merchants', 'failures', 'disputes', 'refunds'],
     stages: [
@@ -153,7 +153,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
   },
   compare: {
     id: 'compare', label: 'Compare', verb: 'Comparing segments', icon: 'columns',
-    keywords: { compar: 4, vs: 4, versus: 4, against: 2, differen: 2, better: 1.5, worse: 1.5, between: 1 },
+    keywords: { compar: 4, vs: 4, versus: 4, against: 2, differen: 2, better: 1.5, worse: 1.5, between: 1, rank: 3 },
     phrases: { 'side by side': 3 },
     tags: ['compare', 'methods', 'regions', 'gateway'],
     stages: [
