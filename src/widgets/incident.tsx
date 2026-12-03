@@ -9,6 +9,7 @@ import { describeCluster, type Cluster } from '../engine/analysis';
 import { BrandName, Icon } from '../components/Icons';
 import { BarList, DataTable, Empty, Kpi, KpiRow, Pill } from './primitives';
 import { downloadCsv, rootCauseOf, useRootCause, useScoped, type W } from './shared';
+import { extraRows, useGrow } from './space';
 
 /** Still failing vs already recovered are separate numbers, so "7" and "53" can't be mistaken for each other. */
 export const impactSummary: W = ({ db, scope }) => {
@@ -102,12 +103,18 @@ export const rootCause: W = ({ db, scope, refine, completeStage, variant }) => {
   );
 };
 
-export const relatedEvents: W = ({ db, scope, completeStage }) => {
-  const { events, onset } = useRootCause(db, scope);
+export const relatedEvents: W = ({ db, scope }) => {
+  const { events } = useRootCause(db, scope);
+  // (The step bar's Next moves on to the resolution.) A short step shows more of the correlated events; once all
+  // are shown, the spare height spaces them out, so the card beside it is not left with a gap under its list.
+  const grow = useGrow();
+  const cap = 6 + extraRows(grow, 96);
+  const shown = events.slice(0, cap);
+  const spread = shown.length > 1 ? Math.min(60, Math.max(0, Math.floor((grow - Math.max(0, shown.length - 6) * 96) / (shown.length - 1)))) : 0;
   return (
     <div className="stack">
-      <ol className="timeline">
-        {events.slice(0, 6).map(({ event: e, relevance, why, role }) => (
+      <ol className="timeline" {...(shown.length > 1 ? { 'data-grow': '' } : {})} style={spread ? { gap: 12 + spread } : undefined}>
+        {shown.map(({ event: e, relevance, why, role }) => (
           <li key={e.id} className={`sev-${e.severity}`}>
             <div className="tl-time">{timeOf(e.ts)}</div>
             <div>
@@ -119,7 +126,6 @@ export const relatedEvents: W = ({ db, scope, completeStage }) => {
         ))}
         {!events.length && <Empty>No changes or alerts near the failure onset.</Empty>}
       </ol>
-      {onset && <button className="btn sm self-start" onClick={() => completeStage('events')}>These explain it — go to resolution <Icon name="arrowRight" size={14} /></button>}
     </div>
   );
 };

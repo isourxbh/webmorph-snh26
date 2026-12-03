@@ -7,9 +7,10 @@ import { DEFAULT_CONTEXT } from './engine/context';
 import { emptyLearned } from './engine/adaptation';
 import { generateDatabase, startOfDay } from './data/generate';
 import { applyScope, plural } from './data/query';
-import { compareSegments, scopedSettlements, settlementMismatches } from './data/scoped';
-import { store } from './data/store';
+import { compareSegments, scopedSettlements, settlementMismatches, suspiciousCustomers } from './data/scoped';
+import { api, store } from './data/store';
 import { WIDGETS, type WidgetProps } from './widgets/registry';
+import { TIME_KEYS, csvText } from './widgets/shared';
 import { ClarifyCard, layoutSummary } from './components/Panels';
 import type { IntentId } from './engine/intents';
 
@@ -286,5 +287,150 @@ describe('review fixes (ASTRA, 3 Dec)', () => {
     expect(p.columns).toBe(1);
     expect(kpis.length).toBeGreaterThan(3);
     expect(kpis.every((w) => w.share === 0.5)).toBe(true);
+  });
+});
+
+describe('final steps carry their own context', () => {
+  const planFor = (q: string, intent: IntentId) => planLayout({ intent, entities: detectIntent(q, undefined, NOW).entities, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now: NOW });
+  it.each([
+    ['Review open chargebacks', 'manage_disputes', 'respond', 'dispute_queue'],
+    ['Is the Kestrel gateway healthy?', 'gateway_health', 'routing', 'card_success_trend'],
+    ['Any suspicious card testing today?', 'review_fraud', 'decide', 'customer_payments'],
+    ["Reconcile yesterday's settlements", 'reconcile_settlements', 'close', 'settlement_recap'],
+  ] as const)('“%s” → the %s step %s also shows %s', (q, intent, step, extra) => {
+    const p = planFor(q, intent);
+    expect(p.stages.find((s) => s.id === step)!.widgets.map((w) => w.id)).toContain(extra);
+    // never the same widget twice across steps (All steps renders them together)
+    const ids = p.stages.flatMap((s) => s.widgets.map((w) => w.id));
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('the evidence workbench and its Due next list sit side by side on a desktop', () => {
+    const st = planFor('Review open chargebacks', 'manage_disputes').stages.find((s) => s.id === 'respond')!;
+    expect(st.widgets.slice(0, 2).map((w) => [w.id, !!w.half])).toEqual([['dispute_workbench', true], ['dispute_queue', true]]);
+  });
+
+  it('Due next lists only cases awaiting a response, soonest deadline first, one of them picked', () => {
+    store.reset();
+    const db = store.get();
+    const html = render('dispute_queue', 'Review open chargebacks');
+    const ids = [...html.matchAll(/<strong class="num">(DSP-\d+)<\/strong>/g)].map((m) => m[1]);
+    const open = db.disputes.filter((d) => d.status === 'open' || d.status === 'evidence').sort((a, b) => a.dueTs - b.dueTs).map((d) => d.id);
+    // six beside the workbench, the rest one click away
+    expect(ids).toEqual(open.slice(0, 6));
+    expect(Number(html.match(/Show all \(\+(\d+) more\)/)?.[1] ?? 0)).toBe(Math.max(0, open.length - 6));
+    expect((html.match(/aria-pressed="true"/g) ?? []).length).toBe(1);
+  });
+
+  it('the settlement recap has one cell per batch and opens each one', () => {
+    store.reset();
+    const db = store.get();
+    const q = 'Reconcile settlements for the last 7 days';
+    const scope = resolveScope('reconcile_settlements', detectIntent(q, undefined, db.now).entities, db.now).scope;
+    const m = settlementMismatches(db, scope);
+    const html = render('settlement_recap', q);
+    expect((html.match(/<button type="button" class="recap-cell/g) ?? []).length).toBe(m.batches.length);
+    for (const s of m.mismatches) expect(html).toContain(`aria-label="${s.id}, `);
+  });
+
+  it('payments by these customers are only the customers under review', () => {
+    store.reset();
+    const db = store.get();
+    const q = 'Any suspicious card testing today?';
+    const html = render('customer_payments', q);
+    const shown = [...html.matchAll(/<td>(CUS-\d+)/g)].map((m) => m[1]);
+    expect(shown.length).toBeGreaterThan(0);
+    const people = new Set(suspiciousCustomers(db, resolveScope('review_fraud', detectIntent(q, undefined, db.now).entities, db.now).scope).map((c) => c.customer));
+    for (const c of shown) expect(people.has(c)).toBe(true);
+  });
+
+  it('card success by gateway draws one line per gateway on one scale', () => {
+    store.reset();
+    const html = render('card_success_trend', 'Is the Kestrel gateway healthy?');
+    expect((html.match(/class="trend-row"/g) ?? []).length).toBe(store.get().gateways.length);
+    // one shared scale, named on the axis row
+    expect(html).toMatch(/\d+–100 %/);
+    expect(html).toContain('Card payments only');
+  });
+
+  it('CSV exports open as UTF-8 in Excel: byte-order mark, quoted cells, CRLF rows', () => {
+    const csv = csvText([['merchant', 'amount'], ['Saffron Kitchen', '₹1,234'], ['Say "hi"', 5]]);
+    expect(csv.charCodeAt(0)).toBe(0xfeff);
+    expect(csv).toBe('﻿"merchant","amount"\r\n"Saffron Kitchen","₹1,234"\r\n"Say ""hi""","5"\r\n');
+  });
+});
+
+describe('step view shows only the step you are on', () => {
+  const planFor = (q: string) => {
+    const r = detectIntent(q, undefined, NOW);
+    return planLayout({ intent: r.intent!, entities: r.entities, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now: NOW });
+  };
+  // Steps that used to be short enough to show the next step's widgets beneath them now carry their own chart.
+  it.each([
+    ["Reconcile yesterday's settlements", 'batches', 'settlement_trend'],
+    ['Process pending refunds', 'verify', 'refund_trend'],
+    ['Review open chargebacks', 'deadlines', 'dispute_calendar'],
+    ['Any suspicious card testing today?', 'signals', 'risk_trend'],
+    ['Any suspicious card testing today?', 'context', 'risk_spread'],
+    ['Is the Kestrel gateway healthy?', 'status', 'latency_trend'],
+    ['Compare UPI vs card success rate', 'compare', 'compare_trend'],
+    ["Investigate today's failed transactions", 'resolve', 'recovery_trend'],
+    ['Show revenue trends for last week', 'merchants', 'merchant_trend'],
+    ["Reconcile yesterday's settlements", 'mismatch', 'mismatch_trend'],
+    ['Review open chargebacks', 'respond', 'dispute_reasons'],
+  ])('“%s” · %s step has %s, and no widget repeats across steps', (q, step, id) => {
+    const p = planFor(q);
+    expect(p.stages.find((s) => s.id === step)!.widgets.map((w) => w.id)).toContain(id);
+    const ids = p.stages.flatMap((s) => s.widgets.map((w) => w.id));
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it.each([
+    ['compare_trend', 'Compare UPI vs card success rate'], ['compare_trend', 'compare kestrel vs nimbus vs aurora'],
+    ['latency_trend', 'Is the Kestrel gateway healthy?'], ['recovery_trend', 'URGENT: card payments failing on Kestrel!'],
+    ['settlement_trend', "Reconcile yesterday's settlements"], ['merchant_trend', 'Show revenue trends for last week'],
+    ['mismatch_trend', "Reconcile yesterday's settlements"],
+  ])('%s draws one line per segment on one named scale (%s)', (id, q) => {
+    store.reset();
+    const html = render(id, q);
+    expect((html.match(/class="trend-row"/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(html).toContain('trend-axis');
+    expect(html).toContain('data-grow');
+  });
+
+  it('the comparison states its gap once: no sub-line repeating the rates the tiles show', () => {
+    store.reset();
+    const html = render('comparison', 'Compare UPI vs card success rate');
+    expect(html).not.toContain('compare-sub');
+  });
+
+  it('the calendar, risk and refund charts grow into a short step', () => {
+    store.reset();
+    for (const [id, q] of [['dispute_calendar', 'Review open chargebacks'], ['risk_spread', 'Any suspicious card testing today?'],
+      ['risk_trend', 'Any suspicious card testing today?'], ['refund_trend', 'Process pending refunds']]) {
+      expect(render(id, q), id).toContain('data-grow');
+    }
+  });
+
+  it('Show all on a named settlement day widens to every date (the day is part of the window)', () => {
+    expect(TIME_KEYS).toContain('day');
+    const r = detectIntent("Reconcile yesterday's settlements", undefined, NOW);
+    const scope = { ...r.entities.scope };
+    TIME_KEYS.forEach((k) => { delete scope[k]; });
+    const wide = resolveScope('reconcile_settlements', { ...r.entities, scope, timeExplicit: true }, NOW).scope;
+    expect(wide.timeLabel).toBeUndefined();
+    expect(scopedSettlements(store.get(), wide).length).toBe(store.get().settlements.length);
+  });
+});
+
+describe('a reconciled batch keeps its shortfall in the history', () => {
+  it('the shortfall trend still shows the gap after the batch is matched', () => {
+    store.reset();
+    const short = store.get().settlements.find((s) => s.status === 'mismatch')!;
+    const gap = short.expected - short.settled;
+    api.reconcileSettlements([short.id]);
+    const after = store.get().settlements.find((s) => s.id === short.id)!;
+    expect(after).toMatchObject({ status: 'matched', settled: short.expected, recovered: gap });
+    expect(render('mismatch_trend', "Reconcile yesterday's settlements")).toContain('short day');
   });
 });

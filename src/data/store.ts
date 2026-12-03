@@ -338,7 +338,7 @@ export const api = {
     const fixedIds = new Set(fixed.map((s) => s.id));
     const amount = fixed.reduce((a, s) => a + s.expected - s.settled, 0);
     commit({
-      ...d, settlements: d.settlements.map((s) => (fixedIds.has(s.id) ? { ...s, settled: s.expected, status: 'matched' as const } : s)),
+      ...d, settlements: d.settlements.map((s) => (fixedIds.has(s.id) ? { ...s, settled: s.expected, status: 'matched' as const, recovered: s.expected - s.settled } : s)),
       events: logAction(d, `Reconciled ${fixed.map((s) => s.id).join(', ') || 'no batches'}`, 'Missing records re-requested from the gateway and matched.'),
       receipts: at ? receipt(d, { kind: 'reconcile', ...at, ids: [...fixedIds], amount, detail: `Reconciled ${fixed.length} batch${fixed.length === 1 ? '' : 'es'}` }) : d.receipts,
     });

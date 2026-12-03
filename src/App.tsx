@@ -277,7 +277,10 @@ export default function App() {
     morph(() => setSession((s) => {
       const scope = { ...s.entities.scope };
       keys.forEach((k) => { delete scope[k]; });
-      return { ...s, entities: { ...s.entities, scope, compare: undefined, mentions: s.entities.mentions.filter((m) => !keys.includes(m.key as keyof Scope)) } };
+      // Widening the window means every date: mark it as chosen, so the task's default window is not put back.
+      const allDates = keys.includes('timeLabel') || keys.includes('day');
+      return { ...s, entities: { ...s.entities, scope, compare: undefined, ...(allDates ? { timeExplicit: true } : {}),
+        mentions: s.entities.mentions.filter((m) => !keys.includes(m.key as keyof Scope)) } };
     }));
   }, [morph]);
 

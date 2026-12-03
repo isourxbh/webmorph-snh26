@@ -148,7 +148,8 @@ const urgentKeep = (ws: PlannedWidget[]) => [ws[0], ws.slice(1).find((w) => w.ki
 
 /** Charts that read well at half width. */
 const PAIRABLE = new Set(['method_mix', 'region_breakdown', 'error_codes', 'top_merchants', 'volume_trend', 'failure_trend', 'revenue_breakdown',
-  'merchant_profile', 'merchant_activity', 'resolution', 'incident_timeline', 'related_events', 'gateway_status', 'settlement_mismatches', 'alerts_feed']);
+  'merchant_profile', 'merchant_activity', 'resolution', 'incident_timeline', 'related_events', 'gateway_status', 'settlement_mismatches', 'alerts_feed',
+  'dispute_workbench', 'dispute_queue', 'refund_review', 'refund_trend', 'merchant_trend', 'mismatch_trend']);
 
 /**
  * Bento pairing: consecutive full-width charts in a stage sit side by side instead of stacking
@@ -295,8 +296,8 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
       .sort((a, b) => b.score - a.score);
     const deviceCap = ctx.device === 'desktop' ? 5 : ctx.device === 'tablet' ? 3 : 0;
     let cap = learned.supportCap[intent] ?? deviceCap;
-    // Step view shows one short step at a time, so the rail stays short too.
-    if (stepView) cap = Math.min(cap, 3);
+    // (Step view no longer caps the rail at three: each step fills the screen, and the canvas trims the rail to
+    // the cards that fit beside it, the rest one click away.)
     if (ctx.device === 'mobile') cap = 0;
     if (ctx.a11y.largeText) cap = Math.max(0, cap - 1);
     if (urgency === 2) cap = 0; else if (urgency === 1) cap = Math.min(cap, 2);

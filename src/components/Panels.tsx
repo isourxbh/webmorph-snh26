@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Database } from '../data/types';
 import { ago, inr, pct, plural, timeOf, type Scope } from '../data/query';
 import { todayWindow } from '../data/generate';
@@ -18,6 +18,7 @@ export type Theme = 'dark' | 'light';
 export type Accent = 'amber' | 'emerald' | 'indigo';
 export const ACCENTS: [Accent, string][] = [['amber', 'Amber'], ['emerald', 'Emerald'], ['indigo', 'Indigo']];
 
+const DRAWER_KEY = 'webmorph.drawerWidth', DRAWER_W = 560, DRAWER_MIN = 380;
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
@@ -50,9 +51,35 @@ export function Drawer({ title, onClose, children }: { title: string; onClose: (
       requestAnimationFrame(() => { if (!ref.current?.isConnected && opener?.isConnected && !document.querySelector('.drawer')) opener.focus({ preventScroll: true }); });
     };
   }, [opener]);
+  // Drag the left edge (or use the arrow keys on it) to widen the panel; the width is kept for next time.
+  const [width, setWidth] = useState(() => Number(localStorage.getItem(DRAWER_KEY)) || DRAWER_W);
+  const fit = (w: number) => Math.round(Math.max(DRAWER_MIN, Math.min(window.innerWidth - 48, w)));
+  const resize = (w: number) => { const v = fit(w); setWidth(v); localStorage.setItem(DRAWER_KEY, String(v)); };
+  const drag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    document.body.classList.add('resizing');
+    const move = (ev: PointerEvent) => resize(window.innerWidth - ev.clientX);
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); document.body.classList.remove('resizing'); };
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  };
+  const shown = fit(width);
   return (
     <div className="drawer-backdrop" onClick={onClose}>
-      <aside ref={ref} className="drawer" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}>
+      <aside ref={ref} className="drawer" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}
+        style={{ '--drawer-w': `${shown}px` } as CSSProperties}>
+        <div className="drawer-resize" role="separator" aria-orientation="vertical" aria-label="Panel width" tabIndex={0} title="Drag to resize · double-click to reset"
+          aria-valuemin={DRAWER_MIN} aria-valuemax={Math.max(DRAWER_MIN, window.innerWidth - 48)} aria-valuenow={shown}
+          onPointerDown={drag} onDoubleClick={() => resize(DRAWER_W)}
+          onKeyDown={(e) => {
+            const step = e.shiftKey ? 120 : 40;
+            if (e.key === 'ArrowLeft') { e.preventDefault(); resize(shown + step); }
+            else if (e.key === 'ArrowRight') { e.preventDefault(); resize(shown - step); }
+            else if (e.key === 'Home') { e.preventDefault(); resize(DRAWER_W); }
+            else if (e.key === 'End') { e.preventDefault(); resize(window.innerWidth); }
+          }} />
         <header className="drawer-head"><h2>{title}</h2><button className="icon-btn" onClick={onClose} aria-label="Close" autoFocus><Icon name="x" /></button></header>
         <div className="drawer-body">{children}</div>
       </aside>
@@ -130,7 +157,7 @@ export function ExplainPanel({ result, plan, ctx, entities, onClose }: { result:
       <details className="explain-more">
         <summary>Every widget's score · {placed.length}</summary>
         <TableWrap>
-          <table className="small">
+          <table className="small score-table">
             <thead><tr><th>Widget</th><th>Where</th><th>Score</th><th>Biggest reasons</th></tr></thead>
             <tbody>
               {placed.map(([where, w]) => (

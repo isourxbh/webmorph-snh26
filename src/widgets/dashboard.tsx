@@ -7,7 +7,7 @@ import { DataTable, DonutChart, Empty, Kpi, LineChart, Pill, RadialGauge, RowFil
 import { OTHER, seriesColor, severityColor } from './palette';
 import { extraRows, useGrow } from './space';
 import {
-  DAY, LATENCY_SLO, SUCCESS_TARGET, StatusPill, change, previousWindow, segRows, seriesOf, statusTone, useRootCause, useScoped, useSeries, type W,
+  DAY, LATENCY_SLO, SUCCESS_TARGET, StatusPill, change, previousWindow, segRows, seriesOf, smoothRate, statusTone, useRootCause, useScoped, useSeries, type W,
 } from './shared';
 
 /** Hatched bar against the previous period: fills to cur/prev, with a marker where the previous period ended. */
@@ -114,11 +114,6 @@ export const regionBreakdown: W = ({ db, scope, variant }) => {
 };
 
 /** Success rate per bucket over a 3-bucket window, so a quiet hour with one failure doesn't read as an outage. */
-const smoothRate = (buckets: { count: number; failed: number }[]) => buckets.map((_, i) => {
-  const w = buckets.slice(Math.max(0, i - 2), i + 1);
-  const n = w.reduce((a, b) => a + b.count, 0), f = w.reduce((a, b) => a + b.failed, 0);
-  return n ? 1 - f / n : 1;
-});
 
 /**
  * One tile per gateway, identical structure so the same numbers line up: name and status, success gauge,

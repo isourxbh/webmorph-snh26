@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Database, Receipt, ReceiptKind, Transaction } from '../data/types';
 import { applyScope, dateOf, inr, inrExact, pct, rateText, series, timeOf, type Scope, type Summary } from '../data/query';
 import { todayWindow } from '../data/generate';
@@ -90,6 +90,25 @@ export function seriesOf(db: Database, scope: Scope) {
 }
 export const useSeries = (db: Database, scope: Scope) => useMemo(() => seriesOf(db, scope), [db, scope]);
 
+/** Success rate per bucket over a rolling three-bucket window, so a quiet hour with one failure doesn't read as a crash. */
+export const smoothRate = (buckets: { count: number; failed: number }[]) => buckets.map((_, i) => {
+  const w = buckets.slice(Math.max(0, i - 2), i + 1);
+  const n = w.reduce((a, b) => a + b.count, 0), f = w.reduce((a, b) => a + b.failed, 0);
+  return n ? 1 - f / n : 1;
+});
+
+/**
+ * The dispute the evidence workbench is working on, shared with the "Due next" list beside it, so picking a
+ * case in the list opens it in the workbench. `benches` counts mounted workbenches (none: the list opens the record).
+ */
+const picked = { id: undefined as string | undefined, subs: new Set<() => void>(), benches: 0 };
+const subscribePick = (cb: () => void) => { picked.subs.add(cb); return () => { picked.subs.delete(cb); }; };
+export function useDisputePick() {
+  const id = useSyncExternalStore(subscribePick, () => picked.id, () => undefined);
+  return [id, (next: string) => { picked.id = next; picked.subs.forEach((f) => f()); }] as const;
+}
+export const disputeBench = { mount: () => { picked.benches++; return () => { picked.benches--; }; }, present: () => picked.benches > 0 };
+
 /** Shared root-cause computation for the investigate workflow (one analysis per data snapshot and scope). */
 const rcCache = new WeakMap<Database, Map<string, ReturnType<typeof computeRootCause>>>();
 
@@ -123,13 +142,21 @@ export const statusTone: Record<string, Tone> = {
 };
 export const StatusPill = ({ s }: { s: string }) => <Pill tone={statusTone[s] ?? 'neutral'}>{s}</Pill>;
 
+/** CSV text with a byte-order mark and CRLF rows, so Excel opens ₹ and names as UTF-8 (Sheets and Numbers ignore the mark). */
+export function csvText(rows: (string | number)[][]) {
+  return '\uFEFF' + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n') + '\r\n';
+}
+
 export function downloadCsv(name: string, rows: (string | number)[][]) {
-  const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  a.href = URL.createObjectURL(new Blob([csvText(rows)], { type: 'text/csv;charset=utf-8' }));
   a.download = name;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(a.href);
+  a.remove();
+  // Revoking in the same tick can cancel the download in Firefox and Safari.
+  const url = a.href;
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 /** Where an action runs: the scope key its receipt is filed under, and the scope in words. */
@@ -142,7 +169,8 @@ export const latestReceipt = (db: Database, kind: ReceiptKind, key: string) => d
 export const NARROWING: (keyof Scope)[] = ['methods', 'regions', 'gateways', 'banks', 'merchants', 'minAmount', 'maxAmount'];
 export const activeFilters = (scope: Scope) => NARROWING.filter((k) => scope[k] !== undefined && (!Array.isArray(scope[k]) || (scope[k] as unknown[]).length));
 export const filterText = (scope: Scope) => activeFilters(scope).map((k) => Array.isArray(scope[k]) ? (scope[k] as string[]).join(' / ') : k === 'minAmount' ? `≥ ${inr(scope.minAmount!)}` : `≤ ${inr(scope.maxAmount!)}`).join(', ');
-export const TIME_KEYS: (keyof Scope)[] = ['from', 'to', 'timeLabel', 'live', 'rolling'];
+/** Everything that sets the time window (`day` is a settlement day, e.g. "yesterday's settlements"). */
+export const TIME_KEYS: (keyof Scope)[] = ['from', 'to', 'timeLabel', 'live', 'rolling', 'day'];
 
 /** A compact empty state that says what your filters hid and offers to widen them, instead of a big blank card. */
 export function FilteredEmpty({ what, outside, scope, widen, keys }: { what: string; outside: ReactNode; scope: Scope; widen: WidgetProps['widen']; keys?: (keyof Scope)[] }) {

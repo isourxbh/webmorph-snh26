@@ -152,7 +152,6 @@ export const comparison: W = ({ db, scope, entities, variant, goIntent }) => {
   const best = (f: (s: (typeof r.rows)[0]['s']) => number, hi = true) => (withData.length ? withData.reduce((a, b) => ((f(b.s) > f(a.s)) === hi ? b : a)).v : undefined);
   const bestVol = best((s) => s.volume), bestLat = best((s) => s.avgLatency, false);
   const mark = (v: string, w?: string) => (v === w ? <Icon name="star" size={12} className="inline-icon tone-accent" label="best" /> : null);
-  const settledText = (n: number) => `${n.toLocaleString('en-IN')} settled`;
   const headline = r.leader && r.runner
     ? <>{r.leader.v} leads {r.runner.v} by <span className="num">{r.gap!.pts.toFixed(1)}</span> percentage points</>
     : r.leader ? <>Only {r.leader.v} has settled payments here</> : <>No settled payments to compare</>;
@@ -161,9 +160,6 @@ export const comparison: W = ({ db, scope, entities, variant, goIntent }) => {
       <div className="compare-answer">
         <div className="eyebrow muted">Success rate{r.kept ? ` · ${r.kept}` : ''}</div>
         <div className="compare-headline">{headline}</div>
-        {r.leader && r.runner && (
-          <div className="compare-sub muted num">{rateText(r.leader.s.successRate)} vs {rateText(r.runner.s.successRate)} · {r.leader.s.settled.toLocaleString('en-IN')} vs {settledText(r.runner.s.settled)} payments</div>
-        )}
         {r.gap && (
           <div className={`compare-verdict ${r.gap.significant ? 'real' : 'noise'}`}>
             <Icon name={r.gap.significant ? 'check' : 'info'} size={13} />
@@ -237,13 +233,13 @@ export const revenueSummary: W = ({ db, scope }) => {
   const cur = summarize(useScoped(db, scope));
   const prev = previousWindow(db, scope);
   const p = prev && summarize(prev);
-  const paid = cur.count - cur.failed;
+  const paid = cur.count - cur.failed, prevPaid = p ? p.count - p.failed : 0;
   return (
     <KpiRow>
       <Kpi label="Net revenue" value={inr(cur.revenue)} delta={change(cur.revenue, p?.revenue)} />
       <Kpi label="Payment volume" value={inr(cur.volume)} delta={change(cur.volume, p?.volume)} />
       <Kpi label="Payments" value={cur.count.toLocaleString('en-IN')} delta={change(cur.count, p?.count)} />
-      <Kpi label="Avg ticket" value={inr(paid ? cur.revenue / paid : 0)} />
+      <Kpi label="Avg ticket" value={inr(paid ? cur.revenue / paid : 0)} delta={change(paid ? cur.revenue / paid : null, prevPaid ? p!.revenue / prevPaid : null)} />
     </KpiRow>
   );
 };

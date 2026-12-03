@@ -386,8 +386,8 @@ export function VerticalBarChart({ items, title, valueHeader = 'Value', text, he
         {items.map((i) => {
           const h = Math.max(1.5, (i.value / max) * 100);
           return (
-            <div key={i.key} className={`vbar-col ${hover ? (hover.key === i.key ? 'on' : 'dim') : ''}`} tabIndex={0}
-              aria-label={`${i.label}: ${i.display}`} onPointerEnter={(e) => show(i.key, e.currentTarget)} onFocus={(e) => show(i.key, e.currentTarget)} onBlur={() => setHover(null)}>
+            <div key={i.key} className={`vbar-col ${hover ? (hover.key === i.key ? 'on' : 'dim') : ''}`} tabIndex={0} role="img"
+              aria-label={`${i.head ?? i.label}: ${i.display || `no ${valueHeader.toLowerCase()}`}`} onPointerEnter={(e) => show(i.key, e.currentTarget)} onFocus={(e) => show(i.key, e.currentTarget)} onBlur={() => setHover(null)}>
               <span className="vbar-value num" style={{ bottom: `calc(${h}% + 5px)` }}>{i.display}</span>
               <span className="vbar-bar" style={{ height: `${h}%`, background: i.color }} />
             </div>
@@ -515,4 +515,29 @@ export function Pill({ tone = 'neutral', children }: { tone?: Tone; children: Re
 
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty">{children}</div>;
+}
+
+// ---------------------------------------------------------------- trend rows (small multiples)
+
+export interface TrendRowItem { key: string; name: ReactNode; values: number[]; label: string; value: ReactNode; sub?: ReactNode; bad?: boolean }
+
+/**
+ * Small multiples: one line per segment on one shared scale, so heights compare; name left, reading right.
+ * The lines get taller when the step has spare height, so a short step fills with the same chart, not padding.
+ */
+export function TrendRows({ rows, domain, axis }: { rows: TrendRowItem[]; domain: [number, number]; /** first label, scale, last label */ axis?: [string, string, string] }) {
+  const grow = useGrow();
+  const h = Math.min(180, 44 + Math.floor(grow / Math.max(1, rows.length)));
+  return (
+    <ul className="trend-rows" data-grow style={{ '--spark-h': `${h}px` } as CSSProperties}>
+      {rows.map((r) => (
+        <li key={r.key} className="trend-row">
+          <span className="trend-name">{r.name}</span>
+          <Sparkline always values={r.values} domain={domain} label={r.label} color={r.bad ? 'var(--bad)' : 'var(--t3)'} />
+          <span className="trend-now"><strong className={`num ${r.bad ? 'tone-bad' : ''}`}>{r.value}</strong>{r.sub && <span className="muted small num">{r.sub}</span>}</span>
+        </li>
+      ))}
+      {axis && <li className="trend-row trend-axis small muted" aria-hidden><span /><span className="trend-ends num"><span>{axis[0]}</span><span>{axis[1]}</span><span>{axis[2]}</span></span><span /></li>}
+    </ul>
+  );
 }

@@ -72,6 +72,23 @@ export const CATALOG: WidgetMeta[] = [
   W('risk_summary', 'Risk summary', 'kpi', ['fraud', 'risk'], 0.4),
   W('revenue_summary', 'Revenue summary', 'kpi', ['revenue', 'volume'], 0.4),
   W('merchant_activity', 'Latest activity', 'table', ['merchants', 'transactions'], 0.4, { sub: 'Most recent payments' }),
+  // ---- context for the final, action steps ----
+  W('dispute_queue', 'Due next', 'timeline', ['disputes'], 0.4, { sub: 'Open cases, soonest deadline first' }),
+  W('card_success_trend', 'Card success by gateway', 'chart', ['gateway', 'routing'], 0.4, { sub: 'Card payments that succeeded, per gateway', timed: true }),
+  W('customer_payments', 'Payments by these customers', 'table', ['fraud'], 0.4, { sub: 'Every payment by the customers under review', timed: true }),
+  W('settlement_recap', 'Settlement recap', 'status', ['settlements'], 0.4, { sub: 'Every batch in the period, by gateway and day', timed: true }),
+  // ---- each short step's own picture of its question (fills the step instead of showing the next one) ----
+  W('compare_trend', 'Success rate over time', 'chart', ['compare'], 0.4, { sub: 'Each segment on one scale', timed: true }),
+  W('latency_trend', 'Auth latency by gateway', 'chart', ['gateway', 'latency'], 0.4, { sub: 'Average authorisation time, one scale', timed: true }),
+  W('recovery_trend', 'Recovery check', 'chart', ['failures', 'action'], 0.4, { sub: 'The affected segment against everything else', timed: true }),
+  W('settlement_trend', 'Settled per day', 'chart', ['settlements'], 0.4, { sub: 'Each gateway, every settled day on record' }),
+  W('merchant_trend', 'Top merchants over time', 'chart', ['merchants', 'revenue'], 0.4, { sub: 'Net revenue, one scale', timed: true }),
+  W('refund_trend', 'Refund requests', 'chart', ['refunds'], 0.4, { sub: 'Requests per day, every merchant' }),
+  W('dispute_calendar', 'Amount due by day', 'chart', ['disputes'], 0.4, { sub: 'Open disputes over the next two weeks' }),
+  W('risk_spread', 'Payments by risk score', 'chart', ['fraud', 'risk'], 0.4, { sub: 'Scores of 80 or more count as high risk', timed: true }),
+  W('risk_trend', 'High-risk payments over time', 'chart', ['fraud', 'risk'], 0.4, { sub: 'Payments scored 80 or more', timed: true }),
+  W('mismatch_trend', 'Shortfalls by gateway', 'chart', ['settlements'], 0.4, { sub: 'Short amount per day, reconciled ones included' }),
+  W('dispute_reasons', 'By reason', 'table', ['disputes'], 0.4, { sub: 'Open cases, results so far and the evidence that wins' }),
 ];
 
 export const META: Record<string, WidgetMeta> = Object.fromEntries(CATALOG.map((w) => [w.id, w]));

@@ -45,6 +45,8 @@ export interface Settlement {
   settled: number;
   txCount: number;
   status: 'matched' | 'mismatch' | 'pending';
+  /** The shortfall a reconciliation recovered (the batch is matched afterwards, but its history keeps the gap). */
+  recovered?: number;
 }
 
 export interface Dispute {

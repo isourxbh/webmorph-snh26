@@ -268,11 +268,13 @@ describe('layout planner', () => {
     expect(p.pinned.map((w) => [w.id, w.span])).toEqual([['kpi_risk', 1], ['top_merchants', 2]]);
   });
 
-  it('balances sparse steps: merchant profile pairs with latest activity; step view caps the rail at 3', () => {
+  it('balances sparse steps: merchant profile pairs with latest activity; the rail gets the same ranked list in both views', () => {
     const profile = plan('How is Saffron Kitchen doing?').stages[0].widgets;
     expect(profile.map((x) => [x.id, !!x.half])).toEqual([['merchant_profile', true], ['merchant_activity', true]]);
-    expect(plan("Investigate today's failed transactions").supporting.length).toBeLessThanOrEqual(3);
-    expect(plan("Investigate today's failed transactions", { stepView: 'all' }).supporting.length).toBeGreaterThan(3);
+    // Steps now fill the screen in step view too, so the rail is not cut to three up front (the canvas trims it to what fits).
+    const ids = (v: 'step' | 'all') => plan("Investigate today's failed transactions", { stepView: v }).supporting.map((w) => w.id);
+    expect(ids('step')).toEqual(ids('all'));
+    expect(ids('step').length).toBeGreaterThan(3);
   });
 
   it('every placed widget carries an explanation', () => {

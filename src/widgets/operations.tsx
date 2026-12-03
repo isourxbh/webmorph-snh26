@@ -1,14 +1,16 @@
-import { useState } from 'react';
-import { ago, dateOf, inr, pct, rateText, summarize, timeOf } from '../data/query';
+import { useEffect, useMemo, useState } from 'react';
+import { ago, applyScope, dateOf, inr, pct, plural, rateText, summarize, timeOf, type Scope } from '../data/query';
 import { api } from '../data/store';
 import { GATEWAYS } from '../data/generate';
 import {
-  decisionOf, isOpenDispute, refundBatch, scopedDisputes, scopedRefunds, settlementMismatches, suspiciousCustomers,
+  decisionOf, isOpenDispute, refundBatch, scopedDisputes, scopedRefunds, settlementMismatches, suspiciousCustomers, txById,
 } from '../data/scoped';
 import { BrandName, Icon } from '../components/Icons';
-import { BarList, DataTable, Empty, Kpi, KpiRow, Pill, TableWrap } from './primitives';
+import { BarList, DataTable, Empty, Kpi, KpiRow, Pill, Sparkline, TableWrap, TrendRows } from './primitives';
+import { extraRows, useGrow } from './space';
 import {
-  ActionPreview, DAY, FilteredEmpty, IdList, NARROWING, ReceiptCard, StatusPill, TIME_KEYS, actionScope, activeFilters, downloadCsv, latestReceipt, statusTone, useScoped, type W,
+  ActionPreview, DAY, FilteredEmpty, NARROWING, ReceiptCard, StatusPill, TIME_KEYS, actionScope, activeFilters, disputeBench, downloadCsv, latestReceipt,
+  seriesOf, smoothRate, statusTone, useDisputePick, useScoped, type W,
 } from './shared';
 
 // ---------- Settlements ----------
@@ -55,7 +57,7 @@ export const settlementMismatchesW: W = ({ db, scope, widen, openRecord }) => {
   );
 };
 
-export const closeout: W = ({ db, scope, openRecord }) => {
+export const closeout: W = ({ db, scope }) => {
   const at = actionScope(scope, { time: true, empty: 'All dates' });
   const m = settlementMismatches(db, scope);
   const batches = [...m.settled].sort((a, b) => b.date - a.date);
@@ -82,19 +84,71 @@ export const closeout: W = ({ db, scope, openRecord }) => {
         <Kpi label="Settled amount" value={inr(amount)} sub={onlyPending ? 'nothing settled yet' : m.short ? `${inr(m.short)} still short` : 'matches expected'} />
         <Kpi label="Export" value={signed ? 'Signed off' : onlyPending ? 'Not yet' : 'Ready'} sub={signed ? `${timeOf(signed.ts)} · ${signed.ids.length} batches` : onlyPending ? 'after the batches settle' : 'CSV of these batches only'} />
       </KpiRow>
-      <div className="split">
-        <div className="stack">
-          <ul className="checklist">{items.map((i) => <li key={i.label} className={i.ok ? 'ok' : ''}><Icon name={i.ok ? 'check' : 'circle'} size={14} /> {i.label}</li>)}</ul>
-          {signed ? <ReceiptCard r={signed} /> : <button className="btn self-start" disabled={m.mismatches.length > 0 || !batches.length} onClick={exportNow}>
-            {onlyPending ? 'Nothing settled to sign off yet' : m.mismatches.length ? `Resolve ${m.mismatches.length} mismatch${m.mismatches.length > 1 ? 'es' : ''} first` : `Export ${batches.length} batches & sign off`}
-          </button>}
-        </div>
-        <div>
-          <div className="eyebrow muted">{signed ? 'Exported' : onlyPending ? 'Pending' : 'Will export'}</div>
-          <DataTable maxRows={6} columns={['Batch', 'Date', 'Gateway', 'Settled', 'Status']} onRow={(i) => openRecord({ kind: 'settlement', id: (onlyPending ? m.pending : batches)[i].id })}
-            rowLabel={(i) => `Open batch ${(onlyPending ? m.pending : batches)[i].id}`}
-            rows={(onlyPending ? m.pending : batches).map((s) => [s.id, dateOf(s.date), <BrandName name={s.gateway} />, s.status === 'pending' ? '—' : inr(s.settled), <StatusPill s={s.status} />])} />
-        </div>
+      <div className="split closeout-act">
+        <ul className="checklist">{items.map((i) => <li key={i.label} className={i.ok ? 'ok' : ''}><Icon name={i.ok ? 'check' : 'circle'} size={14} /> {i.label}</li>)}</ul>
+        {signed ? <ReceiptCard r={signed} /> : <button className="btn self-start" disabled={m.mismatches.length > 0 || !batches.length} onClick={exportNow}>
+          {onlyPending ? 'Nothing settled to sign off yet' : m.mismatches.length ? `Resolve ${m.mismatches.length} mismatch${m.mismatches.length > 1 ? 'es' : ''} first` : `Export ${batches.length} batches & sign off`}
+        </button>}
+      </div>
+    </div>
+  );
+};
+
+/**
+ * Close-out recap: every batch in the period as one cell per gateway and day. The shape says the state (✓ matched,
+ * ! short, ✓ in a ring reconciled by you, clock pending); each cell opens its batch. Totals at the row end.
+ * It is also the list of what the sign-off exports, so the close-out card above needs no second batch table.
+ */
+export const settlementRecap: W = ({ db, scope, openRecord }) => {
+  const m = settlementMismatches(db, scope);
+  const grow = useGrow();
+  if (!m.batches.length) return <Empty>No settlement batches in {scope.timeLabel ?? 'this period'}.</Empty>;
+  const days = [...new Set(m.batches.map((s) => s.date))].sort((a, b) => a - b);
+  const gateways = [...new Set(m.batches.map((s) => s.gateway))].sort((a, b) => GATEWAYS.indexOf(a as never) - GATEWAYS.indexOf(b as never));
+  const byYou = new Set(db.receipts.filter((r) => r.kind === 'reconcile').flatMap((r) => r.ids));
+  const at = new Map(m.batches.map((s) => [`${s.gateway}|${s.date}`, s]));
+  const state = (s: (typeof m.batches)[0]) => (s.status === 'pending' ? 'pending' : s.status === 'mismatch' ? 'short' : byYou.has(s.id) ? 'reconciled' : 'matched');
+  const ICON = { pending: 'clock', short: 'alert', reconciled: 'check', matched: 'check' } as const;
+  const WORD = { pending: 'pending', short: 'short', reconciled: 'reconciled by you', matched: 'matched' } as const;
+  const shown = (['matched', 'reconciled', 'short', 'pending'] as const).filter((k) => m.batches.some((s) => state(s) === k));
+  // Each gateway's settled amount on every day on record: is this period in line with the usual before you sign off?
+  const history = [...new Set(db.settlements.filter((s) => s.status !== 'pending').map((s) => s.date))].sort((a, b) => a - b);
+  const line = (g: string) => history.map((d) => db.settlements.find((s) => s.gateway === g && s.date === d)?.settled ?? 0);
+  const top = Math.max(1, ...gateways.flatMap(line)) * 1.05;
+  // Spare height in a short step makes the rows (and their cells) larger rather than leaving a gap below.
+  const rowH = Math.min(132, 46 + Math.floor(grow / gateways.length));
+  return (
+    <div className="stack">
+      <TableWrap data-grow="" style={{ '--recap-row': `${rowH}px` } as React.CSSProperties}>
+        <table className="recap-grid">
+          <thead><tr><th scope="col">Gateway</th>{days.map((d) => <th key={d} scope="col" className="num">{dateOf(d)}</th>)}{history.length > 1 && <th scope="col" className="recap-history">Last {history.length} days</th>}<th scope="col" className="num">Expected</th><th scope="col" className="num">Settled</th><th scope="col" className="num">Short</th></tr></thead>
+          <tbody>
+            {gateways.map((g) => {
+              const mine = m.batches.filter((s) => s.gateway === g);
+              const short = mine.filter((s) => s.status === 'mismatch').reduce((a, s) => a + s.expected - s.settled, 0);
+              return (
+                <tr key={g}>
+                  <th scope="row"><BrandName name={g} size={18} /></th>
+                  {days.map((d) => {
+                    const s = at.get(`${g}|${d}`);
+                    if (!s) return <td key={d} className="muted">—</td>;
+                    const k = state(s);
+                    const label = `${s.id}, ${dateOf(s.date)}: ${WORD[k]}${k === 'short' ? ` ${inr(s.expected - s.settled)}` : ''}`;
+                    return <td key={d}><button type="button" className={`recap-cell s-${k}`} aria-label={label} title={label} onClick={() => openRecord({ kind: 'settlement', id: s.id })}><Icon name={ICON[k]} size={13} /></button></td>;
+                  })}
+                  {history.length > 1 && <td className="recap-history"><Sparkline always values={line(g)} domain={[0, top]} label={`${g}: settled per day over the last ${history.length} days`} /></td>}
+                  <td className="num">{inr(mine.reduce((a, s) => a + s.expected, 0))}</td>
+                  <td className="num">{inr(mine.reduce((a, s) => a + (s.status === 'pending' ? 0 : s.settled), 0))}</td>
+                  <td className={`num ${short ? 'tone-bad' : 'muted'}`}>{short ? inr(short) : '—'}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </TableWrap>
+      {/* The legend explains the shapes; the counts are in the close-out figures above. */}
+      <div className="recap-legend small muted">
+        {shown.map((k) => <span key={k}><span className={`recap-cell s-${k}`} aria-hidden><Icon name={ICON[k]} size={11} /></span> {WORD[k]}</span>)}
       </div>
     </div>
   );
@@ -102,9 +156,9 @@ export const closeout: W = ({ db, scope, openRecord }) => {
 
 // ---------- Refunds ----------
 
-export const refundReview: W = ({ db, scope, completeStage, openRecord }) => {
+export const refundReview: W = ({ db, scope, openRecord }) => {
   const list = scopedRefunds(db, scope).filter((r) => r.status === 'pending' && r.flagged);
-  if (!list.length) return <div className="stack"><div className="callout tone-good"><Icon name="check" /> No flagged refunds left to verify{scope.merchants?.length ? ` for ${scope.merchants.join(', ')}` : ''}.</div><button className="btn sm self-start" onClick={() => completeStage('verify')}>Continue to bulk processing <Icon name="arrowRight" size={14} /></button></div>;
+  if (!list.length) return <div className="stack"><div className="callout tone-good"><Icon name="check" /> No flagged refunds left to verify{scope.merchants?.length ? ` for ${scope.merchants.join(', ')}` : ''}.</div></div>;
   return (
     <ul className="cards">
       {list.map((r) => {
@@ -149,30 +203,103 @@ export const disputeDeadlines: W = ({ db, scope }) => {
 };
 
 const DOCS = ['Invoice', 'Delivery proof', 'Customer messages', 'Refund policy'];
-export const disputeWorkbench: W = ({ db, scope }) => {
+/** The two documents that answer each chargeback reason best (what card networks ask for first). */
+/** The two documents that win most often, per dispute reason. */
+export const BEST: Record<string, [string, string]> = {
+  'Item not received': ['Delivery proof', 'Invoice'],
+  'Duplicate charge': ['Invoice', 'Customer messages'],
+  'Unrecognised transaction': ['Invoice', 'Delivery proof'],
+  'Product not as described': ['Customer messages', 'Refund policy'],
+  'Cancelled subscription': ['Refund policy', 'Customer messages'],
+};
+export const disputeWorkbench: W = ({ db, scope, openRecord }) => {
   const at = actionScope(scope, { empty: 'All merchants' });
   const open = scopedDisputes(db, scope).filter(isOpenDispute).sort((a, b) => a.dueTs - b.dueTs);
-  const [sel, setSel] = useState<string>();
+  const [sel, setSel] = useDisputePick();
+  useEffect(() => disputeBench.mount(), []);
   const d = open.find((x) => x.id === sel) ?? open[0];
   const last = latestReceipt(db, 'dispute', at.scopeKey);
   if (!d) return <div className="stack"><div className="callout tone-good"><Icon name="check" /> No disputes need a response in {at.scope}.</div>{last && <ReceiptCard r={last} />}</div>;
+  const t = txById(db).get(d.txId);
+  const days = (d.dueTs - db.now) / DAY;
+  const best = BEST[d.reason];
+  const docs = best ? [...best, ...DOCS.filter((x) => !best.includes(x))] : DOCS;
+  const history = db.disputes.filter((x) => x.merchant === d.merchant && x.id !== d.id).sort((a, b) => b.openedTs - a.openedTs);
+  const won = history.filter((x) => x.status === 'won').length, lost = history.filter((x) => x.status === 'lost').length;
   return (
-    <div className="split">
-      <div className="stack">
-        <label className="field">Dispute
-          <select value={d.id} onChange={(e) => setSel(e.target.value)}>
-            {open.map((x) => <option key={x.id} value={x.id}>{x.id} — {x.merchant} — {inr(x.amount)} — due {dateOf(x.dueTs)}</option>)}
-          </select>
-        </label>
-        <div className="muted small">Reason: {d.reason} · {inr(d.amount)} · due {dateOf(d.dueTs)}</div>
-        <div className="chips">{DOCS.map((doc) => (
+    <div className="stack">
+      <label className="field">Dispute
+        <select value={d.id} onChange={(e) => setSel(e.target.value)}>
+          {open.map((x) => <option key={x.id} value={x.id}>{x.id} — {x.merchant} — {inr(x.amount)} — due {dateOf(x.dueTs)}</option>)}
+        </select>
+      </label>
+      <dl className="case-facts">
+        <div><dt>Reason</dt><dd>{d.reason}</dd></div>
+        <div><dt>Amount</dt><dd className="num">{inr(d.amount)}</dd></div>
+        <div><dt>Due</dt><dd className={`num ${days < 3 ? 'tone-bad' : ''}`}>{dateOf(d.dueTs)} · {days <= 0 ? 'overdue' : `${days.toFixed(1)} days left`}</dd></div>
+        <div><dt>Payment</dt><dd>{t ? <button type="button" className="linkish num" onClick={() => openRecord({ kind: 'tx', id: t.id })}>{t.id}</button> : d.txId}{t ? <span className="muted"> · {t.method} · {t.bank} · <span style={{ whiteSpace: 'nowrap' }}>{dateOf(t.ts)}</span></span> : null}</dd></div>
+      </dl>
+      <div className="stack-sm">
+        <div className="eyebrow muted">Evidence · <span className="num">{d.evidence.length}</span> attached, 2 needed</div>
+        {best && <div className="small muted">Strongest for this reason: {best.join(' + ')}</div>}
+        <div className="chips">{docs.map((doc) => (
           <button key={doc} className={`chip ${d.evidence.includes(doc) ? 'on' : ''}`} aria-pressed={d.evidence.includes(doc)} onClick={() => api.attachEvidence(d.id, doc)}><Icon name={d.evidence.includes(doc) ? 'check' : 'plus'} size={12} /> {doc}</button>
         ))}</div>
-        <button className="btn self-start" disabled={d.evidence.length < 2} onClick={() => api.submitDispute(d.id, at)}>
-          {d.evidence.length < 2 ? 'Attach at least 2 documents' : `Submit response for ${d.id}`}
-        </button>
       </div>
-      {last ? <ReceiptCard r={last} /> : <div className="receipt placeholder"><div className="receipt-head muted"><Icon name="receipt" size={15} /> {open.length} open in {at.scope}</div><IdList ids={open.map((x) => x.id)} /></div>}
+      <button className="btn self-start" disabled={d.evidence.length < 2} onClick={() => api.submitDispute(d.id, at)}>
+        {d.evidence.length < 2 ? 'Attach at least 2 documents' : `Submit response for ${d.id}`}
+      </button>
+      {last && <ReceiptCard r={last} />}
+      <div className="stack-sm">
+        <div className="eyebrow muted">Earlier at {d.merchant}{won + lost ? <> · <span className="num">{won} won · {lost} lost</span></> : null}</div>
+        {history.length
+          ? <ul className="history-list">{history.slice(0, 4).map((x) => (
+              <li key={x.id}><button type="button" className="linkish num" onClick={() => openRecord({ kind: 'dispute', id: x.id })}>{x.id}</button><span className="muted">{x.reason}</span><span className="num">{inr(x.amount)}</span><StatusPill s={x.status} /></li>
+            ))}</ul>
+          : <p className="small muted">No other disputes at {d.merchant}.</p>}
+      </div>
+    </div>
+  );
+};
+
+/** Open cases, soonest deadline first, beside the workbench: picking one opens it there. */
+export const disputeQueue: W = ({ db, scope, openRecord }) => {
+  const open = scopedDisputes(db, scope).filter(isOpenDispute).sort((a, b) => a.dueTs - b.dueTs);
+  const [sel, setSel] = useDisputePick();
+  const [all, setAll] = useState(false);
+  const grow = useGrow();
+  if (!open.length) return <Empty>Nothing waiting for a response.</Empty>;
+  const current = open.find((x) => x.id === sel) ?? open[0];
+  // As many rows as sit beside the workbench (more if the step has room), then Show all; the picked case always shows.
+  const cap = 6 + extraRows(grow, 46);
+  const shown = all ? open : [...open.slice(0, cap), ...(open.indexOf(current) >= cap ? [current] : [])];
+  return (
+    <div {...(open.length > cap ? { 'data-grow': '' } : {})}>
+      <ul className="due-list">
+        {shown.map((x) => {
+          const days = (x.dueTs - db.now) / DAY;
+          const tone = days < 3 ? 'bad' : days < 7 ? 'warn' : 'accent';
+          const ready = x.evidence.length >= 2;
+          return (
+            <li key={x.id}>
+              <button type="button" className={`due-row ${x.id === current.id ? 'on' : ''}`} aria-pressed={x.id === current.id}
+                aria-label={`${x.id}, ${x.merchant}, ${inr(x.amount)}, ${days <= 0 ? 'overdue' : `${days.toFixed(1)} days left`}, ${ready ? 'ready to submit' : `${x.evidence.length} of 2 documents`}`}
+                onClick={() => (disputeBench.present() ? setSel(x.id) : openRecord({ kind: 'dispute', id: x.id }))}>
+                <span className="due-id"><strong className="num">{x.id}</strong> <span className="muted">{x.merchant}</span></span>
+                <span className="num due-amount">{inr(x.amount)}</span>
+                <span className={`num small due-days ${tone === 'bad' ? 'tone-bad' : 'muted'}`}>{days <= 0 ? 'Overdue' : `${days.toFixed(1)} days`}</span>
+                <span className="small due-docs">{ready ? <><Icon name="check" size={12} /> Ready</> : <span className="muted num">{x.evidence.length}/2 docs</span>}</span>
+                <span className="due-bar" aria-hidden><span className={`bar-fill tone-${tone}`} style={{ width: `${Math.max(4, Math.min(100, (1 - days / 14) * 100))}%` }} /></span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {open.length > cap && (
+        <button type="button" className="table-more" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? 'Show less' : `Show all (+${open.length - shown.length} more)`} <Icon name={all ? 'caretUp' : 'caretDown'} size={12} />
+        </button>
+      )}
     </div>
   );
 };
@@ -240,9 +367,45 @@ export const fraudActions: W = ({ db, scope, widen, openRecord }) => {
       <aside className="decision-log" aria-label="Decision log">
         <div className="eyebrow muted">Decisions · <span className="num">{decided.length} of {list.length}</span></div>
         {log.length ? <ul className="cards">{log.map((r) => <li key={r.id} className="card-item small"><span><strong>{r.detail}</strong> · <span className="num">{timeOf(r.ts)}</span></span><span className="muted">{r.scope} · <code>{r.id}</code></span></li>)}</ul>
-          : <p className="small muted">No decisions yet.</p>}
+          : <Stakes list={list.filter((c) => !decisionOf(db, c.customer))} />}
         {decided.length === list.length && <div className="callout tone-good"><Icon name="check" /> All suspicious customers reviewed.</div>}
       </aside>
+    </div>
+  );
+};
+
+/** Before the first decision: what already went through, and what each button does. */
+function Stakes({ list }: { list: ReturnType<typeof suspiciousCustomers> }) {
+  const ok = list.flatMap((c) => c.list.filter((t) => t.status === 'success'));
+  return (
+    <div className="decision-stakes">
+      <div><div className="kpi-value num">{inr(ok.reduce((a, t) => a + t.amount, 0))}</div>
+        <p className="small muted">went through on {ok.length} of these attempts</p></div>
+      <dl>
+        <dt>Block</dt><dd>adds them to the risk denylist</dd>
+        <dt>Allow</dt><dd>marks them legitimate</dd>
+      </dl>
+    </div>
+  );
+}
+
+/** Every payment in the window by the customers under review — the record behind each Block / Allow. */
+export const customerPayments: W = ({ db, scope, openRecord }) => {
+  const people = suspiciousCustomers(db, scope).map((c) => c.customer);
+  if (!people.length) return <Empty>No customers under review.</Empty>;
+  const who = new Set(people);
+  const list = applyScope(db.transactions, { ...scope, minAmount: undefined, maxAmount: undefined }, { ignoreStatus: true })
+    .filter((t) => who.has(t.customerId)).sort((a, b) => b.ts - a.ts);
+  // (The decision card beside it already sums these up: attempts, failures, banks, merchant.)
+  return (
+    <div className="stack">
+      <DataTable maxRows={8} columns={['Time', 'Customer', 'Merchant', 'Amount', 'Bank', 'Risk', 'Status']}
+        onRow={(i) => openRecord({ kind: 'tx', id: list[i].id })} rowLabel={(i) => `Open payment ${list[i].id}`}
+        rows={list.map((t) => {
+          const d = decisionOf(db, t.customerId);
+          return [`${dateOf(t.ts)} ${timeOf(t.ts)}`, <>{t.customerId}{d && <> <StatusPill s={d} /></>}</>, <BrandName name={t.merchant} />, inr(t.amount), t.bank,
+            <span className={t.riskScore >= 80 ? 'tone-bad num' : 'num'}>{t.riskScore}</span>, <StatusPill s={t.status} />];
+        })} />
     </div>
   );
 };
@@ -281,6 +444,41 @@ export const routingControl: W = ({ db, scope }) => {
         <button className="btn ghost sm" onClick={() => api.restoreRouting()}>Restore default routing</button>
         <span className="muted small">Card success and payments: {scope.timeLabel ?? 'all time'}.</span>
       </div>
+    </div>
+  );
+};
+
+/**
+ * Card success per gateway over the window (same scale for all three), with what happened after the last routing
+ * change — the evidence for a failover and for undoing it.
+ */
+export const cardSuccessTrend: W = ({ db, scope }) => {
+  const card = useMemo<Scope>(() => ({ ...scope, gateways: undefined, methods: ['Card'] }), [scope]);
+  const rows = db.gateways.map((g) => ({ g, rate: smoothRate(seriesOf(db, { ...card, gateways: [g.name] }).s) }));
+  const lo = Math.min(0.8, ...rows.flatMap((r) => r.rate)) - 0.02;
+  const tx = useScoped(db, card);
+  // The latest routing change you made (a failover or a restore), and how card payments have done since.
+  const moved = db.events.find((e) => e.kind === 'action' && /^(Rerouted card traffic|Restored)/.test(e.title));
+  const since = moved ? applyScope(db.transactions, { methods: ['Card'], from: moved.ts, to: db.now }, { ignoreStatus: true }) : [];
+  const after = summarize(since);
+  const { labels } = seriesOf(db, card);
+  return (
+    <div className="stack">
+      <TrendRows domain={[lo, 1]} axis={[labels[0], `${Math.round(lo * 100)}–100 %`, labels[labels.length - 1]]} rows={rows.map(({ g, rate }) => {
+        const s = summarize(tx.filter((t) => t.gateway === g.name));
+        return {
+          key: g.name, name: <><BrandName name={g.name} size={18} /><StatusPill s={g.status} /></>, values: rate, bad: statusTone[g.status] !== 'good',
+          label: `${g.name}: card success over ${scope.timeLabel ?? 'the period'}, now ${rateText(s.successRate)}`,
+          value: rateText(s.successRate), sub: `${pct(g.routingShare, 0)} of card traffic`,
+        };
+      })} />
+      <p className="small muted">
+        {moved
+          ? <>{moved.title.replace(/^Rerouted card traffic/, 'Card traffic moved')} at <span className="num">{timeOf(moved.ts)}</span>. {since.length
+            ? <>Card success since then: <strong className="num">{rateText(after.successRate)}</strong> over {plural(since.length, 'payment')}.</>
+            : 'No card payments since then yet.'}</>
+          : <>Card payments only. No routing change yet.</>}
+      </p>
     </div>
   );
 };
