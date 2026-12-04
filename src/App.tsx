@@ -102,6 +102,12 @@ export default function App() {
   const [panel, setPanel] = useState<'none' | 'explain' | 'context' | 'tray' | 'workspaces'>('none');
   /** Record drill-down: a stack, so related records open in place and Back returns. */
   const [records, setRecords] = useState<RecordRef[]>([]);
+  /**
+   * A task opened from a record drawer ("Open Verde Grocers health" on a refund's payment) remembers where it came
+   * from: the task, its step and the drawer stack. Back returns to all three. It applies only while that task is on
+   * screen; navigating anywhere else makes it stale.
+   */
+  const [cameFrom, setCameFrom] = useState<{ session: Session; records: RecordRef[]; to: { intent: IntentId; query: string } } | null>(null);
   const [workspaces, setWorkspaces] = useState<SavedWorkspace[]>(loadWorkspaces);
   const [wsError, setWsError] = useState<string>();
   /** When a saved workspace is open, the time its data was saved (live data stays paused so figures match). */
@@ -376,6 +382,20 @@ export default function App() {
   }, [session.intent, session.simId, session.completed, db.simId, derived]);
 
   const openRecord = useCallback((r: RecordRef) => setRecords((st) => [...st, r]), []);
+  const goFromRecord = (intent: IntentId, query: string) => {
+    setCameFrom({ session, records, to: { intent, query } });
+    goIntent(intent, query);
+  };
+  const backTo = cameFrom && cameFrom.to.intent === session.intent && cameFrom.to.query === session.query && cameFrom.session.simId === db.simId ? cameFrom : null;
+  const goBack = () => {
+    if (!backTo) return;
+    const { session: was, records: stack } = backTo;
+    setCameFrom(null);
+    syncCommand(was.query);
+    morph(() => { setSession(was); setClarify(null); setLayoutRated(0); });
+    setRecords(stack);
+    setAnnounce(`Back to ${INTENTS[was.intent].label}.`);
+  };
   const widgetProps = { db, scope: plan.scope, intent: session.intent, entities: session.entities, refine, completeStage, goIntent, widen, openRecord };
 
   /** Restart demo (simulation controls): a fresh Kestrel incident; progress, receipts and decisions are cleared. */
@@ -506,6 +526,7 @@ export default function App() {
 
       <ContextBar plan={plan} entities={session.entities} confidence={session.result?.intent === session.intent ? session.result.confidence : session.query ? -1 : null}
         notices={notices} onRemoveMention={removeMention} onExplain={() => setPanel('explain')} onHome={() => goIntent('overview', '')}
+        back={backTo ? { label: INTENTS[backTo.session.intent].label, record: backTo.records[backTo.records.length - 1]?.id, onBack: goBack } : undefined}
         onRate={rateCurrentLayout} rated={layoutRated} onSave={plan.navigation === 'stepper-top' ? undefined : openWorkspaces} />
 
       {plan.navigation === 'stepper-top' && <WorkflowNav plan={plan} activeStage={activeStage} completed={completed} setStage={plan.oneStageAtATime ? goStage : jumpTo}
@@ -535,7 +556,7 @@ export default function App() {
       {panel === 'workspaces' && <WorkspacesPanel items={workspaces} error={wsError} onClose={() => setPanel('none')} onSave={saveWorkspace} onOpen={openWorkspace} onDelete={deleteWorkspace}
         defaultName={workspaceName} />}
       {records.length > 0 && <RecordPanel db={db} stack={records} open={openRecord} back={() => setRecords((st) => st.slice(0, -1))} onClose={() => setRecords([])}
-        goIntent={(i, q) => goIntent(i, q)} />}
+        goIntent={goFromRecord} />}
       {panel === 'tray' && <TrayPanel plan={plan} onClose={() => setPanel('none')} onRestore={(id) => morph(() => setLearned((l) => {
         const unhidden = setHidden(l, session.intent, id, false);
         return (unhidden.pinned[session.intent] ?? []).includes(id) ? unhidden : togglePin(unhidden, session.intent, id);

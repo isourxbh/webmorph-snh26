@@ -351,9 +351,11 @@ export function ClarifyCard({ query, result, onPick, onDismiss, reason, merchant
  * The task header: what you're doing (24 px title), its scope (removable chips), and the layout controls.
  * Together with the step bar right below it, this is one compact header.
  */
-export function ContextBar({ plan, entities, confidence, notices = [], onRemoveMention, onExplain, onHome, onRate, rated, onSave }: {
+export function ContextBar({ plan, entities, confidence, notices = [], onRemoveMention, onExplain, onHome, back, onRate, rated, onSave }: {
   plan: LayoutPlan; entities: Entities; confidence: number | null; notices?: string[];
   onRemoveMention: (i: number) => void; onExplain: () => void; onHome: () => void;
+  /** Opened from a record drawer: the arrow returns to that task and record instead of the overview (the logo still goes home). */
+  back?: { label: string; record?: string; onBack: () => void };
   onRate: (v: 1 | -1, reason?: 'cluttered' | 'missing' | 'wrong-task') => void; rated: 1 | -1 | 0;
   /** Left out when the workflow's sticky step bar carries Save: one Save per screen. */
   onSave?: () => void;
@@ -380,7 +382,9 @@ export function ContextBar({ plan, entities, confidence, notices = [], onRemoveM
         </div>
       </div>
       <div className="ctx-actions">
-        {plan.intent !== 'overview' && <button className="btn ghost sm" onClick={onHome} aria-label="Overview" title="Back to the overview"><Icon name="arrowLeft" size={14} /> <span className="hide-tab" aria-hidden>Overview</span></button>}
+        {back
+          ? <button className="btn ghost sm" onClick={back.onBack} aria-label={`Back to ${back.label}${back.record ? ` and ${back.record}` : ''}`} title={`Back to ${back.label}${back.record ? ` and ${back.record}` : ''}`}><Icon name="arrowLeft" size={14} /> <span className="hide-tab" aria-hidden>{back.label}</span></button>
+          : plan.intent !== 'overview' && <button className="btn ghost sm" onClick={onHome} aria-label="Overview" title="Back to the overview"><Icon name="arrowLeft" size={14} /> <span className="hide-tab" aria-hidden>Overview</span></button>}
         {onSave && <button className="btn ghost sm save-btn" onClick={onSave} aria-label="Save this view" title="Save this view"><Icon name="bookmark" size={14} /> <span className="hide-tab" aria-hidden>Save</span></button>}
         <button className="btn ghost sm" onClick={onExplain} aria-label="Why this layout?" title="Why this layout?"><Icon name="help" size={14} /> <span className="hide-tab" aria-hidden>Why this layout?</span></button>
         <span className="rate" role="group" aria-label="Rate this layout">
