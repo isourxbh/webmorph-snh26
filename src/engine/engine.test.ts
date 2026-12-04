@@ -7,7 +7,7 @@ import { emptyLearned, implicitIntent, learnCorrection, rateLayout, rateWidget, 
 import { matchRoot } from './text';
 import { repairQuery } from './spell';
 import { generateDatabase, startOfDay } from '../data/generate';
-import { applyScope, summarize } from '../data/query';
+import { applyScope, summarize, timeOf } from '../data/query';
 import type { OpsEvent, Transaction } from '../data/types';
 import { correlateEvents, describeCluster, detectOnset, findRootCauses, MIN_HISTORY } from './analysis';
 import { api, store } from '../data/store';
@@ -402,6 +402,13 @@ describe('root cause analysis on the demo data', () => {
     expect(onset).toBeDefined();
     const [first] = correlateEvents(db.events, onset, top, NOW);
     expect(first.event.title).toMatch(/Kestrel gateway v4.12/);
+  });
+});
+
+describe('clock times', () => {
+  it('are 24-hour whatever the locale, and never "24:05" after midnight', () => {
+    expect(timeOf(new Date(2026, 11, 4, 0, 5).getTime())).toBe('00:05');
+    expect(timeOf(new Date(2026, 11, 4, 15, 30).getTime())).toBe('15:30');
   });
 });
 

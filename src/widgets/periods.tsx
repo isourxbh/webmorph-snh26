@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { LOCALE, hasOutcome, inr, pct, rateText, series, timeOf, type Scope } from '../data/query';
+import { CLOCK, LOCALE, hasOutcome, inr, pct, rateText, series, timeOf, type Scope } from '../data/query';
 import { comparePeriods, periodDrivers, type Period, type PeriodComparison, type PeriodSide, type PeriodUnit } from '../data/periods';
 import type { CompareDim } from '../data/scoped';
 import type { Transaction } from '../data/types';
@@ -35,7 +35,7 @@ function filtersOf(s: Scope): string {
 function cutNote(c: PeriodComparison): string | undefined {
   const cut = [c.a, c.b].find((x) => x.cut), run = [c.a, c.b].find((x) => x.current);
   if (!cut || !run) return undefined;
-  const at = cut.period.unit === 'day' ? timeOf(cut.to) : new Date(cut.to).toLocaleString(LOCALE, { weekday: cut.period.unit === 'week' ? 'short' : undefined, day: cut.period.unit === 'week' ? undefined : 'numeric', month: cut.period.unit === 'week' ? undefined : 'short', hour: '2-digit', minute: '2-digit' });
+  const at = cut.period.unit === 'day' ? timeOf(cut.to) : new Date(cut.to).toLocaleString(LOCALE, { weekday: cut.period.unit === 'week' ? 'short' : undefined, day: cut.period.unit === 'week' ? undefined : 'numeric', month: cut.period.unit === 'week' ? undefined : 'short', ...CLOCK });
   return `${cut.label} is counted up to ${at}, the point ${lower(run.label)} has reached, so both cover the same ${cut.period.unit === 'day' ? 'hours' : 'span'}.`;
 }
 
