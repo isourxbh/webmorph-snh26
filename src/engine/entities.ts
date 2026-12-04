@@ -1,4 +1,5 @@
 import type { PaymentMethod, Region, TxStatus } from '../data/types';
+import { LOCALE } from '../data/query';
 import type { Scope } from '../data/query';
 import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS, startOfDay, todayWindow } from '../data/generate';
 import { levenshtein, matchRoot, normalise, tokenize } from './text';
@@ -152,7 +153,7 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
   if (/\b(last|previous|prior) calendar month\b/.test(t)) {
     const end = new Date(now); end.setDate(1); end.setHours(0, 0, 0, 0);
     const start = new Date(end); start.setMonth(start.getMonth() - 1);
-    return { from: start.getTime(), to: end.getTime() - 1, label: start.toLocaleDateString([], { month: 'long', year: 'numeric' }) };
+    return { from: start.getTime(), to: end.getTime() - 1, label: start.toLocaleDateString(LOCALE, { month: 'long', year: 'numeric' }) };
   }
   // "last 3 days", "past week", "previous quarter", "last year", "last couple of hours"…
   const m = t.match(/\b(?:last|past|previous|prior)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|ten|twelve|few|couple)\s+(?:of\s+)?)?(minute|min|hour|hr|day|week|fortnight|month|quarter|year)s?\b/);
@@ -191,8 +192,8 @@ const ORD = '(\\d{1,2})(?:st|nd|rd|th)?';
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const WEEKDAY_RE = '(sunday|monday|tuesday|wednesday|thursday|friday|saturday|(?<=\\b(?:on|since|last|this|from|between|to|till|until|and|before|after)\\s)(?:sun|mon|tues?|wed|thu(?:rs?)?|fri|sat))';
 const monthOf = (m: string) => ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(m.slice(0, 3));
-const dayLabel = (ts: number) => new Date(ts).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
-const shortDay = (ts: number) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' });
+const dayLabel = (ts: number) => new Date(ts).toLocaleDateString(LOCALE, { weekday: 'short', day: 'numeric', month: 'short' });
+const shortDay = (ts: number) => new Date(ts).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' });
 
 /** Start of the calendar day `d` of month `m` (0-based): this year, or last year when that date is still ahead. */
 function calendarDay(d: number, m: number, now: number, year?: number): number | 'future' | undefined {

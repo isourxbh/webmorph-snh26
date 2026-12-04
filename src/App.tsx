@@ -23,7 +23,7 @@ import { RecordPanel } from './components/RecordPanel';
 import { Icon, LogoMark } from './components/Icons';
 import { META } from './engine/catalog';
 import { dataStart, type RecordRef } from './widgets/registry';
-import { dateOf, timeOf } from './data/query';
+import { LOCALE, dateOf, timeOf } from './data/query';
 import type { Database } from './data/types';
 import { derivedCompletion } from './data/progress';
 import { scopeLabel } from './data/scoped';
@@ -74,7 +74,7 @@ const INVESTIGATE = "Investigate today's failed transactions";
 
 /** Plain-text handoff for a saved workspace: task, scope, progress, incident record, recent actions, notes. */
 function handoffText(name: string, notes: string, plan: LayoutPlan, completed: string[], db: Database) {
-  const lines = [`WebMorph handoff — ${name}`, `Saved ${new Date().toLocaleString()}`, `Task: ${plan.verb}`, `Scope: ${scopeLabel(plan.scope, { time: true, empty: 'everything' })}`];
+  const lines = [`WebMorph handoff — ${name}`, `Saved ${new Date().toLocaleString(LOCALE)}`, `Task: ${plan.verb}`, `Scope: ${scopeLabel(plan.scope, { time: true, empty: 'everything' })}`];
   if (plan.mode === 'workflow') lines.push(`Progress: ${plan.stages.map((s) => `${completed.includes(s.id) ? '✓' : '○'} ${s.label}`).join('  ')}`);
   const st = incidentStatus(db);
   if (st) {

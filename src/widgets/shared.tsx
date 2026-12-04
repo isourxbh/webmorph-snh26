@@ -1,6 +1,6 @@
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Database, Receipt, ReceiptKind, Transaction } from '../data/types';
-import { applyScope, dateOf, inr, inrExact, pct, rateText, series, timeOf, type Scope, type Summary } from '../data/query';
+import { LOCALE, applyScope, dateOf, inr, inrExact, pct, rateText, series, timeOf, type Scope, type Summary } from '../data/query';
 import { todayWindow } from '../data/generate';
 import { scopeKey, scopeLabel } from '../data/scoped';
 import type { ActionScope } from '../data/store';
@@ -74,7 +74,7 @@ function windowSeries(tx: Transaction[], scope: Scope, now: number, start = 0) {
   const buckets = Math.max(2, exact - Math.floor(exact) < 0.02 ? Math.floor(exact) : Math.ceil(exact));
   const s = series(tx, from, from + buckets * (hourly ? 3_600_000 : DAY), buckets);
   const size = hourly ? 3_600_000 : DAY;
-  const day = (t: number) => new Date(t).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+  const day = (t: number) => new Date(t).toLocaleDateString(LOCALE, { weekday: 'short', day: 'numeric', month: 'short' });
   // Exact bucket span for the hover tooltip, e.g. "Tue, 1 Dec · 14:00–15:00".
   const tips = s.map((b) => (hourly ? `${day(b.t)} · ${timeOf(b.t)}–${timeOf(Math.min(b.t + size, to))}` : day(b.t)));
   return { s, labels: s.map((b) => (hourly ? timeOf(b.t) : dateOf(b.t))), tips, hourly, from };

@@ -116,8 +116,10 @@ export const rateText = (n: number | null, d = 1) => (n === null ? '—' : pct(n
 /** "49% failing vs 3.3% normally", or "49% failing (no history to compare with)". */
 export const vsNormal = (failRate: number, baselineRate: number | null) =>
   `${(failRate * 100).toFixed(0)}% failing ${baselineRate === null ? '(no history to compare with)' : `vs ${(baselineRate * 100).toFixed(1)}% normally`}`;
-export const timeOf = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-export const dateOf = (ts: number) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' });
+/** One locale for every date and time, whatever the browser's: the console is Indian (₹, "4 Dec", "03:30 pm"). */
+export const LOCALE = 'en-IN';
+export const timeOf = (ts: number) => new Date(ts).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' });
+export const dateOf = (ts: number) => new Date(ts).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' });
 export function ago(ts: number, now: number) {
   const m = Math.round((now - ts) / 60_000);
   if (m < 1) return 'just now';

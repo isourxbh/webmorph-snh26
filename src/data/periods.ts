@@ -1,5 +1,5 @@
 import { startOfDay } from './generate';
-import { applyScope, dateOf, hasOutcome, summarize, timeOf, type Scope, type Summary } from './query';
+import { LOCALE, applyScope, dateOf, hasOutcome, summarize, timeOf, type Scope, type Summary } from './query';
 import type { CompareDim } from './scoped';
 import type { Database, Transaction } from './types';
 
@@ -36,9 +36,9 @@ export function periodLabel(p: Period, now: number): string {
   if (p.offset === 0 || p.offset === -1) return NAMES[p.unit][-p.offset];
   const s = new Date(periodStart(p, now));
   switch (p.unit) {
-    case 'day': return s.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+    case 'day': return s.toLocaleDateString(LOCALE, { weekday: 'short', day: 'numeric', month: 'short' });
     case 'week': return `Week of ${dateOf(s.getTime())}`;
-    case 'month': return s.toLocaleDateString([], { month: 'long', year: 'numeric' });
+    case 'month': return s.toLocaleDateString(LOCALE, { month: 'long', year: 'numeric' });
     case 'quarter': return `Q${Math.floor(s.getMonth() / 3) + 1} ${s.getFullYear()}`;
     case 'year': return String(s.getFullYear());
   }
@@ -121,7 +121,7 @@ export function pairScope(pair: [Period, Period], now: number): Pick<Scope, 'fro
 
 /** "Fri 4 Dec, 00:00–14:32", or "Mon 30 Nov 00:00 – Fri 4 Dec 14:32" across days. */
 export function rangeText(from: number, to: number): string {
-  const day = (ts: number) => new Date(ts).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+  const day = (ts: number) => new Date(ts).toLocaleDateString(LOCALE, { weekday: 'short', day: 'numeric', month: 'short' });
   return startOfDay(from) === startOfDay(to) ? `${day(from)}, ${timeOf(from)}–${timeOf(to)}` : `${day(from)} ${timeOf(from)} – ${day(to)} ${timeOf(to)}`;
 }
 

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { hasOutcome, inr, pct, rateText, series, timeOf, type Scope } from '../data/query';
+import { LOCALE, hasOutcome, inr, pct, rateText, series, timeOf, type Scope } from '../data/query';
 import { comparePeriods, periodDrivers, type Period, type PeriodComparison, type PeriodSide, type PeriodUnit } from '../data/periods';
 import type { CompareDim } from '../data/scoped';
 import type { Transaction } from '../data/types';
@@ -35,7 +35,7 @@ function filtersOf(s: Scope): string {
 function cutNote(c: PeriodComparison): string | undefined {
   const cut = [c.a, c.b].find((x) => x.cut), run = [c.a, c.b].find((x) => x.current);
   if (!cut || !run) return undefined;
-  const at = cut.period.unit === 'day' ? timeOf(cut.to) : new Date(cut.to).toLocaleString([], { weekday: cut.period.unit === 'week' ? 'short' : undefined, day: cut.period.unit === 'week' ? undefined : 'numeric', month: cut.period.unit === 'week' ? undefined : 'short', hour: '2-digit', minute: '2-digit' });
+  const at = cut.period.unit === 'day' ? timeOf(cut.to) : new Date(cut.to).toLocaleString(LOCALE, { weekday: cut.period.unit === 'week' ? 'short' : undefined, day: cut.period.unit === 'week' ? undefined : 'numeric', month: cut.period.unit === 'week' ? undefined : 'short', hour: '2-digit', minute: '2-digit' });
   return `${cut.label} is counted up to ${at}, the point ${lower(run.label)} has reached, so both cover the same ${cut.period.unit === 'day' ? 'hours' : 'span'}.`;
 }
 
@@ -79,7 +79,7 @@ export const periodCompare: W = ({ db, scope, entities, variant, openRecord }) =
             {Math.abs(diff) > ci ? <>A real change: larger than the ±{ci.toFixed(1)} pt margin at 95% confidence.</> : <>Within normal variation (±{ci.toFixed(1)} pts at 95%) — not a meaningful change yet.</>}
           </div>
         )}
-        {(note || c.dataFrom) && <p className="small muted period-note">{note}{note && c.dataFrom ? ' ' : ''}{c.dataFrom ? `Payments are on record from ${new Date(c.dataFrom).toLocaleDateString([], { day: 'numeric', month: 'short' })}.` : ''}</p>}
+        {(note || c.dataFrom) && <p className="small muted period-note">{note}{note && c.dataFrom ? ' ' : ''}{c.dataFrom ? `Payments are on record from ${new Date(c.dataFrom).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' })}.` : ''}</p>}
       </div>
       <div className="compare-tiles" style={{ '--n': 2 } as React.CSSProperties}>{tile(a, 'a')}{tile(b, 'b')}</div>
       {side ? <Behind side={side} compact={variant === 'compact'} openRecord={openRecord} onClose={() => setOpen(null)} />
@@ -119,7 +119,7 @@ function Behind({ side, compact, openRecord, onClose }: { side: PeriodSide; comp
     </div>
   );
 }
-const stamp = (ts: number, side: PeriodSide) => (side.period.unit === 'day' ? timeOf(ts) : `${new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${timeOf(ts)}`);
+const stamp = (ts: number, side: PeriodSide) => (side.period.unit === 'day' ? timeOf(ts) : `${new Date(ts).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' })}, ${timeOf(ts)}`);
 
 /** Bucket size for each kind of period: hours of a day, quarter-days of a week, days of a month… */
 const STEP: Record<PeriodUnit, number> = { day: HOUR, week: 6 * HOUR, month: 24 * HOUR, quarter: 7 * 24 * HOUR, year: 30 * 24 * HOUR };
@@ -145,7 +145,7 @@ export const periodTrend: W = ({ db, scope, entities }) => {
   const at = (i: number) => {
     const from = new Date(c.a.from + i * size), to = new Date(c.a.from + (i + 1) * size);
     if (unit === 'day') return `${timeOf(+from)}–${timeOf(+to)}`;
-    if (unit === 'week') return `${from.toLocaleDateString([], { weekday: 'short' })} ${timeOf(+from)}–${timeOf(+to)}`;
+    if (unit === 'week') return `${from.toLocaleDateString(LOCALE, { weekday: 'short' })} ${timeOf(+from)}–${timeOf(+to)}`;
     return `${unit === 'month' ? 'Day' : unit === 'quarter' ? 'Week' : 'Month'} ${i + 1}`;
   };
   const ticks = Array.from({ length: count }, (_, i) => at(i));

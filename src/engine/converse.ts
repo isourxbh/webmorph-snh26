@@ -1,4 +1,5 @@
 import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS } from '../data/generate';
+import { LOCALE } from '../data/query';
 import type { Scope } from '../data/query';
 import { AREA_BY_ID } from './catalog';
 import { detectIntent, type IntentResult } from './detect';
@@ -240,8 +241,8 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
       periods = undefined;
       for (const k of ['from', 'to', 'timeLabel', 'live', 'rolling', 'day'] as const) delete scope[k];
       const label = d.shift.unit === 'day' || cur.day !== undefined
-        ? new Date(from).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })
-        : `${new Date(from).toLocaleDateString([], { day: 'numeric', month: 'short' })} – ${new Date(to).toLocaleDateString([], { day: 'numeric', month: 'short' })}`;
+        ? new Date(from).toLocaleDateString(LOCALE, { weekday: 'short', day: 'numeric', month: 'short' })
+        : `${new Date(from).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' })} – ${new Date(to).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' })}`;
       Object.assign(scope, { from, to, timeLabel: label, ...(cur.day !== undefined || d.shift.unit === 'day' ? { day: from } : {}) });
       timeExplicit = true;
       changed.push(`${label} instead of ${was}`);
