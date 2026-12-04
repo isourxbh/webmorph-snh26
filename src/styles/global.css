@@ -936,7 +936,7 @@ tr.clickable:hover .row-open { text-decoration: underline; text-decoration-color
 .device-mobile .contextbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; row-gap: 2px; }
 .device-mobile .ctx-main, .device-mobile .ctx-text { display: contents; }
 .device-mobile .ctx-title { grid-column: 1; grid-row: 1; margin: 0; }
-.device-mobile .ctx-actions { grid-column: 2; grid-row: 1; flex-wrap: nowrap; }
+.device-mobile .ctx-actions { grid-column: 2; grid-row: 1; flex-wrap: nowrap; margin-top: 0; }
 .device-mobile .ctx-meta, .device-mobile .ctx-notice { grid-column: 1 / -1; }
 .device-mobile .ctx-actions .btn.sm { padding: 0 10px; }
 .device-mobile .incident { padding: 10px 12px; gap: 8px; }
@@ -983,6 +983,14 @@ tr.clickable:hover .row-open { text-decoration: underline; text-decoration-color
 .ctx-text { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 14px; }
 .ctx-text .ctx-title { margin: 0; }
 .ctx-text .ctx-notice { flex-basis: 100%; }
+/* The actions keep their place at the right in every case: the header text takes the room beside them, so a long
+   notice ("Demo data starts…") or many chips wrap inside it instead of pushing the buttons onto a row of their own. */
+/* Icon, title and buttons share one centre line at the top (icon 44 px, title line 29, buttons 32), so notices and
+   wrapped chips grow the header downwards without moving the buttons off the title's line. */
+.contextbar, .ctx-main { align-items: flex-start; }
+.ctx-main { flex: 1 1 0; min-width: min(100%, 420px); }
+.ctx-text { margin-top: 7px; }
+.ctx-actions { flex: none; margin-top: 6px; }
 
 /* Saved workspace open: data as saved, live paused. */
 .saved-view { display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 14px; border-radius: 10px; border: 1px dashed var(--line-strong); background: var(--surface); color: var(--ink-2); font-size: 14px; }
