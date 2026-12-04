@@ -7,8 +7,8 @@ import { DEFAULT_CONTEXT } from './engine/context';
 import { emptyLearned } from './engine/adaptation';
 import { generateDatabase, startOfDay } from './data/generate';
 import { applyScope, impossibleNote, type Scope } from './data/query';
-import { compareSegments, refundBatch, scopedRefunds, txById } from './data/scoped';
-import type { Database, Refund, Transaction } from './data/types';
+import { compareSegments, isOpenDispute, refundBatch, scopedDisputes, scopedRefunds, txById } from './data/scoped';
+import type { Database, Dispute, Refund, Transaction } from './data/types';
 import { WIDGETS, type WidgetProps } from './widgets/registry';
 import { ContextBar } from './components/Panels';
 import type { IntentId } from './engine/intents';
@@ -229,6 +229,47 @@ describe('C04 · refunds after a failure investigation', () => {
     expect(chargebacks.view.intent).toBe('manage_disputes');
     expect(chips(chargebacks.view)).toEqual([]);
     expect(chips(lumen.view)).toEqual(['Lumen Books']);
+  });
+});
+
+describe('disputes · “open” is the state now, “yesterday” is when it was opened', () => {
+  // Three merchants, so no case lists another as its merchant's history (context beside the queue, not the queue).
+  const dispute = (id: string, merchant: string, openedTs: number, status: Dispute['status']): Dispute =>
+    ({ ...base.disputes[0], id, merchant, openedTs, dueTs: NOW + 6 * DAY, status, evidence: [] });
+  const db: Database = { ...base, disputes: [
+    dispute('DSP-T1', 'Saffron Kitchen', SOD - DAY + 10 * 3_600_000, 'open'), // open, opened yesterday
+    dispute('DSP-T2', 'Lumen Books', SOD + 2 * 3_600_000, 'open'), // open, opened today
+    dispute('DSP-T3', 'Monsoon Travels', SOD - DAY + 12 * 3_600_000, 'won'), // closed, opened yesterday
+  ] };
+  /** The queue and its count, every step: the open disputes table, summary, deadlines, calendar and workbench. */
+  const QUEUE = ['dispute_summary', 'disputes_table', 'dispute_deadlines', 'dispute_calendar', 'dispute_workbench'];
+  const page = (v: View) => QUEUE.map((id) => render(id, db, plan(v).scope, 'manage_disputes')).join('\n');
+  const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+  it('“Open chargebacks opened yesterday” lists only the open case opened yesterday, and counts one', () => {
+    const v = last(['Open chargebacks opened yesterday']).view;
+    expect(v.intent).toBe('manage_disputes');
+    expect(chips(v)).toEqual(['Yesterday']);
+    expect(scopedDisputes(db, plan(v).scope).filter(isOpenDispute).map((d) => d.id)).toEqual(['DSP-T1']);
+    const html = page(v);
+    expect(html).toContain('DSP-T1');
+    expect(html).not.toContain('DSP-T2');
+    expect(html).not.toContain('DSP-T3');
+    expect(text(render('dispute_summary', db, plan(v).scope, 'manage_disputes'))).toMatch(/Open disputes 1 /);
+  });
+
+  it('plain “Show open chargebacks” still lists every open case, whenever it was opened', () => {
+    const v = last(['Show open chargebacks']).view;
+    expect(scopedDisputes(db, plan(v).scope).filter(isOpenDispute).map((d) => d.id)).toEqual(['DSP-T1', 'DSP-T2']);
+    const html = page(v);
+    expect(html).toContain('DSP-T1');
+    expect(html).toContain('DSP-T2');
+    expect(html).not.toContain('DSP-T3');
+    expect(text(render('dispute_summary', db, plan(v).scope, 'manage_disputes'))).toMatch(/Open disputes 2 /);
+    // On the seeded data too: every open dispute, opened across several days.
+    const open = base.disputes.filter(isOpenDispute);
+    expect(scopedDisputes(base, plan(v).scope).filter(isOpenDispute)).toEqual(open);
+    expect(new Set(open.map((d) => startOfDay(d.openedTs))).size).toBeGreaterThan(1);
   });
 });
 

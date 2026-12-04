@@ -40,8 +40,9 @@ export function txById(db: Database): Map<string, Transaction> {
 
 /**
  * Refunds and disputes are backlogs: merchant and amount apply to the record itself, method / gateway / bank /
- * region through its payment. A period applies only when the request named one ("refunds requested yesterday"),
- * to the record's own date (`at`); a task's default window never cuts a backlog.
+ * region through its payment. A period applies only when the request named one ("refunds requested yesterday",
+ * "chargebacks opened yesterday"), to the record's own date (`at`: requested, opened); a task's default window
+ * never cuts a backlog.
  */
 function linkedInScope(db: Database, scope: Scope, rec: { txId: string; merchant: string; amount: number }, at?: number): boolean {
   if (scope.merchants?.length && !scope.merchants.includes(rec.merchant)) return false;
@@ -56,7 +57,8 @@ function linkedInScope(db: Database, scope: Scope, rec: { txId: string; merchant
 export const scopedRefunds = (db: Database, scope: Scope): Refund[] => db.refunds.filter((r) => linkedInScope(db, scope, r, r.requestedTs));
 /** What the refund queue covers, in words: "Yesterday · Card · Saffron Kitchen" (a period only when one was named). */
 export const refundScopeLabel = (scope: Scope) => scopeLabel(scope, { time: !scope.timeDefault, empty: 'all merchants' });
-export const scopedDisputes = (db: Database, scope: Scope): Dispute[] => db.disputes.filter((d) => linkedInScope(db, scope, d));
+/** Disputes in scope; a period the request named applies to when the dispute was opened ("open" is its state now). */
+export const scopedDisputes = (db: Database, scope: Scope): Dispute[] => db.disputes.filter((d) => linkedInScope(db, scope, d, d.openedTs));
 export const isOpenDispute = (d: Dispute) => d.status === 'open' || d.status === 'evidence';
 
 /** Exactly what "Process" will act on: pending, unflagged refunds in scope; flagged ones are held for review. */
