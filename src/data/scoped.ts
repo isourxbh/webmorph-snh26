@@ -53,8 +53,12 @@ function linkedInScope(db: Database, scope: Scope, rec: { txId: string; merchant
   return !!t && applyScope([t], { methods: scope.methods, gateways: scope.gateways, banks: scope.banks, regions: scope.regions }).length > 0;
 }
 
-/** Refunds in scope; a period the request named applies to when the refund was requested. */
-export const scopedRefunds = (db: Database, scope: Scope): Refund[] => db.refunds.filter((r) => linkedInScope(db, scope, r, r.requestedTs));
+/**
+ * Refunds in scope; a period the request named applies to when the refund was requested. "Pending" in the request
+ * is the refund's own state: the queue under a Pending chip lists pending refunds only, never processed ones.
+ */
+export const scopedRefunds = (db: Database, scope: Scope): Refund[] =>
+  db.refunds.filter((r) => (!scope.statuses?.includes('pending') || r.status === 'pending') && linkedInScope(db, scope, r, r.requestedTs));
 /** What the refund queue covers, in words: "Yesterday · Card · Saffron Kitchen" (a period only when one was named). */
 export const refundScopeLabel = (scope: Scope) => scopeLabel(scope, { time: !scope.timeDefault, empty: 'all merchants' });
 /** Disputes in scope; a period the request named applies to when the dispute was opened ("open" is its state now). */

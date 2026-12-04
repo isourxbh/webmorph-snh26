@@ -249,15 +249,21 @@ export function generateDatabase(now = Date.now(), seed = 2026, scenario: Scenar
   });
 
   // ---------- Refunds ----------
-  const refunds: Refund[] = Array.from({ length: 22 }, (_, i) => {
+  // Requests arrive throughout the history. Settled ones span the last 12 days; the pending queue is mostly recent
+  // with an ageing tail up to 9 days, so "last 3 days", "last 5 days" and "last 2 weeks" are different queues.
+  const PENDING_REFUNDS = 16;
+  const refunds: Refund[] = Array.from({ length: 38 }, (_, i) => {
     const k = r.int(0, 400);
-    const requestedTs = now - r.int(1, 72) * HOUR;
+    const pending = i < PENDING_REFUNDS;
+    // One pending request per slice of the queue's age range (newest slices are narrower): the same shape every run.
+    const hours = pending ? 1 + Math.floor(215 * ((i + r.next()) / PENDING_REFUNDS) ** 1.7) : r.int(6, 12 * 24);
+    const requestedTs = now - hours * HOUR;
     const t = paidBefore(requestedTs - HOUR, k);
     const flagged = t.amount > 6000 || r.next() < 0.1;
     return {
       id: `RF-${880 + i}`, txId: t.id, merchant: t.merchant, amount: t.amount, requestedTs,
       reason: r.pick(['Customer cancelled', 'Out of stock', 'Duplicate payment', 'Late delivery']),
-      status: i < 15 ? 'pending' : r.next() < 0.8 ? 'processed' : 'rejected', flagged,
+      status: pending ? 'pending' : r.next() < 0.8 ? 'processed' : 'rejected', flagged,
     };
   });
 

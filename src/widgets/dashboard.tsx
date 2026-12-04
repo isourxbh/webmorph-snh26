@@ -356,7 +356,7 @@ export const refundsQueue: W = ({ db, scope, variant, openRecord, widen }) => {
   if (!rows.length) {
     const pending = db.refunds.filter((r) => r.status === 'pending').length;
     const keys = [...activeFilters(scope), ...(scope.timeDefault ? [] : TIME_KEYS)];
-    return <FilteredEmpty what="refund requests" label={refundScopeLabel(scope)} scope={scope} widen={widen} keys={keys}
+    return <FilteredEmpty what={scope.statuses?.includes('pending') ? 'pending refunds' : 'refund requests'} label={refundScopeLabel(scope)} scope={scope} widen={widen} keys={keys}
       outside={pending ? `${plural(pending, 'pending refund')} outside this scope.` : 'No refunds are pending anywhere.'} />;
   }
   return <DataTable maxRows={variant === 'compact' ? 5 : 8} columns={variant === 'compact' ? ['Refund', 'Amount', 'Status'] : ['Refund', 'Merchant', 'Amount', 'Reason', 'Requested', 'Status']}
