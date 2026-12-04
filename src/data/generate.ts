@@ -85,6 +85,8 @@ function trafficWeight(hour: number) {
  */
 export type Scenario = 'linked' | 'unrelated' | 'none';
 
+let simCount = 0;
+
 /** `volume` multiplies the hourly traffic (1 ≈ 20k payments over 14 days): the benchmark's 10k / 30k / 60k datasets. */
 export function generateDatabase(now = Date.now(), seed = 2026, scenario: Scenario = 'linked', volume = 1): Database {
   const r = rng(seed);
@@ -247,7 +249,8 @@ export function generateDatabase(now = Date.now(), seed = 2026, scenario: Scenar
   });
 
   return {
-    simId: `SIM-${seed}-${now.toString(36)}`, genNow: now, seed, scenario,
+    // A counter as well as the clock: two resets in the same millisecond are still two simulations.
+    simId: `SIM-${seed}-${now.toString(36)}${(++simCount).toString(36)}`, genNow: now, seed, scenario,
     now, transactions: tx, events, settlements, disputes, refunds,
     gateways: [
       { name: 'Kestrel', routingShare: 0.5, status: 'degraded' },

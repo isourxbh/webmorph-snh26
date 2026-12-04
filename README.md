@@ -2,6 +2,8 @@
 
 **SpectoV National Hackathon (SNH'26) · Track 2: Web Development · Challenge SNH-WD-02**
 
+**▶ Live demo: [isourxbh.github.io/webmorph-snh26](https://isourxbh.github.io/webmorph-snh26/)** — runs entirely in the browser; no sign-in.
+
 WebMorph is a payments-operations console with no fixed layout. You type what you are trying to do, for example
 *"Investigate today's failed transactions"*. The interface then rebuilds itself around that goal. It changes the
 information hierarchy, how components are arranged, how dense the page is, which controls appear and how you
@@ -242,8 +244,8 @@ npm run bench    # engine timings at 10k / 30k / 60k payments
 npm run build    # type-check + production build to dist/
 ```
 
-The repository includes a GitHub Pages workflow (`.github/workflows/deploy.yml`). To enable it, go to the repo's
-**Settings → Pages** and set **Source = GitHub Actions**.
+Every push to `main` runs the tests, builds and deploys to GitHub Pages (`.github/workflows/deploy.yml`):
+**https://isourxbh.github.io/webmorph-snh26/**.
 
 ## 8. Impact and scalability
 

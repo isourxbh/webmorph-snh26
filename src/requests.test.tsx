@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { detectIntent } from './engine/detect';
 import { droppedMentions, extractEntities, parseTime } from './engine/entities';
@@ -223,7 +223,9 @@ describe('review fixes (ASTRA, 3 Dec)', () => {
   });
 
   it('the open-dispute queue lists exactly the open disputes the summary counts', () => {
-    store.reset();
+    // A fixed clock: at some start times every generated dispute is still open, leaving no history to leave out.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-04T15:30:00') });
+    try { store.reset(); } finally { vi.useRealTimers(); }
     const db = store.get();
     const open = db.disputes.filter((d) => d.status === 'open' || d.status === 'evidence').length;
     expect(db.disputes.length).toBeGreaterThan(open); // there is closed history to leave out
