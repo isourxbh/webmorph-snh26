@@ -52,14 +52,16 @@ export function TrendPill({ delta, invert = false }: { delta: number; invert?: b
 /** A KPI's hatched progress bar: fill 0..1, an optional marker (target or previous period) and a caption. */
 export interface KpiProgress { value: number; marker?: number; caption: string; warn?: boolean; label: string }
 
-export function Kpi({ label, value, sub, delta, tone = 'neutral', invert = false, progress, spark }: {
+export function Kpi({ label, value, sub, delta, tone = 'neutral', invert = false, progress, spark, answer }: {
   label: string; value: string; sub?: string; delta?: number; tone?: Tone; invert?: boolean; progress?: KpiProgress;
   /** Trend over the window. Takes no space by default; fills the card when its row gives it spare height. */
   spark?: { values: number[]; label: string };
+  /** This figure answers the question asked ("how many open disputes"). */
+  answer?: boolean;
 }) {
   return (
-    <div className={`kpi tone-${tone}`}>
-      <div className="kpi-label">{label}</div>
+    <div className={`kpi tone-${tone}${answer ? ' is-answer' : ''}`}>
+      <div className="kpi-label">{label}{answer && <span className="lead-tag">Answer</span>}</div>
       <div className="kpi-top">
         <div className="kpi-value num">{value}</div>
         {delta !== undefined && <TrendPill delta={delta} invert={invert} />}

@@ -1,6 +1,7 @@
 import type { IntentId } from './intents';
 import { META } from './catalog';
 import { tokenize } from './text';
+import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS } from '../data/generate';
 
 /**
  * Everything WebMorph learns from the user. Pure functions return a new object;
@@ -29,11 +30,34 @@ export const emptyLearned = (): Learned => ({
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-/** The user told us what they meant: strengthen query words → chosen intent. */
+/**
+ * Words that never name a task: periods ("month", "yesterday"), question and ranking words ("which", "top", "most"),
+ * filler, amounts, and the names of methods, regions, merchants, gateways and banks (filters, not tasks).
+ */
+const NOT_TASK = new Set([
+  'today', 'yesterday', 'tomorrow', 'tonight', 'now', 'current', 'currently', 'recent', 'recently', 'latest', 'last', 'past', 'previous', 'next',
+  'since', 'until', 'till', 'ago', 'during', 'hour', 'hours', 'day', 'days', 'week', 'weeks', 'weekly', 'month', 'months', 'monthly', 'year', 'years',
+  'yearly', 'quarter', 'quarters', 'fortnight', 'morning', 'afternoon', 'evening', 'night', 'weekend', 'ytd', 'mtd', 'wtd', 'yday', 'min', 'mins', 'minute', 'minutes',
+  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'january', 'february', 'march', 'april', 'may', 'june', 'july',
+  'august', 'september', 'october', 'november', 'december',
+  'which', 'what', 'who', 'whose', 'where', 'when', 'how', 'many', 'much', 'number', 'count', 'total', 'top', 'bottom', 'best', 'worst', 'most', 'least',
+  'fewest', 'highest', 'lowest', 'biggest', 'largest', 'smallest', 'leading', 'strongest', 'weakest', 'fastest', 'slowest', 'busiest', 'quietest',
+  'the', 'all', 'any', 'only', 'just', 'some', 'every', 'each', 'one', 'two', 'three', 'give', 'get', 'list', 'find', 'view', 'tell', 'about', 'there',
+  'has', 'have', 'had', 'was', 'were', 'did', 'does', 'will', 'would', 'should', 'could', 'been', 'being', 'than', 'then', 'them', 'they', 'those', 'these',
+  'into', 'over', 'under', 'above', 'below', 'between', 'more', 'less', 'very', 'really', 'also', 'still', 'again', 'okay', 'thanks', 'hey', 'hello',
+  'rupees', 'inr', 'lakh', 'lakhs', 'crore', 'crores', 'except', 'excluding', 'without', 'not', 'other', 'others',
+  'upi', 'card', 'cards', 'credit', 'debit', 'visa', 'mastercard', 'rupay', 'netbanking', 'net', 'banking', 'wallet', 'wallets',
+  'north', 'south', 'east', 'west', 'northern', 'southern', 'eastern', 'western',
+  ...[...MERCHANTS, ...GATEWAYS, ...BANKS, ...METHODS, ...REGIONS].flatMap((n) => tokenize(n)),
+]);
+/** A word that may name a task: worth learning from a pick, and worth reading back from what was learned. */
+export const taskWord = (tok: string) => tok.length >= 3 && !/\d/.test(tok) && !NOT_TASK.has(tok);
+
+/** The user told us what they meant: strengthen the query's task words → chosen intent. */
 export function learnCorrection(l: Learned, query: string, intent: IntentId, wrongIntent?: IntentId | null): Learned {
   const vocab = { ...l.vocab };
   for (const tok of new Set(tokenize(query))) {
-    if (tok.length < 3 || /^\d+$/.test(tok)) continue;
+    if (!taskWord(tok)) continue;
     const entry = { ...(vocab[tok] ?? {}) };
     entry[intent] = clamp((entry[intent] ?? 0) + 1.5, 0, 5);
     if (wrongIntent && wrongIntent !== intent) entry[wrongIntent] = clamp((entry[wrongIntent] ?? 0) - 0.5, -2, 5);

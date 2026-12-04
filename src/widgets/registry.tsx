@@ -15,7 +15,7 @@ import {
   routingControl, settlementMismatchesW, settlementRecap,
 } from './operations';
 import {
-  comparison, disputeSummary, merchantActivity, merchantProfile, refundSummary, reportExport, revenueBreakdown, revenueSummary, riskSummary,
+  answer, comparison, disputeSummary, merchantActivity, merchantProfile, refundSummary, reportExport, revenueBreakdown, revenueSummary, riskSummary,
 } from './analytics';
 
 export type { WidgetProps, RecordRef, RecordKind } from './shared';
@@ -33,7 +33,7 @@ export const WIDGETS: Record<string, W> = {
   dispute_deadlines: disputeDeadlines, dispute_workbench: disputeWorkbench, refund_review: refundReview, refund_bulk: refundBulk,
   risk_clusters: riskClusters, fraud_actions: fraudActions, merchant_profile: merchantProfile, routing_control: routingControl, comparison,
   dispute_summary: disputeSummary, refund_summary: refundSummary, risk_summary: riskSummary, revenue_summary: revenueSummary,
-  merchant_activity: merchantActivity,
+  merchant_activity: merchantActivity, answer,
   dispute_queue: disputeQueue, card_success_trend: cardSuccessTrend, customer_payments: customerPayments, settlement_recap: settlementRecap,
   compare_trend: compareTrend, latency_trend: latencyTrend, recovery_trend: recoveryTrend, settlement_trend: settlementTrend, merchant_trend: merchantTrend,
   refund_trend: refundTrend, dispute_calendar: disputeCalendar, risk_spread: riskSpread, risk_trend: riskTrend, mismatch_trend: mismatchTrend, dispute_reasons: disputeReasons,

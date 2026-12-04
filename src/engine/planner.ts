@@ -5,6 +5,7 @@ import { INTENTS, PERIOD_STAGES, type IntentId } from './intents';
 import type { Entities, Urgency } from './entities';
 import type { Density, UIContext } from './context';
 import type { Learned } from './adaptation';
+import { FIGURE_WIDGETS, MEASURES, countFigure } from '../data/measures';
 
 export type Variant = 'full' | 'compact' | 'text';
 
@@ -22,6 +23,8 @@ export interface PlannedWidget {
   half?: boolean;
   /** KPI cards that share a row evenly (e.g. three cards in a four-column row): fraction of the row. */
   share?: number;
+  /** A subtitle of this plan's own, in place of the catalog's ("Highest first" on a ranking). */
+  sub?: string;
   /** Only for widgets in the Hidden tray: who hid it, and why. */
   hiddenBy?: 'user' | 'auto';
   hiddenWhy?: string;
@@ -214,6 +217,26 @@ export function fillRows(ws: PlannedWidget[], cols: number): PlannedWidget[] {
   return out;
 }
 
+/**
+ * Lists of the same records, which never sit on one screen twice: the merchant picker and Top merchants both list
+ * every merchant by net revenue; Latest activity (all merchants) and Recent transactions both list the newest payments.
+ */
+export function listOf(id: string, scope: Scope): string | undefined {
+  if (id === 'top_merchants' || (id === 'merchant_profile' && !scope.merchants?.length)) return 'merchants';
+  if (id === 'recent_tx' || (id === 'merchant_activity' && !scope.merchants?.length)) return 'payments';
+  return undefined;
+}
+
+/**
+ * The answer card leads when the request asked a question, unless the first widgets already show the answer as a
+ * figure ("how many open disputes": the Open disputes figure, marked as the answer, not repeated in a card).
+ */
+function answerCard(entities: Entities, scope: Scope, first: string[]): boolean {
+  if (!entities.question) return false;
+  const figure = countFigure(entities.question, scope);
+  return !(figure && FIGURE_WIDGETS[figure].some((id) => first.includes(id)));
+}
+
 export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): LayoutPlan {
   // Two periods side by side have their own steps; the hour-by-hour chart needs two periods of the same kind.
   const pair = intent === 'compare' ? entities.periods : undefined;
@@ -226,10 +249,13 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
   const decisions: string[] = [];
   const { scope, defaulted } = resolveScope(intent, entities, now);
 
+  // A comparison that ranks by a measure is named by it: "Merchants by net revenue · Highest first".
+  const rank = intent === 'compare' && !entities.compareIssue && !entities.periods ? entities.compare?.rank : undefined;
+  const ranking = rank && { title: `${entities.compare!.dim[0].toUpperCase()}${entities.compare!.dim.slice(1)}s by ${MEASURES[rank.by].label}`, sub: rank.low ? 'Lowest first' : 'Highest first' };
   const make = (id: string, primary: boolean, alone: boolean): PlannedWidget => {
     const m = META[id];
     const s = scoreWidget(id, intent, entities, ctx, learned, urgency);
-    return { id, title: m.title, kind: m.kind, span: spanFor(m.kind, id, primary, cols, alone), variant: variantFor(m.kind, ctx), primary, ...s };
+    return { id, title: m.title, kind: m.kind, span: spanFor(m.kind, id, primary, cols, alone), variant: variantFor(m.kind, ctx), primary, ...s, ...(id === 'comparison' && ranking ? ranking : {}) };
   };
 
   const early = scope.timeLabel === 'Last 24h' && now - startOfDay(now) < 6 * 3_600_000 ? ' (before 6 AM “today” includes last night)' : '';
@@ -247,15 +273,16 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
   } else if (mode === 'dashboard') {
     const ids = DASHBOARD_WIDGETS.filter((id) => !hidden.has(id));
     const scored = ids.map((id) => make(id, false, false));
+    const lead = answerCard(entities, scope, ids) ? [{ ...make('answer', true, true), reasons: [{ label: 'answers your question', delta: 50 }] }] : [];
     // Pinned first, KPI strip next, then everything else by learned relevance.
     scored.sort((a, b) => Number(b.pinned) - Number(a.pinned) || Number(b.kind === 'kpi') - Number(a.kind === 'kpi') || b.score - a.score);
     if (urgency === 2) {
       const keep = scored.filter((w) => w.kind === 'kpi' || w.kind === 'status' || META[w.id].tags.includes('health') || ['alerts_feed', 'gateway_status', 'failure_trend'].includes(w.id));
       scored.filter((w) => !keep.includes(w)).forEach((w) => tray.push(auto(w, 'Trimmed: urgent request shows health-critical widgets only')));
-      stages = [{ id: 'all', label: 'Now', hint: '', actionable: false, widgets: fillRows(keep, cols) }];
+      stages = [{ id: 'all', label: 'Now', hint: '', actionable: false, widgets: fillRows([...lead, ...keep], cols) }];
       decisions.push(`Urgent: only the ${keep.length} health widgets`);
     } else {
-      stages = [{ id: 'all', label: 'Dashboard', hint: '', actionable: false, widgets: fillRows(scored, cols) }];
+      stages = [{ id: 'all', label: 'Dashboard', hint: '', actionable: false, widgets: fillRows([...lead, ...scored], cols) }];
       decisions.push(`The standard ${scored.length}-widget dashboard, ordered by your feedback`);
     }
   } else {
@@ -297,6 +324,11 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
       };
     });
     decisions.push(`${stages.length} steps: ${stages.map((s) => s.label).join(' → ')}`);
+    if (stages.length && answerCard(entities, scope, stages[0].widgets.map((w) => w.id))) {
+      const a = make('answer', true, true);
+      stages[0] = { ...stages[0], widgets: fillRows([{ ...a, score: a.score + 50, reasons: [{ label: 'answers your question', delta: 50 }, ...a.reasons] }, ...stages[0].widgets], cols) };
+      decisions.push('The answer first, the evidence under it');
+    }
 
     if (urgency === 2) {
       const act = stages.filter((s) => s.actionable);
@@ -313,11 +345,16 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
     const pinnedIds = new Set(learned.pinned[intent] ?? []);
     // A widget also covers the single figures it already shows. Gateway health, narrowed to one gateway, shows that
     // gateway's latency and success, which is all the latency / success tiles would say.
-    const covers = (id: string) => [...(SUBSUMES[id] ?? []), ...(id === 'gateway_status' && scope.gateways?.length === 1 ? ['kpi_latency', 'kpi_success'] : [])];
+    const figure = countFigure(entities.question, scope);
+    const covers = (id: string) => [...(SUBSUMES[id] ?? []), ...(id === 'gateway_status' && scope.gateways?.length === 1 ? ['kpi_latency', 'kpi_success'] : []),
+      ...(id === 'answer' && figure ? FIGURE_WIDGETS[figure] : [])];
     const inStages = new Set(stages.flatMap((s) => s.widgets.flatMap((w) => [w.id, ...covers(w.id).filter((id) => !pinnedIds.has(id))])));
-    const candidates = CATALOG.filter((w) => !inStages.has(w.id) && !tray.some((t) => t.id === w.id) && !def.stages.some((s) => s.widgets.includes(w.id)))
+    // A list the steps already show (the same records, the same order) is not offered again beside them.
+    const listed = new Map(stages.flatMap((st) => st.widgets.map((w) => [listOf(w.id, scope), w.title] as const)).filter(([k]) => !!k));
+    const sameList = (id: string) => { const k = listOf(id, scope); return k && listed.has(k) ? `${listed.get(k)} already lists these ${k}` : undefined; };
+    const candidates = CATALOG.filter((w) => w.id !== 'answer' && !inStages.has(w.id) && !tray.some((t) => t.id === w.id) && !def.stages.some((s) => s.widgets.includes(w.id)))
       .filter((w) => {
-        const why = !pinnedIds.has(w.id) && redundant(w.id);
+        const why = !pinnedIds.has(w.id) && (redundant(w.id) || sameList(w.id));
         if (why) tray.push(auto(make(w.id, false, false), why));
         return !why;
       })

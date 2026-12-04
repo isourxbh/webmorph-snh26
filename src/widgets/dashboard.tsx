@@ -3,6 +3,7 @@ import { ago, dateOf, groupBy, inr, inrExact, pct, plural, rateText, summarize, 
 import type { GatewayState } from '../data/types';
 import { ERROR_CODES } from '../data/generate';
 import { isOpenDispute, refundBatch, refundScopeLabel, scopedDisputes, scopedRefunds, scopedSettlements } from '../data/scoped';
+import { countFigure } from '../data/measures';
 import type { IntentId } from '../engine/intents';
 import { BrandName } from '../components/Icons';
 import { DataTable, DonutChart, Empty, Kpi, LineChart, Pill, RadialGauge, ReadableSpark, RowFills, TableWrap, VerticalBarChart, type TipRow } from './primitives';
@@ -40,11 +41,11 @@ export const kpiSuccess: W = ({ db, scope }) => {
     spark={{ values: s.map((b) => 1 - b.failRate), label: 'Success rate trend' }} />;
 };
 
-export const kpiFailed: W = ({ db, scope }) => {
+export const kpiFailed: W = ({ db, scope, entities }) => {
   const cur = summarize(useScoped(db, scope));
   const { s } = useSeries(db, scope);
   const prev = previousWindow(db, scope);
-  return <Kpi label="Failed payments" value={cur.failed.toLocaleString('en-IN')} tone={cur.failed / Math.max(1, cur.settled) > 0.05 ? 'bad' : 'neutral'}
+  return <Kpi label="Failed payments" answer={countFigure(entities.question, scope) === 'failed'} value={cur.failed.toLocaleString('en-IN')} tone={cur.failed / Math.max(1, cur.settled) > 0.05 ? 'bad' : 'neutral'}
     delta={change(cur.failed, prev && summarize(prev).failed)} invert sub={cur.settled ? `${pct(cur.failed / cur.settled)} of settled` : 'No settled payments'}
     spark={{ values: s.map((b) => b.failed), label: 'Failed payments trend' }} />;
 };
@@ -69,16 +70,16 @@ export const kpiLatency: W = ({ db, scope }) => {
     spark={{ values: s.map((b) => b.avgLatency), label: 'Latency trend' }} />;
 };
 
-export const kpiRefunds: W = ({ db, scope }) => {
+export const kpiRefunds: W = ({ db, scope, entities }) => {
   const pending = scopedRefunds(db, scope).filter((r) => r.status === 'pending');
   const ready = refundBatch(db, scope).ids.length;
-  return <Kpi label="Pending refunds" value={String(pending.length)} sub={`${inr(pending.reduce((s, r) => s + r.amount, 0))} · ${ready} ready`} tone={pending.length > 10 ? 'warn' : 'neutral'} />;
+  return <Kpi label="Pending refunds" answer={countFigure(entities.question, scope) === 'pending_refunds'} value={String(pending.length)} sub={`${inr(pending.reduce((s, r) => s + r.amount, 0))} · ${ready} ready`} tone={pending.length > 10 ? 'warn' : 'neutral'} />;
 };
 
-export const kpiDisputes: W = ({ db, scope }) => {
+export const kpiDisputes: W = ({ db, scope, entities }) => {
   const open = scopedDisputes(db, scope).filter(isOpenDispute);
   const soon = open.filter((d) => d.dueTs - db.now < 3 * DAY).length;
-  return <Kpi label="Open disputes" value={String(open.length)} sub={`${soon} due within 3 days`} tone={soon ? 'warn' : 'neutral'} />;
+  return <Kpi label="Open disputes" answer={countFigure(entities.question, scope) === 'open_disputes'} value={String(open.length)} sub={`${soon} due within 3 days`} tone={soon ? 'warn' : 'neutral'} />;
 };
 
 export const kpiRisk: W = ({ db, scope }) => {

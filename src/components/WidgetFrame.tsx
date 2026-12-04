@@ -22,7 +22,7 @@ export function WidgetFrame({ w, span, stretch, hero, minHeight, extra = 0, hide
   const grow = useGrow();
   const Body = WIDGETS[w.id];
   const top = [...w.reasons].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).slice(0, 5);
-  const sub = META[w.id]?.sub;
+  const sub = w.sub ?? META[w.id]?.sub;
   const timed = META[w.id]?.timed && props.scope.timeLabel;
   return (
     <section

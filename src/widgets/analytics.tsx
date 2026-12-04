@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { ago, applyScope, dateOf, groupBy, inr, pct, plural, rateText, summarize, timeOf, type Summary } from '../data/query';
 import { api } from '../data/store';
-import { BANKS, GATEWAYS, METHODS, REGIONS } from '../data/generate';
+import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS } from '../data/generate';
+import { MEASURES, countFigure, rankRows, type MeasureKey, type Rank } from '../data/measures';
+import type { Question } from '../engine/entities';
 import { copyText, useFlash } from '../components/clipboard';
-import { compareSegments, isOpenDispute, scopedDisputes, scopedRefunds, type CompareDim } from '../data/scoped';
+import { compareSegments, isOpenDispute, scopeLabel, scopedDisputes, scopedRefunds, type CompareDim } from '../data/scoped';
 import { BrandMark, BrandName, Icon } from '../components/Icons';
 import { DataTable, DonutChart, HatchBar, Kpi, KpiRow, LineChart, RowFills, type DonutSlice } from './primitives';
 import { OTHER, seriesColor } from './palette';
@@ -156,7 +158,7 @@ function CompareIssue({ db, scope, entities, goIntent }: Pick<Parameters<W>[0], 
 export const comparison: W = ({ db, scope, entities, variant, goIntent }) => {
   if (entities.compareIssue) return <CompareIssue db={db} scope={scope} entities={entities} goIntent={goIntent} />;
   const cmp = entities.compare ?? { dim: 'method' as CompareDim, values: METHODS as string[] };
-  if (cmp.values.length > 4 || cmp.focus) return <CompareField db={db} scope={scope} cmp={cmp} variant={variant} />;
+  if (cmp.values.length > 4 || cmp.focus || cmp.rank) return <CompareField db={db} scope={scope} cmp={cmp} variant={variant} answered={entities.question?.kind === 'rank'} />;
   const r = compareSegments(db, scope, cmp);
   const withData = r.rows.filter((x) => x.s.count);
   const best = (f: (s: (typeof r.rows)[0]['s']) => number, hi = true) => (withData.length ? withData.reduce((a, b) => ((f(b.s) > f(a.s)) === hi ? b : a)).v : undefined);
@@ -207,10 +209,16 @@ const KIND: Record<CompareDim, [string, string]> = { method: ['method', 'methods
  * One value against all the others ("Lumen Books vs all merchants"), or a whole field ("compare merchants"):
  * where it ranks, how far it is from the leader, and every value in one ranked table with yours marked.
  */
-function CompareField({ db, scope, cmp, variant }: { db: Parameters<W>[0]['db']; scope: Parameters<W>[0]['scope']; cmp: { dim: CompareDim; values: string[]; focus?: string }; variant: Parameters<W>[0]['variant'] }) {
+function CompareField({ db, scope, cmp, variant, answered }: {
+  db: Parameters<W>[0]['db']; scope: Parameters<W>[0]['scope']; cmp: { dim: CompareDim; values: string[]; focus?: string; rank?: Rank };
+  variant: Parameters<W>[0]['variant']; answered?: boolean;
+}) {
   const r = compareSegments(db, scope, cmp);
-  const ranked = r.ranked, idle = r.rows.filter((x) => x.s.successRate === null);
   const [one, many] = KIND[cmp.dim];
+  // Ranked by another measure ("top merchants" by net revenue, "most failures"), or answered above: the table is
+  // the evidence, ranked the way the question asked.
+  if (answered || (cmp.rank && (cmp.rank.by !== 'success' || cmp.rank.low))) return <RankTable rows={r.rows} cmp={cmp} rank={cmp.rank ?? { by: 'success' }} />;
+  const ranked = r.ranked, idle = r.rows.filter((x) => x.s.successRate === null);
   const all = summarize(applyScope(db.transactions, { ...scope, [r.lifted]: undefined }, { ignoreStatus: true }).filter((t) => cmp.values.includes(String(t[cmp.dim]))));
   const me = cmp.focus ? ranked.find((x) => x.v === cmp.focus) : undefined;
   const pos = me ? ranked.indexOf(me) + 1 : 0;
@@ -274,16 +282,133 @@ function CompareField({ db, scope, cmp, variant }: { db: Parameters<W>[0]['db'];
   );
 }
 
+const CAP = (w: string) => w[0].toUpperCase() + w.slice(1);
+/** Every value in the order the ranking asks for, its measure first; the named one (if any) marked. */
+function RankTable({ rows, cmp, rank }: { rows: { v: string; s: Summary }[]; cmp: { dim: CompareDim; focus?: string }; rank: Rank }) {
+  const m = MEASURES[rank.by];
+  const { ranked, idle } = rankRows(rows, rank);
+  const [one, many] = KIND[cmp.dim];
+  const every: [MeasureKey, string, (s: Summary) => string][] = [
+    ['success', 'Success rate', (s) => rateText(s.successRate)], ['revenue', 'Net revenue', (s) => (s.count ? inr(s.revenue) : '—')],
+    ['payments', 'Payments', (s) => s.count.toLocaleString('en-IN')], ['failures', 'Failed', (s) => (s.settled ? s.failed.toLocaleString('en-IN') : '—')],
+    ['latency', 'Avg latency', (s) => (s.count ? `${Math.round(s.avgLatency)} ms` : '—')],
+  ];
+  const cols = every.filter(([k]) => k !== rank.by).map(([, label, f]) => [label, f] as const);
+  const all = [...ranked, ...idle];
+  return (
+    <DataTable caption={`${CAP(many)} ranked by ${m.label}${rank.low && m.good === 'high' ? ', lowest first' : !rank.low && m.good === 'low' ? ', highest first' : ''}`}
+      columns={['#', CAP(one), CAP(m.label), ...cols.map(([l]) => l)]}
+      rowClass={(i) => (all[i]?.v === cmp.focus ? 'row-mark' : undefined)}
+      rows={all.map((x, i) => [<span className="num muted">{i < ranked.length ? i + 1 : '—'}</span>, <strong><BrandName name={x.v} /></strong>,
+        <strong className="num">{i < ranked.length ? m.format(ranked[i].value) : '—'}</strong>, ...cols.map(([, f]) => f(x.s))])} />
+  );
+}
+
+const ALL_OF: Record<CompareDim, readonly string[]> = { method: METHODS, merchant: MERCHANTS, gateway: GATEWAYS, region: REGIONS, bank: BANKS };
+/** "this month", "today", "in the last 7 days", "on Wed 3 Dec" — a period inside a sentence. */
+const during = (label?: string) => !label ? 'across all data' : /^last \d/i.test(label) ? `in the ${label.toLowerCase()}`
+  : /^(today|yesterday|this |last )/i.test(label) ? label.toLowerCase() : /^[a-z]{3} \d/i.test(label) ? `on ${label}` : `in ${label}`;
+
+/**
+ * The answer to a question, before the evidence: "Saffron Kitchen: ₹14.99 L net revenue this month", "the highest
+ * of 10 merchants". Its figures come from the same ranking (and the same scoped records) as the widgets below it.
+ */
+export const answer: W = ({ db, scope, entities }) => {
+  const q = entities.question;
+  if (!q) return <div className="muted small">No question to answer.</div>;
+  return q.kind === 'rank' ? <RankAnswer db={db} scope={scope} q={q} cmp={entities.compare} /> : <CountAnswer db={db} scope={scope} q={q} />;
+};
+
+function RankAnswer({ db, scope, q, cmp }: { db: Parameters<W>[0]['db']; scope: Parameters<W>[0]['scope']; q: Extract<Question, { kind: 'rank' }>; cmp: Parameters<W>[0]['entities']['compare'] }) {
+  const field = cmp?.dim === q.dim ? cmp : { dim: q.dim, values: [...ALL_OF[q.dim]] };
+  const r = compareSegments(db, scope, field);
+  const m = MEASURES[q.rank.by];
+  const { ranked } = rankRows(r.rows, q.rank);
+  const [, many] = KIND[q.dim];
+  const end = m.words[q.rank.low ? 1 : 0];
+  const when = during(scope.timeLabel);
+  const lead = field.focus ? ranked.find((x) => x.v === field.focus) : ranked[0];
+  if (!lead) {
+    return (
+      <div className="compare-answer">
+        <div className="compare-headline">{field.focus ? <>{field.focus} has no {m.label} to rank {when}</> : <>No {many} to rank by {m.label} {when}</>}</div>
+      </div>
+    );
+  }
+  const pos = ranked.indexOf(lead) + 1;
+  const other = pos === 1 ? ranked[1] : ranked[0];
+  const n = Math.min(q.rank.n ?? 1, ranked.length);
+  const level = !!other && m.format(other.value) === m.format(lead.value);
+  // A success-rate lead is only real when it is larger than chance would give (95 % interval of the difference).
+  const ci = q.rank.by === 'success' && other
+    ? 1.96 * Math.sqrt((lead.s.successRate! * (1 - lead.s.successRate!)) / lead.s.settled + (other.s.successRate! * (1 - other.s.successRate!)) / other.s.settled) * 100
+    : undefined;
+  const pts = other ? Math.abs(lead.value - other.value) * 100 : 0;
+  return (
+    <div className="compare-answer answer-card">
+      <div className="compare-headline">
+        {n > 1 ? <>{ranked.slice(0, n).map((x) => x.v).join(', ').replace(/, ([^,]*)$/, ' and $1')}</>
+          : <><span className="nowrap"><BrandName name={lead.v} size={24} />:</span> <span className="num">{m.format(lead.value)}</span> {m.label} {when}</>}
+      </div>
+      <div className="answer-line">
+        {n > 1 ? <>{CAP(end)} {m.label} of {ranked.length} {many} {when}, in that order.</>
+          : pos === 1 && level ? <>Tied with {other!.v}, <span className="num">{m.format(other!.value)}</span>, for {end} of {ranked.length} {many}.</>
+            : pos === 1 ? <>{CAP(end)} of {ranked.length} {many}.{other && <> Next: {other.v}, <span className="num">{m.format(other.value)}</span>.</>}</>
+              : <>{ORD(pos)} of {ranked.length} {many}. {other!.v} has {end}, <span className="num">{m.format(other!.value)}</span>.</>}
+      </div>
+      {ci !== undefined && n === 1 && !level && (
+        <div className={`compare-verdict ${pts > ci ? 'real' : 'noise'}`}>
+          <Icon name={pts > ci ? 'check' : 'info'} size={13} />
+          {pts > ci ? <>A real gap of {pts.toFixed(1)} pts (±{ci.toFixed(1)} at 95%).</> : <>A {pts.toFixed(1)} pt gap, within normal variation (±{ci.toFixed(1)} at 95%).</>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const STATUS_NOUN: Record<string, string> = { failed: 'failed payments', pending: 'pending payments', success: 'successful payments', refunded: 'refunded payments' };
+function CountAnswer({ db, scope, q }: { db: Parameters<W>[0]['db']; scope: Parameters<W>[0]['scope']; q: Extract<Question, { kind: 'count' }> }) {
+  const when = during(scope.timeLabel);
+  const filters = scopeLabel({ ...scope, statuses: undefined }, { empty: '' });
+  let n: number, noun: string, sub: string;
+  if (q.what === 'payments') {
+    const all = applyScope(db.transactions, scope, { ignoreStatus: true });
+    const hit = applyScope(db.transactions, scope);
+    n = hit.length;
+    noun = scope.statuses?.length === 1 ? STATUS_NOUN[scope.statuses[0]] : 'payments';
+    const sum = `${inr(hit.reduce((a, t) => a + t.amount, 0))} in total`;
+    sub = hit.length !== all.length ? `${sum} · ${all.length ? pct(hit.length / all.length) : '—'} of ${plural(all.length, 'payment')}` : sum;
+  } else if (q.what === 'disputes') {
+    const list = scopedDisputes(db, scope).filter((d) => !q.open || isOpenDispute(d));
+    n = list.length;
+    noun = q.open ? 'open disputes' : 'disputes';
+    sub = `${inr(list.reduce((a, d) => a + d.amount, 0))} in total`;
+  } else {
+    const list = scopedRefunds(db, scope).filter((x) => !q.open || x.status === 'pending');
+    n = list.length;
+    noun = q.open ? 'pending refunds' : 'refunds';
+    sub = `${inr(list.reduce((a, x) => a + x.amount, 0))} in total`;
+  }
+  if (n === 1) noun = noun.replace(/s$/, '');
+  const opened = q.what === 'disputes' ? 'opened ' : q.what === 'refunds' ? 'requested ' : '';
+  return (
+    <div className="compare-answer answer-card">
+      <div className="compare-headline"><span className="num">{n.toLocaleString('en-IN')}</span> {noun}{scope.timeLabel ? <> {opened}{when}</> : null}</div>
+      <div className="answer-line num">{[filters, sub].filter(Boolean).join(' · ')}</div>
+    </div>
+  );
+}
+
 // ---------- step summaries (four metrics in a strip) ----------
 
-export const disputeSummary: W = ({ db, scope }) => {
+export const disputeSummary: W = ({ db, scope, entities }) => {
   const mine = scopedDisputes(db, scope);
   const open = mine.filter(isOpenDispute);
   const soon = open.filter((d) => d.dueTs - db.now < 3 * DAY).length;
   const won = mine.filter((d) => d.status === 'won').length, lost = mine.filter((d) => d.status === 'lost').length;
   return (
     <KpiRow>
-      <Kpi label="Open disputes" value={String(open.length)} tone={open.length ? 'warn' : 'good'} />
+      <Kpi label="Open disputes" answer={countFigure(entities.question, scope) === 'open_disputes'} value={String(open.length)} tone={open.length ? 'warn' : 'good'} />
       <Kpi label="Due within 3 days" value={String(soon)} tone={soon ? 'bad' : 'neutral'} />
       <Kpi label="Amount at risk" value={inr(open.reduce((a, d) => a + d.amount, 0))} />
       <Kpi label="Win rate" value={won + lost ? pct(won / (won + lost), 0) : '—'} sub={`${won} won · ${lost} lost`} />
@@ -291,12 +416,12 @@ export const disputeSummary: W = ({ db, scope }) => {
   );
 };
 
-export const refundSummary: W = ({ db, scope }) => {
+export const refundSummary: W = ({ db, scope, entities }) => {
   const pending = scopedRefunds(db, scope).filter((r) => r.status === 'pending');
   const oldest = pending.reduce((a, r) => Math.min(a, r.requestedTs), db.now);
   return (
     <KpiRow>
-      <Kpi label="Pending refunds" value={String(pending.length)} tone={pending.length > 10 ? 'warn' : 'neutral'} />
+      <Kpi label="Pending refunds" answer={countFigure(entities.question, scope) === 'pending_refunds'} value={String(pending.length)} tone={pending.length > 10 ? 'warn' : 'neutral'} />
       <Kpi label="Amount pending" value={inr(pending.reduce((a, r) => a + r.amount, 0))} />
       <Kpi label="Flagged for review" value={String(pending.filter((r) => r.flagged).length)} tone={pending.some((r) => r.flagged) ? 'warn' : 'good'} />
       <Kpi label="Oldest request" value={pending.length ? ago(oldest, db.now) : '—'} />

@@ -66,6 +66,8 @@ export const CATALOG: WidgetMeta[] = [
   W('merchant_profile', 'Merchant profile', 'kpi', ['merchants'], 0.4),
   W('routing_control', 'Traffic routing', 'action', ['gateway', 'action', 'routing'], 0.4),
   W('comparison', 'Side-by-side comparison', 'chart', ['compare', 'analysis'], 0.4, { sub: 'Success rate, volume and latency', timed: true }),
+  // The answer to a question ("top merchant this month", "how many refunds today"), placed first by the planner.
+  W('answer', 'Answer', 'analysis', ['analysis'], 0.4, { timed: true }),
   // ---- step summaries: four metrics in one strip instead of a lone, stretched number ----
   W('dispute_summary', 'Dispute summary', 'kpi', ['disputes'], 0.4),
   W('refund_summary', 'Refund summary', 'kpi', ['refunds'], 0.4),

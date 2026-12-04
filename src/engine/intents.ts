@@ -77,7 +77,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
   analyze_revenue: {
     id: 'analyze_revenue', label: 'Analyse revenue', verb: 'Analysing revenue', icon: 'trend',
     keywords: { revenue: 4, sales: 3, gmv: 3, trend: 2.5, growth: 3, earn: 2, income: 2, volume: 1.5, report: 2, analy: 1.5, forecast: 2, performance: 1, money: 1 },
-    phrases: { 'how much': 1.5, 'how are we doing': 2, 'top merchants': 2, 'top merchant': 1 },
+    phrases: { 'how much': 1.5, 'how are we doing': 2 },
     tags: ['revenue', 'volume', 'trend', 'merchants', 'methods', 'regions'],
     stages: [
       { id: 'trend', label: 'Trend', hint: 'Where revenue is heading', widgets: ['revenue_summary', 'volume_trend'] },

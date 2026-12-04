@@ -6,16 +6,25 @@ import { levenshtein, matchRoot, normalise, tokenize } from './text';
 import { AREAS } from './catalog';
 import { repairQuery } from './spell';
 import { pairScope, periodPair, periodsIn, type Period } from '../data/periods';
+import { MEASURES, type MeasureKey, type Rank } from '../data/measures';
 
 export type Urgency = 0 | 1 | 2;
 export type CompareDim = 'method' | 'merchant' | 'gateway' | 'region' | 'bank';
+
+/**
+ * A question with one answer, stated first on the page: "top merchant this month" (a ranking by a measure),
+ * "how many refunds today" (a count).
+ */
+export type Question =
+  | { kind: 'rank'; dim: CompareDim; rank: Rank }
+  | { kind: 'count'; what: 'payments' | 'refunds' | 'disputes'; open?: boolean };
 
 export interface Entities {
   scope: Scope;
   urgency: Urgency;
   urgencyTerms: string[];
   /** `focus`: one value ranked against all the others ("compare Lumen Books with all merchants"). */
-  compare?: { dim: CompareDim; values: string[]; focus?: string };
+  compare?: { dim: CompareDim; values: string[]; focus?: string; rank?: Rank };
   /**
    * A comparison was asked for but cannot run as typed: the same value twice ("card vs card"), a method this
    * console does not track ("card vs cash"), or only one recognisable name ("saffron kitchen vs acme").
@@ -30,6 +39,7 @@ export interface Entities {
   ignored?: { term: string; note: string }[];
   /** Topic areas and words named in the request; the custom workspace is built from these. */
   focus?: { areas: string[]; terms: string[] };
+  question?: Question;
 }
 
 const HOUR = 3_600_000;
@@ -442,6 +452,7 @@ function methodMentions(t: string): { term: string; method: PaymentMethod | null
 }
 
 const ALL_OF: Record<CompareDim, readonly string[]> = { method: METHODS, merchant: MERCHANTS, gateway: GATEWAYS, region: REGIONS, bank: BANKS };
+const KEY_OF: Record<CompareDim, FilterKey> = { method: 'methods', merchant: 'merchants', gateway: 'gateways', region: 'regions', bank: 'banks' };
 const KIND_WORDS: [RegExp, CompareDim][] = [
   [/\b(merchants|sellers|stores|shops)\b/, 'merchant'], [/\b(gateways|processors|providers|psps|pgs|acquirers|aggregators|payment partners)\b/, 'gateway'],
   [/\b(banks|issuers)\b/, 'bank'], [/\bregions\b/, 'region'], [/\b(methods|payment methods|payment types)\b/, 'method'],
@@ -466,6 +477,80 @@ function fieldCompare(t: string, named: [CompareDim, string[]][]): Entities['com
   if (!dim) return undefined;
   const focus = named.find(([d, v]) => d === dim && v.length === 1)?.[1][0];
   return { dim, values: focus ? [focus, ...ALL_OF[dim].filter((v) => v !== focus)] : [...ALL_OF[dim]], ...(focus ? { focus } : {}) };
+}
+
+// ---- questions with one answer: "top merchant this month", "which gateway fails most", "how many refunds today" ----
+
+const DIM_NOUN: [string, CompareDim][] = [
+  ['merchants?|sellers?|stores?|shops?', 'merchant'], ['gateways?|processors?|providers?|psps?|pgs?|acquirers?', 'gateway'],
+  ['banks?|issuers?', 'bank'], ['regions?', 'region'], ['methods?|payment types?|payment modes?|payment options?', 'method'],
+];
+const NOUN = DIM_NOUN.map(([re]) => re).join('|');
+/** Superlatives by what they ask for: an amount (top / bottom), quality (best / worst), speed or traffic. */
+const SUPER: [string, 'high' | 'low' | 'good' | 'bad' | 'fast' | 'slow' | 'busy' | 'quiet'][] = [
+  ['best|strongest|healthiest|most reliable', 'good'], ['worst|weakest|poorest|least reliable|underperforming|struggling', 'bad'],
+  ['fastest|quickest', 'fast'], ['slowest', 'slow'], ['busiest', 'busy'], ['quietest', 'quiet'],
+  ['top|biggest|largest|highest|most|leading|greatest|maximum|number one|no 1', 'high'], ['bottom|smallest|lowest|least|fewest|minimum', 'low'],
+];
+const SUPER_RE = SUPER.map(([re]) => re).join('|');
+/** Words that may sit between a superlative and its noun: "top 3 merchants", "best performing card gateway". */
+const BETWEEN = '(?:\\d+|one|two|three|four|five|ten|performing|selling|earning|grossing|failing|rated|card|upi|wallet|netbanking|payment|north|south|east|west)';
+const RANK_RES = [
+  new RegExp(`\\b(${SUPER_RE})\\b(?:\\s+${BETWEEN}){0,2}\\s+(${NOUN})\\b`),
+  new RegExp(`\\b(?:which|what)\\s+(${NOUN})\\b.*?\\b(${SUPER_RE})\\b`),
+  new RegExp(`\\b(${NOUN})\\s+(?:with|having|that has|that have)\\s+(?:the\\s+)?(${SUPER_RE})\\b`),
+];
+/** What a ranking ranks by, most specific first: failures before success rate, both before revenue. */
+const MEASURE_WORDS: [RegExp, MeasureKey][] = [
+  [/\b(fail(?!over)\w*|declin\w*|errors?|unsuccessful)\b/, 'failures'],
+  [/\b(success(?:ful)?(?: rates?)?|approval(?: rates?)?|conversion|reliab\w*|uptime|perform\w*|health\w*)\b/, 'success'],
+  [/\b(latency|speed|response times?|fast\w*|slow\w*|quick\w*)\b/, 'latency'],
+  [/\b(revenue|sales|sell\w*|gmv|earn\w*|income|money|turnover)\b/, 'revenue'],
+  [/\b(?:(?:most|fewest|least|more|number of|count of|by)\s+(?:payments?|transactions?|txns?|orders?)|busiest|quietest|traffic)\b/, 'payments'],
+];
+const NUMBER: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, ten: 10 };
+
+/** The measure the words name ("by success rate" wins over any other word), if any. */
+export function measureIn(t: string): MeasureKey | undefined {
+  const by = t.match(/\b(?:by|on|for|in terms of)\s+(?:the\s+)?((?:\w+\s*){1,3})/g);
+  for (const phrase of by ?? []) { const m = MEASURE_WORDS.find(([re]) => re.test(phrase))?.[1]; if (m) return m; }
+  return MEASURE_WORDS.find(([re]) => re.test(t))?.[1];
+}
+
+/** "rank the gateways by latency": a ranking with no superlative puts the highest value first. */
+export function rankOf(t: string): Rank | undefined {
+  const m = measureIn(t);
+  return m ? { by: m } : undefined;
+}
+
+function questionOf(t: string): Question | undefined {
+  // "Fastest growing", "most improved": a trend over time, not a ranking this console can make honestly. "Most
+  // refunds" or "most disputes" ranks records it cannot split this way: the task's own view answers instead.
+  const unrankable = /\b(grow\w*|shrink\w*|improv\w*|refund\w*|disput\w*|chargebacks?|settle\w*|fraud\w*|risk\w*|suspicious)\b/.test(t);
+  for (const re of unrankable ? [] : RANK_RES) {
+    const hit = t.match(re);
+    if (!hit) continue;
+    const [a, b] = re === RANK_RES[0] ? [hit[1], hit[2]] : [hit[2], hit[1]];
+    const sup = SUPER.find(([w]) => new RegExp(`^(?:${w})$`).test(a))![1];
+    const dim = DIM_NOUN.find(([w]) => new RegExp(`^(?:${w})$`).test(b))![1];
+    const said = measureIn(t);
+    const by: MeasureKey = sup === 'fast' || sup === 'slow' ? 'latency' : sup === 'busy' || sup === 'quiet' ? 'payments'
+      : said ?? (sup === 'good' || sup === 'bad' ? 'success' : 'revenue');
+    const good = MEASURES[by].good;
+    const low = sup === 'low' || sup === 'fast' || sup === 'quiet' || (sup === 'good' && good === 'low') || (sup === 'bad' && good === 'high');
+    const nHit = t.match(new RegExp(`\\b(?:(?:${SUPER_RE})\\s+(\\d+|${Object.keys(NUMBER).join('|')})|(\\d+|${Object.keys(NUMBER).join('|')})\\s+(?:${SUPER_RE}))\\b`));
+    const nWord = nHit?.[1] ?? nHit?.[2];
+    const n = nWord ? NUMBER[nWord] ?? Number(nWord) : undefined;
+    return { kind: 'rank', dim, rank: { by, ...(low ? { low: true } : {}), ...(n && n > 1 ? { n } : {}) } };
+  }
+  const count = t.match(/\b(?:how many|number of|count of|total number of)\b(.*)/);
+  if (count) {
+    const rest = count[1];
+    if (/\b(disput\w*|chargebacks?|cbs?)\b/.test(rest)) return { kind: 'count', what: 'disputes', ...(/\bopen\b/.test(t) ? { open: true } : {}) };
+    if (/\brefunds?\b/.test(rest)) return { kind: 'count', what: 'refunds', ...(/\bpending\b/.test(t) ? { open: true } : {}) };
+    if (/\b(payments?|transactions?|txns?|orders?|fail\w*|declin\w*|pending|refunded|successful)\b/.test(rest)) return { kind: 'count', what: 'payments' };
+  }
+  return undefined;
 }
 
 export function extractEntities(typed: string, now: number): Entities {
@@ -578,7 +663,7 @@ export function extractEntities(typed: string, now: number): Entities {
   if (best) compare = { dim: best[0], values: [...best[1]].sort((a, b) => at(a) - at(b)) };
   else if (field) {
     // "Compare the gateways except Kestrel": the ones left.
-    const out = scope.exclude?.[({ method: 'methods', merchant: 'merchants', gateway: 'gateways', region: 'regions', bank: 'banks' } as const)[field.dim]] ?? [];
+    const out = scope.exclude?.[KEY_OF[field.dim]] ?? [];
     const values = field.values.filter((v) => !out.includes(v));
     if (values.length >= 2) compare = { ...field, values };
   }
@@ -617,7 +702,25 @@ export function extractEntities(typed: string, now: number): Entities {
 
   // A period comparison is the comparison: the names around it are its filters ("Saffron Kitchen's card success rate").
   if (periods) { compare = undefined; compareIssue = undefined; }
-  return { scope, urgency, urgencyTerms: [...strong, ...weak], compare, ...(compareIssue ? { compareIssue } : {}), ...(periods ? { periods } : {}), mentions, timeExplicit: !!time || !!periods, ...(ignored.length ? { ignored } : {}), focus };
+
+  // "Top merchant this month", "which gateway fails most", "is Kestrel the best gateway?": a ranking of one kind by
+  // a measure. The names of that kind typed are the field ("best of UPI and card"); one name is ranked against all.
+  // "Rank the gateways by latency" ranks by the measure named. Nothing about the future is answered from the past.
+  const question = periods || compareIssue || /\b(will|going to|tomorrow|next)\b/.test(t) ? undefined : questionOf(t);
+  if (question?.kind === 'rank' && (!compare || compare.dim === question.dim)) {
+    const k = KEY_OF[question.dim];
+    const out = scope.exclude?.[k] ?? [];
+    const said = named[k].filter((v) => !out.includes(v));
+    if (compare) compare = { ...compare, rank: question.rank };
+    else if (said.length >= 2) compare = { dim: question.dim, values: said, rank: question.rank };
+    else if (said.length === 1) compare = { dim: question.dim, values: [said[0], ...ALL_OF[question.dim].filter((v) => v !== said[0])], focus: said[0], rank: question.rank };
+    else compare = { dim: question.dim, values: ALL_OF[question.dim].filter((v) => !out.includes(v)), rank: question.rank };
+  } else if (compare && !compare.rank && field) {
+    const rank = rankOf(t);
+    if (rank) compare = { ...compare, rank };
+  }
+  const asked = question?.kind === 'rank' && compare?.rank !== question.rank ? undefined : question;
+  return { scope, urgency, urgencyTerms: [...strong, ...weak], compare, ...(compareIssue ? { compareIssue } : {}), ...(periods ? { periods } : {}), mentions, timeExplicit: !!time || !!periods, ...(ignored.length ? { ignored } : {}), focus, ...(asked ? { question: asked } : {}) };
 }
 
 /**
@@ -633,5 +736,5 @@ export function droppedMentions(current: Entities, next: Entities): string[] {
  * timestamps, so "last week" → "last month" or "card" → "upi" is a change, but re-typing the same text is not.
  */
 export function entitySignature(e: Entities): string {
-  return JSON.stringify([e.mentions.map((m) => `${m.not ? '!' : ''}${m.key}:${m.value ?? m.label}`).sort(), e.urgency, e.compare?.values ?? [], e.periods ?? [], e.compareIssue ? [e.compareIssue.kind, ...e.compareIssue.terms] : [], e.focus?.areas ?? []]);
+  return JSON.stringify([e.mentions.map((m) => `${m.not ? '!' : ''}${m.key}:${m.value ?? m.label}`).sort(), e.urgency, e.compare?.values ?? [], e.periods ?? [], e.compareIssue ? [e.compareIssue.kind, ...e.compareIssue.terms] : [], e.focus?.areas ?? [], e.compare?.rank ?? null, e.question?.kind ?? null]);
 }

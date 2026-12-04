@@ -66,6 +66,8 @@ reroute rerouted switch switched move moved shift shifted turn turned restart re
 attach attached submit submitted send sent approve approved reject rejected decline flag flagged hold held release released
 amount amounts big value values worth total totals sum count counts number numbers percent percentage rate rates ratio
 customer customers user users buyer buyers people person account accounts card holder cardholder
+fastest slowest quickest quicker faster slower busiest busier quietest quieter strongest stronger weakest weaker poorest poorer healthiest healthier
+smallest leading greatest bottom underperforming struggling reliable reliability rank ranked ranking rankings earn earns earned earning sells sold
 `;
 
 const NAME_WORDS = [...MERCHANTS, ...GATEWAYS, ...BANKS].flatMap((n) => n.toLowerCase().split(/[^a-z0-9]+/)).filter(Boolean);

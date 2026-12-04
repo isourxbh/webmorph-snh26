@@ -3,6 +3,7 @@ import type { Scope } from '../data/query';
 import { attemptsOf, inr, pct, plural, timeOf, vsNormal } from '../data/query';
 import { api } from '../data/store';
 import { ERROR_CODES } from '../data/generate';
+import { countFigure } from '../data/measures';
 import { duration, incidentStatus, OBSERVE_MIN, sinceOnset, type IncidentStatus } from '../data/incident';
 import type { Incident, Transaction } from '../data/types';
 import { baselineText, describeCluster, rateCounts, type Cluster } from '../engine/analysis';
@@ -13,7 +14,7 @@ import { downloadCsv, rootCauseOf, useRootCause, useScoped, type W } from './sha
 import { extraRows, useGrow } from './space';
 
 /** Still failing vs already recovered are separate numbers, so "7" and "53" can't be mistaken for each other. */
-export const impactSummary: W = ({ db, scope }) => {
+export const impactSummary: W = ({ db, scope, entities }) => {
   const tx = useScoped(db, scope);
   const failed = tx.filter((t) => t.status === 'failed');
   const retried = tx.filter((t) => t.retried).length;
@@ -21,7 +22,7 @@ export const impactSummary: W = ({ db, scope }) => {
   const ever = failed.length + recovered;
   return (
     <KpiRow>
-      <Kpi label="Still failed" value={failed.length.toLocaleString('en-IN')} tone="bad" sub={recovered ? `of ${ever.toLocaleString('en-IN')} that failed` : 'none recovered yet'} />
+      <Kpi label="Still failed" answer={countFigure(entities.question, scope) === 'failed'} value={failed.length.toLocaleString('en-IN')} tone="bad" sub={recovered ? `of ${ever.toLocaleString('en-IN')} that failed` : 'none recovered yet'} />
       <Kpi label="Revenue still at risk" value={inr(failed.reduce((s, t) => s + t.amount, 0))} tone="bad" sub="excludes recovered payments" />
       <Kpi label="Customers affected" value={String(new Set(failed.map((t) => t.customerId)).size)} sub="with a payment still failing" />
       <Kpi label="Recovered by retry" value={String(recovered)} tone={recovered ? 'good' : 'neutral'} sub={retried ? `of ${retried} retried` : 'nothing retried yet'} />

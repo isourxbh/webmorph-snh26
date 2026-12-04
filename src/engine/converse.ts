@@ -3,7 +3,8 @@ import { LOCALE, amountWords, maxLabel, minLabel, valueLabel } from '../data/que
 import type { FilterKey, Scope } from '../data/query';
 import { AREA_BY_ID } from './catalog';
 import { detectIntent, type IntentResult } from './detect';
-import { HEALTH, extractEntities, futureTime, parseTime, periodWords, type CompareDim, type Entities } from './entities';
+import { HEALTH, extractEntities, futureTime, measureIn, parseTime, periodWords, type CompareDim, type Entities } from './entities';
+import { MEASURES } from '../data/measures';
 import { before, pairScope, periodLabel, periodStart, samePeriod, type Period } from '../data/periods';
 import { INTENTS, type IntentId } from './intents';
 import { resolveScope } from './planner';
@@ -128,6 +129,8 @@ const WIDEN_ONLY = /^(?:(?:ok|okay|and|now|then|so|but|right|actually)\s+)*(?:fo
 /** "The day before", "the previous week", "the day after": the view's window, moved. */
 const SHIFT = /\b(?:the\s+)?(day|week)\s+(before|after)(?:\s+that)?\b|\bprevious\s+(day|week)\b/;
 const SHOW = /^(?:please\s+)?(?:show|list|display|give|open|view|see|find|get|pull|bring|load|start|go to)\b/;
+/** A measure on its own: "by success rate", "rank them by latency", "and what about by failures". */
+const BY_MEASURE = /^(?:(?:and|now|then|ok|okay|so|but|instead|what about|how about)\s+)*(?:(?:rank|sort|order)(?:ed)?\s+(?:it\s+|them\s+|these\s+)?)?(?:by|on)\s+\S/;
 /** Openings of a request in its own right: a task verb or a question. */
 const ASKING = /^(?:please\s+)?(?:investigate|reconcile|analy[sz]e|process|review|check|handle|debug|monitor|track|explain|compare|rank|why|what|which|who|when|where|is|are|was|were|any|can|could|did|do|does|how)\b/;
 
@@ -157,6 +160,8 @@ function followUpKind(n: string, r: IntentResult, prev: View | null, d: Delta): 
   const delta = hasDelta(r.entities, d);
   // "Any gateway", "all banks": a filter dropped from this view, not a request for the gateway (or bank) page.
   if (d.widen.length && WIDEN_ONLY.test(n)) return 'refine';
+  // "By success rate", "rank them by latency", "what about by failures?" during a comparison: what it ranks by.
+  if (prev.intent === 'compare' && prev.entities.compare && !prev.entities.periods && BY_MEASURE.test(n) && measureIn(n)) return 'refine';
   const other = r.task && r.task.intent !== prev.intent ? r.task.intent : undefined;
   // In a custom workspace, naming a topic with "also" / "add" / "without" changes its topics, not the task.
   if (other && prev.intent === 'custom_view' && (ADDING.test(n) || d.areasOut.length) && (r.entities.focus?.areas.length || d.areasOut.length)) return 'refine';
@@ -313,6 +318,22 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
     changed.push(`${scope.timeLabel} instead of ${was}`);
     periods = undefined;
   }
+  // A ranking keeps what it ranks by through follow-ups ("this year", "only South", "just these two"); a new
+  // ranking question ("best merchant") or a measure ("by success rate") changes it.
+  const pr = p.compare?.rank;
+  if (compare && pr && !compare.rank && p.compare!.dim === compare.dim) compare = { ...compare, rank: pr };
+  if (compare && n.compare?.rank && n.compare.dim === compare.dim && compare !== n.compare) compare = { ...compare, rank: n.compare.rank };
+  else if (compare && !n.compare?.rank && (compare.rank || kind === 'refine')) {
+    // A comparison with no ranking of its own ranks by success rate, best first.
+    const by = measureIn(normalise(r.query));
+    const { low: wasLow, ...wasRank } = compare.rank ?? { by: 'success' as const };
+    if (by && by !== wasRank.by) {
+      // Highest first, unless the view was the bottom of a good measure ("worst gateway"): then the bad end again.
+      const worst = !!wasLow && MEASURES[wasRank.by].good === 'high';
+      compare = { ...compare, rank: { ...wasRank, by, ...(worst && MEASURES[by].good === 'high' ? { low: true } : {}) } };
+      changed.push(`ranked by ${MEASURES[by].label}`);
+    }
+  }
   if (intent !== 'compare') compare = undefined;
   else if (compare && !n.compare) {
     // Filters of the compared dimension don't apply to a comparison of it.
@@ -339,8 +360,12 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
   if (intent !== prev.intent) changed.unshift(`${INTENTS[intent].label} instead of ${INTENTS[prev.intent].label}`);
   for (const k of Object.keys(exclude) as FilterKey[]) if (!scope[k]?.length) delete exclude[k];
   if (Object.keys(exclude).length) scope.exclude = exclude; else delete scope.exclude;
-  const base: Entities = { ...p, scope, compare, periods, timeExplicit, urgency, focus, compareIssue: undefined, ignored: n.ignored ?? p.ignored, mentions: focusMentions };
+  // The question on screen stays asked while the task does ("top merchant" → "this year"); a new one replaces it.
+  let question = n.question ?? (intent === prev.intent ? p.question : undefined);
+  if (question?.kind === 'rank') question = compare?.rank && compare.dim === question.dim ? { ...question, rank: compare.rank } : undefined;
+  const base: Entities = { ...p, scope, compare, periods, timeExplicit, urgency, focus, compareIssue: undefined, ignored: n.ignored ?? p.ignored, mentions: focusMentions, question };
   if (!base.ignored) delete base.ignored;
+  if (!base.question) delete base.question;
   if (!base.periods) delete base.periods;
   const entities = { ...base, mentions: [...mentionsFor({ ...base, mentions: [] }), ...focusMentions] };
   const kept = entities.mentions.filter((m) => m.key === 'timeLabel' ? keptKeys.has('timeLabel') : m.key === 'focus' ? false : keptKeys.has(m.key)).map((m) => m.label);
@@ -408,7 +433,7 @@ function closeNames(name: string, kind?: CompareDim): { name: string; key: ListK
 function baseOf(r: IntentResult, prev: View | null, followUp: boolean): { intent: IntentId; entities: Entities } {
   if (followUp && prev) return { intent: prev.intent, entities: prev.entities };
   const intent = (r.task && r.task.intent !== 'compare' ? r.task.intent : undefined) ?? r.ranked.find((x) => x.intent !== 'compare' && x.intent !== 'custom_view')?.intent ?? 'overview';
-  return { intent: r.intent && r.intent !== 'compare' && !r.needsClarification ? r.intent : intent, entities: { ...r.entities, compare: undefined, compareIssue: undefined } };
+  return { intent: r.intent && r.intent !== 'compare' && !r.needsClarification ? r.intent : intent, entities: { ...r.entities, compare: undefined, compareIssue: undefined, question: r.entities.question?.kind === 'rank' ? undefined : r.entities.question } };
 }
 
 function gaps(text: string, n: string, r: IntentResult, prev: View | null, now: number): Turn | undefined {
@@ -614,14 +639,17 @@ export function converse(text: string, prev: View | null, learned?: Learned, now
   return { kind: 'apply', result: r as IntentResult & { intent: IntentId } };
 }
 
+/** Words that are also the start of a time word that means something else: "this mon…" is on its way to "this month". */
+const ON_THE_WAY = new Set(['mon']);
+
 /**
  * Is the last word finished? Live morph waits for a complete word ("yes" is not yet "yesterday", "mer" not yet
- * "Meridian"), so the page never jumps to a half-typed reading.
+ * "Meridian", "mon" not yet "month"), so the page never jumps to a half-typed reading.
  */
 export function lastWordDone(text: string) {
   if (/[\s?.!,]$/.test(text)) return true;
   const w = normalise(text).split(' ').pop() ?? '';
-  return w.length >= 2 && (knownWord(w) || /\d/.test(w));
+  return w.length >= 2 && !ON_THE_WAY.has(w) && (knownWord(w) || /\d/.test(w));
 }
 
 /** What live morph may apply while you type: an understood request on a finished word, never a question or a gap. */
