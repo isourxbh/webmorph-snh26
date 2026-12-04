@@ -292,7 +292,8 @@ function CasePanel({ d, db, onSubmit, openRecord }: { d: Database['disputes'][0]
   const days = (d.dueTs - db.now) / DAY;
   const best = BEST[d.reason];
   const docs = best ? [...best, ...DOCS.filter((x) => !best.includes(x))] : DOCS;
-  const history = db.disputes.filter((x) => x.merchant === d.merchant && x.id !== d.id).sort((a, b) => b.openedTs - a.openedTs);
+  // Only what came before this case: the same merchant's disputes opened strictly earlier, newest first.
+  const history = db.disputes.filter((x) => x.merchant === d.merchant && x.id !== d.id && x.openedTs < d.openedTs).sort((a, b) => b.openedTs - a.openedTs);
   const won = history.filter((x) => x.status === 'won').length, lost = history.filter((x) => x.status === 'lost').length;
   return (
     <div className="case-panel" id={`case-${d.id}`}>
@@ -311,7 +312,7 @@ function CasePanel({ d, db, onSubmit, openRecord }: { d: Database['disputes'][0]
           ? <ul className="history-list">{history.slice(0, 3).map((x) => (
               <li key={x.id}><button type="button" className="linkish num" onClick={() => openRecord({ kind: 'dispute', id: x.id })}>{x.id}</button><span className="muted">{x.reason}</span><span className="num">{inr(x.amount)}</span><StatusPill s={x.status} /></li>
             ))}</ul>
-          : <p className="small muted">None.</p>}
+          : <p className="small muted">No earlier disputes at this merchant.</p>}
       </div>
     </div>
   );

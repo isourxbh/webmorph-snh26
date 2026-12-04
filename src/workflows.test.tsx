@@ -4,7 +4,7 @@ import { api, fromSnapshot, store, toSnapshot } from './data/store';
 import { applyScope, attemptsOf, inr, summarize, type Scope } from './data/query';
 import { compareSegments, refundBatch, scopeKey, scopedRefunds, settlementMismatches, suspiciousCustomers, txById } from './data/scoped';
 import { incidentStatus, OBSERVE_MIN, TRANSIENT } from './data/incident';
-import type { Transaction } from './data/types';
+import type { Dispute, Transaction } from './data/types';
 import { derivedCompletion } from './data/progress';
 import { detectIntent } from './engine/detect';
 import { packPinned, planLayout, type PlannedWidget } from './engine/planner';
@@ -484,5 +484,42 @@ describe('a retried payment keeps every try', () => {
     store.restore(old);
     expect(html(live!.id)).toMatch(/Authorisation failed.*error not recorded.*Retried — authorised/s);
     store.reset();
+  });
+});
+
+describe('the dispute case panel lists only what came before the case', () => {
+  const DAY = 86_400_000;
+  const db0 = store.get();
+  const at = (days: number) => db0.now - days * DAY;
+  const dispute = (id: string, merchant: string, openedTs: number, status: Dispute['status'], dueTs = db0.now + 9 * DAY): Dispute =>
+    ({ ...db0.disputes[0], id, merchant, openedTs, dueTs, status, evidence: [] });
+  // The selected case is the open one due soonest.
+  const selected = dispute('DSP-SEL', 'Saffron Kitchen', at(3), 'open', db0.now + 2 * DAY);
+  const later = dispute('DSP-LATER', 'Saffron Kitchen', at(1), 'open');
+  const sameTime = dispute('DSP-SAME', 'Saffron Kitchen', at(3), 'won');
+  const bench = (disputes: Dispute[]) => {
+    const props: WidgetProps = { db: { ...db0, disputes }, scope: {}, variant: 'full', intent: 'manage_disputes', entities: detectIntent('', undefined, db0.now).entities, refine: noop, completeStage: noop, goIntent: noop, widen: noop, openRecord: noop };
+    const W = WIDGETS.dispute_workbench;
+    const html = renderToStaticMarkup(<W {...props} />);
+    const panel = html.slice(html.indexOf('id="case-DSP-SEL"'));
+    return { panel, history: (panel.match(/class="history-list">(.*?)<\/ul>/)?.[1].match(/DSP-[A-Z0-9]+/g)) ?? [] };
+  };
+
+  it('same merchant, opened strictly before the case, newest first; not the case itself, a later case or another merchant', () => {
+    const { panel, history } = bench([
+      selected, later, sameTime,
+      dispute('DSP-OLDEST', 'Saffron Kitchen', at(6), 'won'),
+      dispute('DSP-EARLIER', 'Saffron Kitchen', at(4), 'lost'),
+      dispute('DSP-OTHER', 'Lumen Books', at(5), 'won'),
+    ]);
+    expect(panel).toContain('id="case-DSP-SEL"');
+    expect(history).toEqual(['DSP-EARLIER', 'DSP-OLDEST']);
+    expect(panel.replace(/<[^>]+>/g, '')).toContain('Earlier at Saffron Kitchen · 1 won · 1 lost');
+  });
+
+  it('with nothing earlier, it says so', () => {
+    const { panel, history } = bench([selected, later, sameTime]);
+    expect(history).toEqual([]);
+    expect(panel).toContain('No earlier disputes at this merchant.');
   });
 });
