@@ -5,7 +5,7 @@ import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS, startOfDay, todayWindow }
 import { levenshtein, matchRoot, normalise, tokenize } from './text';
 import { AREAS } from './catalog';
 import { repairQuery } from './spell';
-import { pairLabel, pairScope, periodLabel, periodPair, periodsIn, samePeriod, type Period } from '../data/periods';
+import { pairLabel, pairScope, periodLabel, periodPair, periodsIn, periodWindows, samePeriod, type Period } from '../data/periods';
 import { MEASURES, type MeasureKey, type Rank } from '../data/measures';
 
 export type Urgency = 0 | 1 | 2;
@@ -126,6 +126,13 @@ const unglue = (text: string) => text.replace(/\b(\d+)(minutes?|mins?|hours?|hrs
 /** A request's time words in one spelling: "lastweek" → "last week", "this weeks'" → "this week", "yday" → "yesterday". */
 function timeWords(text: string) {
   return normalise(unglue(text))
+    // Spans in other words: a quarter hour, half an hour, half a day, half a year, decades, centuries.
+    .replace(/\bquarter (?:of an |an )?hour\b/g, '15 minutes').replace(/\bhalf (?:an |a )?hour\b/g, '30 minutes')
+    .replace(/\bhalf (?:a )?day\b/g, '12 hours').replace(/(?<!\b(?:first|second|1st|2nd|this|current) )\bhalf[- ]?(?:a )?year\b/g, '6 months')
+    .replace(/\b(\d+|two|three|four|five|a|one|the) (decade|century|centuries|decades|millenni(?:um|a))\b/g, (_, n: string, u: string) =>
+      `${(NUM_WORDS[n] ?? (/^\d+$/.test(n) ? +n : 1)) * (u.startsWith('decade') ? 10 : u.startsWith('millenni') ? 1000 : 100)} years`)
+    .replace(/\b(last|past|previous|prior) (decade|century|millennium)\b/g, (_, w: string, u: string) => `${w} ${u === 'decade' ? 10 : u === 'century' ? 100 : 1000} years`)
+    .replace(/\b(this|current) calendar year\b/g, 'this year').replace(/\bin the morning\b/g, 'this morning').replace(/\bthis fortnight\b/g, 'last fortnight')
     .replace(/\b(last|past|previous|prior|this)[-\s]?(day|week|month|year|quarter|fortnight)(s?)\b/g, '$1 $2$3')
     .replace(/\bthis (week|month|year|quarter)s\b/g, 'this $1')
     // "Since the start of the month" is this month; "since the beginning of the day", today.
@@ -150,9 +157,30 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
   // "2 days ago", "the day before yesterday". Read before the clock-time forms ("since 1 Dec" is not 01:00).
   const dated = parseDates(text, now);
   if (dated) return dated;
+  // "The first week of December", "the end of November", "mid-November": part of a month, not all of it.
+  const part = partOfMonth(t, now);
+  if (part) return part;
+  // Years by number: "since 2020", "in 2025", "during 2026", "the year 2025"; "last calendar year".
+  const year = yearOf(t, now);
+  if (year) return year;
   // "Q1", "the first quarter of this year", "H2 2025", "November", "Jan to Mar", "since October".
   const span = quarterOf(t, now) ?? monthsOf(t, now);
   if (span) return span;
+  // "This decade" / "this century" / "this millennium" / "this half": from the start of it.
+  const own = t.match(/\b(?:this|current|the current)\s+(decade|century|millennium|half(?: year)?)\b/);
+  if (own) {
+    const d = new Date(now), y = d.getFullYear();
+    const from = own[1].startsWith('half') ? new Date(y, d.getMonth() < 6 ? 0 : 6, 1).getTime()
+      : new Date(own[1] === 'decade' ? y - (y % 10) : own[1] === 'century' ? y - ((y - 1) % 100) : y - ((y - 1) % 1000), 0, 1).getTime();
+    return { from, to: now, label: own[1].startsWith('half') ? `H${d.getMonth() < 6 ? 1 : 2} ${y}` : `This ${own[1]}` };
+  }
+  // "Last year and this year", "yesterday and today": both periods as one window (with "vs" they compare instead).
+  const both = /\b(?:and|&|plus|as well as)\b/.test(t) && !COMPARING_WORDS.test(t) ? periodsIn(t) : [];
+  if (both.length === 2 && !samePeriod(both[0], both[1]) && !both.every((x) => x.unit === 'day')) { // today and yesterday: below
+    const [a, b] = periodWindows([both[0], both[1]], now);
+    const [first, second] = a.from <= b.from ? [a, b] : [b, a];
+    return { from: first.from, to: Math.max(a.to, b.to), label: `${first.label} and ${second.label.replace(/^./, (c) => c.toLowerCase())}` };
+  }
   // "Since the beginning", "all time", "ever": every payment on record.
   if (ALL_TIME.test(t)) return { from: 0, to: now, label: 'All time' };
   // "Since yesterday"; "today and yesterday" (without "vs": that is two periods side by side) is the same window.
@@ -160,6 +188,17 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
   if (/\byesterday\b/.test(t)) return { from: sod - DAY, to: sod - 1, label: 'Yesterday', day: sod - DAY };
   // "This morning" before 6 AM is the morning so far: since midnight (never a window that ends before it starts).
   if (/\b(this morning|since morning)\b/.test(t)) return now >= sod + 6 * HOUR ? { from: sod + 6 * HOUR, to: now, label: 'Since 6 AM' } : { from: sod, to: now, label: 'Since midnight' };
+  // Parts of the day: since noon, this afternoon, this evening, last night / overnight, since midnight, since dawn.
+  if (/\bsince (?:dawn|sunrise|daybreak|first light)\b/.test(t)) return now >= sod + 6 * HOUR ? { from: sod + 6 * HOUR, to: now, label: 'Since 6 AM' } : { from: sod, to: now, label: 'Since midnight' };
+  if (/\bsince (?:midnight|the start of (?:the )?day)\b/.test(t)) return { ...todayWindow(now), day: sod };
+  if (/\b(?:last night|overnight)\b/.test(t)) return { from: sod - 4 * HOUR, to: Math.min(now, sod + 6 * HOUR), label: 'Last night' };
+  const partOfDay = t.match(/\b(?:this|since)\s+(afternoon|evening|noon|midday)\b/);
+  if (partOfDay) {
+    const start = sod + (partOfDay[1] === 'evening' ? 18 : 12) * HOUR;
+    if (start > now) return { future: partOfDay[0] };
+    const label = partOfDay[1] === 'afternoon' ? 'This afternoon' : partOfDay[1] === 'evening' ? 'This evening' : 'Since 12:00';
+    return { from: start, to: partOfDay[1] === 'afternoon' ? Math.min(now, sod + 18 * HOUR - 1) : now, label };
+  }
   if (/\btoday\b|\btonight\b/.test(t)) return { ...todayWindow(now), day: sod };
   if (/\bthis week\b|\bwtd\b/.test(t)) {
     const d = new Date(sod);
@@ -218,10 +257,21 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
     const n = parseInt(short[1], 10), unit = unitOf(short[2]);
     return { from: now - n * UNIT_MS[unit], to: now, label: rollingLabel(n, unit) };
   }
+  // "2 hours ago", "since 30 minutes ago", "an hour back": from then until now (days are calendar days, read above).
+  const agoN = t.match(/\b(?:since\s+)?(\d+|a|an|one|two|three|four|five|six|few|couple)\s+(?:of\s+)?(minute|min|hour|hr)s?\s+(?:ago|back)\b/);
+  if (agoN) {
+    const n = NUM_WORDS[agoN[1]] ?? parseInt(agoN[1], 10), unit = unitOf(agoN[2]);
+    return { from: now - n * UNIT_MS[unit], to: now, label: rollingLabel(n, unit) };
+  }
+  // "Recently", "lately", "of late": the last week; "in recent weeks": the last four.
+  if (/\b(?:recent|past|last) (?:few )?weeks\b|\bin recent weeks\b/.test(t)) return { from: now - 28 * DAY, to: now, label: 'Last 4 weeks' };
+  if (/\b(?:recently|lately|of late|in recent days|these days)\b/.test(t)) return { from: now - 7 * DAY, to: now, label: 'Last 7 days' };
+  // "To date", "till now", "until now" with no other period: everything on record.
+  if (/\b(?:to date|till now|until now|up to now|up till now|so far)\b/.test(t)) return { from: 0, to: now, label: 'All time' };
   // "since 14", "since 17:30", "since 6 pm": 24-hour unless AM / PM is given; minutes kept; a time later than now
   // means the most recent one (yesterday at that time).
   // Read from the raw text: normalising turns "17:30" into "17 30".
-  const since = text.toLowerCase().match(/\bsince\s+(\d{1,2})(?:[:.](\d{2}))?\s*(?:([ap])\.?m\b\.?)?/);
+  const since = text.toLowerCase().match(/\bsince\s+(\d{1,2})(?!\d)(?:[:.](\d{2}))?\s*(?:([ap])\.?m\b\.?)?/);
   if (since) {
     let h = parseInt(since[1], 10);
     const min = since[2] ? parseInt(since[2], 10) : 0;
@@ -249,7 +299,7 @@ const OLDER = new RegExp(`\\b(?:older than\\s+${COUNT_WORD}\\s+(?:of\\s+)?${ANY_
   + `|(?:pending|waiting|open|outstanding|stuck|unprocessed|for)\\s+(?:for\\s+)?(?:more than|over|longer than|at least)\\s+${COUNT_WORD}\\s+(?:of\\s+)?${ANY_UNIT})\\b`);
 /** A window said without "last": "for / over / within / during / in 5 days", "less than 3 days old", or a bare "5 days" (digits only: "a day" is a rate). */
 const LAST_N_LOOSE = new RegExp(`(?:\\b(?:for|over|within|during|from|of|in|under|less than|younger than|newer than)\\s+(?:the\\s+)?${COUNT_WORD}\\s+(?:of\\s+)?${TIME_UNIT}`
-  + `|(?<!\\b(?:next|coming|after|than|every|per|each)\\s)\\b\\d+\\s+${TIME_UNIT})\\b(?!\\s+(?:ago|back|later|before|after|earlier|from now|hence))`);
+  + `|(?<!\\b(?:next|coming|after|than|every|per|each)\\s)\\b(?:\\d+|(?:a\\s+)?(?:few|couple))\\s+(?:of\\s+)?${TIME_UNIT})\\b(?!\\s+(?:ago|back|later|before|after|earlier|from now|hence))`);
 
 /** Every payment on record: "since the beginning", "all time", "ever", "since launch", "till date". */
 const ALL_TIME = /\b(?:all[- ]?time|any ?time|ever|forever|lifetime|till date|since (?:the )?(?:very )?(?:beginning|start|inception|launch|day one)|from (?:the )?(?:very )?(?:beginning|start|day one)|since (?:we|you|it|they) (?:started|launched|began|opened)|(?:full|entire|whole) history|all (?:the )?history|all records)\b/;
@@ -276,6 +326,50 @@ function quarterOf(t: string, now: number): TimeHit | { future: string } | undef
   if (!which && !yr && start(year) > now) year -= 1;
   const label = `${quarter ? 'Q' : 'H'}${n} ${year}`;
   const from = start(year), end = new Date(year, n * len, 1).getTime() - 1;
+  return from > now ? { future: label } : { from, to: Math.min(end, now), label };
+}
+
+/**
+ * Periods named by an event, a holiday or a kind of day rather than a date. They can't be placed on the calendar here,
+ * so the request says so instead of falling back to the default window without a word.
+ */
+const UNREAD_TIME = new RegExp(`\\b(?:(?:since|during|before|after|around|over|in|on|this|last|for|until|till|from)\\s+(?:the\\s+)?(?:last\\s+|this\\s+)?`
+  + `(?:diwali|holi|eid|navratri|dussehra|christmas|xmas|new year(?:'?s)?(?: eve| day)?|black friday|cyber monday|festive season|festivals?|holidays?|vacation|sale|season|semester|term`
+  + `|incident|outage|downtime|deploy(?:ment)?|release|migration|maintenance|lunch|dinner|breakfast|business hours|office hours|peak hours?|rush hour|ages|a while|a long time|long)`
+  + `|weekdays|working days|business days|business hours|office hours|peak hours|for ages|a long time|long time|black friday|cyber monday|christmas|diwali)\\b`);
+
+const COMPARING_WORDS = /\b(?:vs|versus|v|compare\w*|against|over|than)\b/;
+
+/** A year by number: "since 2020" (to now), "in / during / for / throughout 2025", "the year 2025", "last calendar year". */
+function yearOf(t: string, now: number): TimeHit | { future: string } | undefined {
+  const y0 = new Date(now).getFullYear();
+  const whole = (y: number, label = String(y)) => {
+    const from = new Date(y, 0, 1).getTime();
+    return from > now ? { future: label } : { from, to: Math.min(new Date(y + 1, 0, 1).getTime() - 1, now), label };
+  };
+  if (/\b(?:last|previous|prior) calendar year\b/.test(t)) return whole(y0 - 1);
+  const since = t.match(/\b(?:since|from)\s+(?:(?:the\s+)?(?:start|beginning)\s+of\s+)?((?:19|20)\d\d)\b(?!\s*(?:to|till|until|-))/);
+  if (since) {
+    const from = new Date(+since[1], 0, 1).getTime();
+    return from > now ? { future: since[0] } : { from, to: now, label: `Since ${since[1]}` };
+  }
+  const yr = t.match(/\b(?:in|during|for|throughout|within|across|the year|year|calendar year)\s+((?:19|20)\d\d)\b/);
+  return yr ? whole(+yr[1]) : undefined;
+}
+
+/** Part of a month: its first … fourth or last week, its start, middle or end ("early", "mid", "late" too). */
+function partOfMonth(t: string, now: number): TimeHit | { future: string } | undefined {
+  const m = t.match(new RegExp(`\\b(?:(?:the\\s+)?(first|1st|second|2nd|third|3rd|fourth|4th|last|final)\\s+week|(?:the\\s+)?(start|beginning|early|end|late|mid|middle)(?:[- ]of)?)\\s+(?:of\\s+)?${MONTH_WORD}(?:\\s+(20\\d\\d))?\\b`));
+  if (!m) return undefined;
+  const month = monthOf(m[3]), y0 = new Date(now).getFullYear();
+  const year = m[4] ? +m[4] : new Date(y0, month, 1).getTime() > now ? y0 - 1 : y0;
+  const days = new Date(year, month + 1, 0).getDate();
+  const WEEK: Record<string, number> = { first: 1, '1st': 1, second: 8, '2nd': 8, third: 15, '3rd': 15, fourth: 22, '4th': 22 };
+  const [a, b] = m[1] ? (WEEK[m[1]] ? [WEEK[m[1]], WEEK[m[1]] + 6] : [days - 6, days])
+    : /^(start|beginning|early)$/.test(m[2]) ? [1, 10] : /^(mid|middle)$/.test(m[2]) ? [11, 20] : [21, days];
+  const from = new Date(year, month, a).getTime(), end = new Date(year, month, b + 1).getTime() - 1;
+  const mon = new Date(year, month, 1).toLocaleDateString(LOCALE, { month: 'short' });
+  const label = `${a}–${b} ${mon}${year !== y0 ? ` ${year}` : ''}`;
   return from > now ? { future: label } : { from, to: Math.min(end, now), label };
 }
 
@@ -731,6 +825,8 @@ export function extractEntities(typed: string, now: number): Entities {
     Object.assign(scope, { from: time.from, to: time.to, timeLabel: time.label, live: time.live, rolling: time.rolling, ...(time.day !== undefined ? { day: time.day } : {}) });
     mentions.push({ key: 'timeLabel', label: time.label });
   }
+  // A period this console can't place ("since Diwali", "during the incident", "weekdays"): said, never dropped silently.
+  const unreadTime = !time && !periods ? t.match(UNREAD_TIME) : null;
 
   const namesIn = (x: string): Record<FilterKey, string[]> => {
     const merchants = x ? findNames(x, MERCHANTS) : [];
@@ -760,6 +856,7 @@ export function extractEntities(typed: string, now: number): Entities {
 
   const compareAsked = /\b(vs|versus|v|compare\w*|against|between)\b/.test(t);
   const ignored: NonNullable<Entities['ignored']> = [];
+  if (unreadTime) ignored.push({ term: unreadTime[0], chip: `“${unreadTime[0]}” not read`, note: `“${unreadTime[0]}” isn't a period this console can place — showing the task's own window` });
   let rest = t;
   for (const re of UNSUPPORTED_METHODS) {
     const m = rest.match(re);
