@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { api, fromSnapshot, store, toSnapshot } from './data/store';
-import { applyScope, attemptsOf, summarize, type Scope } from './data/query';
+import { applyScope, attemptsOf, inr, summarize, type Scope } from './data/query';
 import { compareSegments, refundBatch, scopeKey, scopedRefunds, settlementMismatches, suspiciousCustomers, txById } from './data/scoped';
 import { incidentStatus, OBSERVE_MIN, TRANSIENT } from './data/incident';
 import type { Transaction } from './data/types';
@@ -43,10 +43,14 @@ describe('scoped actions act on exactly what they show', () => {
     const othersPending = store.get().refunds.filter((x) => x.merchant !== 'Saffron Kitchen' && x.status === 'pending').map((x) => x.id);
     expect(othersPending.length).toBeGreaterThan(0);
 
-    // The preview shows the same records the button will process.
+    // The preview shows the same records the button will process: its count and total, the first rows of the
+    // table and the rest behind "Show all". (How many refunds one merchant has depends on the moment the data is
+    // generated, to the second; a batch over six rows happens about 1 run in 100.)
     const html = render('refund_bulk', scope, 'process_refunds');
     if (batch.ids.length) expect(html).toContain(`Process ${batch.ids.length} refund`);
-    batch.ids.forEach((id) => expect(html).toContain(id));
+    if (batch.ids.length) expect(html).toContain(inr(batch.amount));
+    batch.ids.slice(0, 6).forEach((id) => expect(html).toContain(`>${id}<`));
+    if (batch.ids.length > 6) expect(html).toContain(`Show all (+${batch.ids.length - 6} more)`);
     othersPending.forEach((id) => expect(html).not.toContain(`>${id}<`));
 
     const at = { scopeKey: scopeKey(scope), scope: 'Saffron Kitchen' };
