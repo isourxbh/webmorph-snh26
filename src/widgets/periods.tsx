@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { CLOCK, LOCALE, hasOutcome, inr, pct, rateText, series, timeOf, type Scope } from '../data/query';
+import { CLOCK, LOCALE, filterWords, hasOutcome, inr, maxLabel, minLabel, pct, rateText, series, timeOf, type FilterKey, type Scope } from '../data/query';
 import { comparePeriods, periodDrivers, type Period, type PeriodComparison, type PeriodSide, type PeriodUnit } from '../data/periods';
 import type { CompareDim } from '../data/scoped';
 import type { Transaction } from '../data/types';
@@ -25,9 +25,9 @@ function useComparison(db: Parameters<W>[0]['db'], scope: Scope, pair: [Period, 
 
 /** The filters both periods share: "Saffron Kitchen · Card · Meridian Bank". */
 function filtersOf(s: Scope): string {
-  const out = [...(s.merchants ?? []), ...(s.methods ?? []), ...(s.gateways ?? []).map((g) => `${g} gateway`), ...(s.banks ?? []), ...(s.regions ?? []).map((r) => `${r} region`)];
-  if (s.minAmount !== undefined) out.push(`≥ ₹${n(s.minAmount)}`);
-  if (s.maxAmount !== undefined) out.push(`≤ ₹${n(s.maxAmount)}`);
+  const out = (['merchants', 'methods', 'gateways', 'banks', 'regions'] as FilterKey[]).flatMap((k) => s.exclude?.[k] ? [filterWords(s, k)!] : ((s[k] as string[] | undefined) ?? []).map((v) => filterWords({ [k]: [v] }, k)!));
+  if (s.minAmount !== undefined) out.push(minLabel(s));
+  if (s.maxAmount !== undefined) out.push(maxLabel(s));
   return out.length ? out.join(' · ') : 'All payments';
 }
 

@@ -2,14 +2,14 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } f
 import { ago, dateOf, groupBy, inr, inrExact, pct, plural, rateText, summarize, timeOf, type Summary } from '../data/query';
 import type { GatewayState } from '../data/types';
 import { ERROR_CODES } from '../data/generate';
-import { isOpenDispute, refundBatch, scopedDisputes, scopedRefunds, scopedSettlements } from '../data/scoped';
+import { isOpenDispute, refundBatch, refundScopeLabel, scopedDisputes, scopedRefunds, scopedSettlements } from '../data/scoped';
 import type { IntentId } from '../engine/intents';
 import { BrandName } from '../components/Icons';
 import { DataTable, DonutChart, Empty, Kpi, LineChart, Pill, RadialGauge, ReadableSpark, RowFills, TableWrap, VerticalBarChart, type TipRow } from './primitives';
 import { OTHER, seriesColor, severityColor } from './palette';
 import { extraRows, useGrow } from './space';
 import {
-  DAY, LATENCY_SLO, SUCCESS_TARGET, StatusPill, change, previousWindow, segRows, seriesOf, smoothRate, statusTone, useRootCause, useScoped, useSeries, type W,
+  DAY, FilteredEmpty, LATENCY_SLO, SUCCESS_TARGET, StatusPill, TIME_KEYS, activeFilters, change, previousWindow, segRows, seriesOf, smoothRate, statusTone, useRootCause, useScoped, useSeries, type W,
 } from './shared';
 
 /** Hatched bar against the previous period: fills to cur/prev, with a marker where the previous period ended. */
@@ -324,8 +324,15 @@ export const settlementsTable: W = ({ db, scope, variant, openRecord }) => {
       : [s.id, dateOf(s.date), <BrandName name={s.gateway} />, inr(s.expected), inr(s.settled), s.expected - s.settled ? <span className="tone-bad">{inr(s.expected - s.settled)}</span> : '—', <StatusPill s={s.status} />])} />;
 };
 
-export const refundsQueue: W = ({ db, scope, variant, openRecord }) => {
+export const refundsQueue: W = ({ db, scope, variant, openRecord, widen }) => {
   const rows = scopedRefunds(db, scope).sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending') || a.requestedTs - b.requestedTs);
+  // Nothing matches: say so, with what lies outside, rather than an empty table.
+  if (!rows.length) {
+    const pending = db.refunds.filter((r) => r.status === 'pending').length;
+    const keys = [...activeFilters(scope), ...(scope.timeDefault ? [] : TIME_KEYS)];
+    return <FilteredEmpty what="refund requests" label={refundScopeLabel(scope)} scope={scope} widen={widen} keys={keys}
+      outside={pending ? `${plural(pending, 'pending refund')} outside this scope.` : 'No refunds are pending anywhere.'} />;
+  }
   return <DataTable maxRows={variant === 'compact' ? 5 : 8} columns={variant === 'compact' ? ['Refund', 'Amount', 'Status'] : ['Refund', 'Merchant', 'Amount', 'Reason', 'Requested', 'Status']}
     onRow={(i) => openRecord({ kind: 'refund', id: rows[i].id })} rowLabel={(i) => `Open refund ${rows[i].id}`}
     rows={rows.map((r) => variant === 'compact' ? [r.id, inr(r.amount), <StatusPill s={r.status} />]

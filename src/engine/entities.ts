@@ -1,6 +1,6 @@
 import type { PaymentMethod, Region, TxStatus } from '../data/types';
-import { LOCALE } from '../data/query';
-import type { Scope } from '../data/query';
+import { ALL_VALUES, LOCALE, allBut, maxLabel, minLabel, valueLabel } from '../data/query';
+import type { FilterKey, Scope } from '../data/query';
 import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS, startOfDay, todayWindow } from '../data/generate';
 import { levenshtein, matchRoot, normalise, tokenize } from './text';
 import { AREAS } from './catalog';
@@ -23,8 +23,8 @@ export interface Entities {
   compareIssue?: { kind: 'duplicate' | 'unsupported' | 'single'; dim: CompareDim; terms: string[]; known: string[] };
   /** Two calendar periods side by side ("today vs yesterday"); the scope's own period then spans both. */
   periods?: [Period, Period];
-  /** Human-readable chips ("Today", "Card", "Kestrel"…). */
-  mentions: { key: keyof Scope | 'urgency' | 'focus'; label: string; value?: string }[];
+  /** Human-readable chips ("Today", "Card", "Kestrel"…); `not` marks an excluded value ("Not Kestrel gateway"). */
+  mentions: { key: keyof Scope | 'urgency' | 'focus'; label: string; value?: string; not?: boolean }[];
   timeExplicit: boolean;
   /** Things the user asked to filter by that WebMorph cannot (e.g. cash): shown, never silently dropped. */
   ignored?: { term: string; note: string }[];
@@ -300,19 +300,88 @@ function parseDates(raw: string, now: number): TimeHit | { future: string } | un
   return range(first.day, first.day, first.word);
 }
 
-function parseAmount(t: string): { min?: number; max?: number } {
-  const unit = (n: string, u?: string) => {
-    let v = parseFloat(n.replace(/,/g, ''));
-    if (u === 'k') v *= 1e3; else if (u === 'l' || u === 'lakh' || u === 'lac') v *= 1e5; else if (u === 'cr') v *= 1e7;
-    return v;
+type Bounds = Pick<Scope, 'minAmount' | 'maxAmount' | 'minExclusive' | 'maxExclusive'>;
+const AMOUNT = '(?:rs\\.?|inr|₹)?\\s*(\\d+(?:\\.\\d+)?)\\s*(k|l|lakhs?|lacs?|cr|crores?)?\\b(?!\\s*(?:days?|hours?|hrs?|h|weeks?|wks?|months?|years?|mins?|minutes?|am|pm|%|pts?|points?)\\b)';
+/** Which way a bound points, and whether the amount itself is in: "above" leaves ₹5,000 out, "at least" keeps it. */
+const BOUND: [RegExp, 'min' | 'max', boolean][] = [
+  [/^(?:no|not) more than$|^at most$|^up ?to$|^max(?:imum)?$|^<=$/, 'max', false],
+  [/^(?:no|not) less than$|^at least$|^min(?:imum)?$|^>=$/, 'min', false],
+  [/^(?:more|greater|higher|bigger) than$|^over$|^above$|^>$/, 'min', true],
+  [/^(?:less|fewer|lower|smaller) than$|^under$|^below$|^<$/, 'max', true],
+];
+/**
+ * Amount bounds as written: "above ₹5,000" (strict), "at least 5k", "up to ₹1,00,000", "between ₹500 and ₹5,000".
+ * Digit-grouping commas, Indian or western, are read as one number. A number followed by a time unit ("over 7 days")
+ * is a period, not an amount.
+ */
+function parseAmount(raw: string): Bounds {
+  const t = normalise(raw.replace(/(\d),(?=\d)/g, '$1'));
+  const value = (n: string, u?: string) => {
+    let v = parseFloat(n);
+    if (u === 'k') v *= 1e3; else if (u && /^(l|lakh|lac)/.test(u)) v *= 1e5; else if (u && /^cr/.test(u)) v *= 1e7;
+    return Math.round(v);
   };
-  const out: { min?: number; max?: number } = {};
-  const re = /(over|above|more than|greater than|at least|>=?|under|below|less than|<=?)\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d+)?)\s*(k|l|lakh|lac|cr)?\b/g;
-  for (const m of t.matchAll(re)) {
-    const v = unit(m[2], m[3]);
-    if (/over|above|more|greater|least|>/.test(m[1])) out.min = v; else out.max = v;
+  const out: Bounds = {};
+  const between = t.match(new RegExp(`\\bbetween\\s*${AMOUNT}\\s*(?:and|to|-)\\s*${AMOUNT}`));
+  if (between) {
+    const [a, b] = [value(between[1], between[2]), value(between[3], between[4])].sort((x, y) => x - y);
+    return { minAmount: a, maxAmount: b };
   }
+  const re = new RegExp(`(?:\\b((?:no|not) more than|(?:no|not) less than|at least|at most|up ?to|(?:more|greater|higher|bigger|less|fewer|lower|smaller) than|over|above|under|below|minimum|maximum|min|max)\\b|(>=|<=|>|<))\\s*${AMOUNT}`, 'g');
+  for (const m of t.matchAll(re)) {
+    const op = (m[1] ?? m[2]).replace(/\s+/g, ' ');
+    const hit = BOUND.find(([r]) => r.test(op));
+    if (!hit) continue;
+    const v = value(m[3], m[4]);
+    if (hit[1] === 'min') { out.minAmount = v; out.minExclusive = hit[2] || undefined; } else { out.maxAmount = v; out.maxExclusive = hit[2] || undefined; }
+  }
+  for (const k of ['minExclusive', 'maxExclusive'] as const) if (!out[k]) delete out[k];
   return out;
+}
+
+// ---------------------------------------------------------------- exclusions
+
+/** Words that start an exclusion ("except Kestrel", "not on UPI", "other than Saffron Kitchen"). */
+const EXCLUDING = ['except', 'excluding', 'exclude', 'excl', 'without', 'besides', 'other than', 'apart from', 'but not', 'anything but', 'everything but', 'all but', 'leaving out', 'not'];
+/** Words that may lead into the names ("except on Kestrel", "other than in South"). */
+const LEADING = new Set(['on', 'via', 'through', 'thru', 'from', 'in', 'at', 'for', 'the', 'any', 'by']);
+/** Words that may join the names ("Kestrel and Nimbus", "Kestrel gateway or UPI"); a preposition only after one of these. */
+const JOINING = new Set(['and', 'or', 'nor', 'gateway', 'gateways', 'region', 'regions', 'method', 'methods', 'merchant', 'merchants', 'bank', 'banks', 'payments', 'transactions']);
+const NAME_WORDS = new Set([
+  ...Object.values(ALL_VALUES).flatMap((vs) => vs.flatMap((v) => v.toLowerCase().split(' '))),
+  'upi', 'card', 'cards', 'credit', 'debit', 'visa', 'mastercard', 'rupay', 'netbanking', 'net', 'banking', 'nb', 'wallet', 'wallets', 'northern', 'southern', 'eastern', 'western',
+  // Outcomes: "payments that are not failed".
+  'failed', 'failing', 'declined', 'pending', 'refunded', 'successful', 'succeeded', 'completed',
+]);
+const nameWord = (tok: string) => NAME_WORDS.has(tok) || (tok.length >= 5 && [...NAME_WORDS].some((w) => w.length >= 5 && levenshtein(tok, w) <= 1));
+
+/**
+ * Splits a request into what it includes and what it leaves out: "failed payments today except on Kestrel and
+ * Nimbus" → kept "failed payments today", out "kestrel and nimbus". "Not" counts only when names follow it.
+ */
+export function splitExclusions(t: string): { kept: string; out: string } {
+  const toks = t.split(' ');
+  const keep: string[] = [], out: string[] = [];
+  for (let i = 0; i < toks.length;) {
+    const word = EXCLUDING.find((w) => toks.slice(i, i + w.split(' ').length).join(' ') === w);
+    if (word) {
+      // "except on Kestrel and Nimbus in South": the names, and the words joining them; "in South" applies to all.
+      let j = i + word.split(' ').length;
+      const span: string[] = [];
+      let lead = true;
+      while (j < toks.length) {
+        const w = toks[j];
+        if (nameWord(w)) lead = false;
+        else if (/^(?:and|or|nor)$/.test(w)) lead = true;
+        else if (!(lead ? LEADING.has(w) : JOINING.has(w))) break;
+        span.push(w); j++;
+      }
+      while (span.length && !nameWord(span[span.length - 1]) && !/^(?:gateways?|regions?|methods?|merchants?|banks?)$/.test(span[span.length - 1])) { span.pop(); j--; }
+      if (span.some(nameWord)) { out.push(...span); keep.push(' '); i = j; continue; }
+    }
+    keep.push(toks[i++]);
+  }
+  return { kept: keep.join(' ').replace(/\s+/g, ' ').trim(), out: out.join(' ') };
 }
 
 /** Words that belong to tasks, not to names: "reconcile the books" must not pick the merchant Lumen Books. */
@@ -401,7 +470,9 @@ function fieldCompare(t: string, named: [CompareDim, string[]][]): Entities['com
 
 export function extractEntities(typed: string, now: number): Entities {
   const text = repairQuery(typed).text;
-  const t = normalise(text);
+  const full = normalise(text);
+  // Names after "except" / "not on" / "other than" are left out, never filtered to; everything else reads as usual.
+  const { kept: t, out: tOut } = splitExclusions(full);
   const scope: Scope = {};
   const mentions: Entities['mentions'] = [];
 
@@ -417,8 +488,31 @@ export function extractEntities(typed: string, now: number): Entities {
     mentions.push({ key: 'timeLabel', label: time.label });
   }
 
-  const methods = METHOD_WORDS.filter(([re]) => re.test(t)).map(([, m]) => m);
-  if (methods.length) { scope.methods = methods; methods.forEach((m) => mentions.push({ key: 'methods', label: m, value: m })); }
+  const namesIn = (x: string): Record<FilterKey, string[]> => {
+    const merchants = x ? findNames(x, MERCHANTS) : [];
+    if (x) for (const [re, m] of ALIAS_RE) if (re.test(x) && !merchants.includes(m)) merchants.push(m);
+    merchants.sort((a, b) => MERCHANTS.indexOf(a as typeof MERCHANTS[number]) - MERCHANTS.indexOf(b as typeof MERCHANTS[number]));
+    return {
+      methods: METHOD_WORDS.filter(([re]) => re.test(x)).map(([, m]) => m), regions: REGION_WORDS.filter(([re]) => re.test(x)).map(([, r]) => r),
+      gateways: x ? findNames(x, GATEWAYS) : [], banks: x ? findNames(x, BANKS) : [], merchants,
+    };
+  };
+  const named = namesIn(t);
+  const outNames = namesIn(tOut);
+  /** A filter's chips; an exclusion ("except Kestrel") filters to every other value and says "Not Kestrel gateway". */
+  const setList = (k: FilterKey, label: (v: string) => string) => {
+    const out = outNames[k].filter((v) => !named[k].includes(v));
+    if (named[k].length) {
+      (scope as Record<string, unknown>)[k] = named[k].filter((v) => !out.includes(v));
+      named[k].forEach((v) => mentions.push({ key: k, label: label(v), value: v }));
+    } else if (out.length && out.length < ALL_VALUES[k].length) {
+      (scope as Record<string, unknown>)[k] = allBut(k, out);
+      scope.exclude = { ...scope.exclude, [k]: out };
+      out.forEach((v) => mentions.push({ key: k, label: `Not ${valueLabel(k, v)}`, value: v, not: true }));
+    }
+  };
+  const methods = named.methods;
+  setList('methods', (m) => m);
 
   const compareAsked = /\b(vs|versus|v|compare\w*|against|between)\b/.test(t);
   const ignored: NonNullable<Entities['ignored']> = [];
@@ -432,27 +526,31 @@ export function extractEntities(typed: string, now: number): Entities {
       : `“${m[0]}” isn't a tracked digital method — showing ${methods.length ? `${methods.join(' and ')} only` : 'all methods'}` });
   }
 
-  const regions = REGION_WORDS.filter(([re]) => re.test(t)).map(([, r]) => r);
-  if (regions.length) { scope.regions = regions; regions.forEach((r) => mentions.push({ key: 'regions', label: `${r} region`, value: r })); }
+  const regions = named.regions;
+  setList('regions', (r) => `${r} region`);
 
   // Words like "refund" or "settle" must not become a status filter; only explicit status adjectives do.
-  const statuses = STATUS_WORDS.filter(([re]) => re.test(t)).map(([, s]) => s);
+  // An outcome left out ("not failed") keeps every other outcome, each named.
+  const statusesIn = (x: string) => STATUS_WORDS.filter(([re]) => re.test(x)).map(([, s]) => s);
+  const outStatuses = tOut ? statusesIn(tOut) : [];
+  const said = statusesIn(t);
+  const statuses = said.length ? said : outStatuses.length ? (['success', 'failed', 'pending', 'refunded'] as TxStatus[]).filter((x) => !outStatuses.includes(x)) : [];
   if (statuses.length) { scope.statuses = statuses; statuses.forEach((s) => mentions.push({ key: 'statuses', label: s[0].toUpperCase() + s.slice(1), value: s })); }
 
-  const gateways = findNames(t, GATEWAYS);
-  if (gateways.length) { scope.gateways = gateways; gateways.forEach((g) => mentions.push({ key: 'gateways', label: `${g} gateway`, value: g })); }
+  const gateways = named.gateways;
+  setList('gateways', (g) => `${g} gateway`);
 
-  const banks = findNames(t, BANKS);
-  if (banks.length) { scope.banks = banks; banks.forEach((b) => mentions.push({ key: 'banks', label: b, value: b })); }
+  const banks = named.banks;
+  setList('banks', (b) => b);
 
-  const merchants = findNames(t, MERCHANTS);
-  for (const [re, m] of ALIAS_RE) if (re.test(t) && !merchants.includes(m)) merchants.push(m);
-  merchants.sort((a, b) => MERCHANTS.indexOf(a as typeof MERCHANTS[number]) - MERCHANTS.indexOf(b as typeof MERCHANTS[number]));
-  if (merchants.length) { scope.merchants = merchants; merchants.forEach((m) => mentions.push({ key: 'merchants', label: m, value: m })); }
+  const merchants = named.merchants;
+  setList('merchants', (m) => m);
 
-  const amt = parseAmount(t);
-  if (amt.min !== undefined) { scope.minAmount = amt.min; mentions.push({ key: 'minAmount', label: `≥ ₹${amt.min.toLocaleString('en-IN')}` }); }
-  if (amt.max !== undefined) { scope.maxAmount = amt.max; mentions.push({ key: 'maxAmount', label: `≤ ₹${amt.max.toLocaleString('en-IN')}` }); }
+  // Amounts as typed: "above ₹5,000" keeps its meaning (strictly above), and bounds that contradict each other are
+  // kept as typed (the header says no payment can meet them) rather than dropped or swapped.
+  Object.assign(scope, parseAmount(text));
+  if (scope.minAmount !== undefined) mentions.push({ key: 'minAmount', label: minLabel(scope) });
+  if (scope.maxAmount !== undefined) mentions.push({ key: 'maxAmount', label: maxLabel(scope) });
 
   const strong = [...text.toLowerCase().matchAll(URGENT_STRONG)].map((m) => m[0]);
   const weak = [...text.toLowerCase().matchAll(URGENT_WEAK)].map((m) => m[0]);
@@ -478,7 +576,12 @@ export function extractEntities(typed: string, now: number): Entities {
   // none) against every value of its kind, the named one first.
   const field = !best && (compareAsked || /\b(rank\w*|stack up|league)\b/.test(t)) ? fieldCompare(t, candidates) : undefined;
   if (best) compare = { dim: best[0], values: [...best[1]].sort((a, b) => at(a) - at(b)) };
-  else if (field) compare = field;
+  else if (field) {
+    // "Compare the gateways except Kestrel": the ones left.
+    const out = scope.exclude?.[({ method: 'methods', merchant: 'merchants', gateway: 'gateways', region: 'regions', bank: 'banks' } as const)[field.dim]] ?? [];
+    const values = field.values.filter((v) => !out.includes(v));
+    if (values.length >= 2) compare = { ...field, values };
+  }
   else if (!compareAsked && !merchants.length && !gateways.length && (HEALTH.test(t) || bare(t, candidates))) {
     // "How is UPI doing?", "Meridian Bank success rate", or just "upi": one method, bank or region is the subject,
     // so it is read against the rest of its kind ("UPI ranks 2nd of 4 methods"). "How are the regions (or my
@@ -497,7 +600,11 @@ export function extractEntities(typed: string, now: number): Entities {
     else {
       // One recognised name on one side of "vs": the same name twice, or an unknown second name.
       const single = candidates.find(([, v]) => v.length === 1);
-      if (single && vsAt >= 0) {
+      // A name of one kind on each side of "vs" ("Kestrel vs Meridian Bank": a gateway and a bank) is not a
+      // comparison of peers: no issue here, and the conversation asks which comparison is meant.
+      const sides = candidates.filter(([, v]) => v.length === 1).map(([, v]) => at(v[0]));
+      const twoKinds = sides.some((i) => i < vsAt) && sides.some((i) => i > vsAt) && !candidates.some(([, v]) => v.length === 1 && mentionsOf(t, v[0].toLowerCase()) >= 2);
+      if (single && vsAt >= 0 && !twoKinds) {
         const name = single[1][0];
         compareIssue = { kind: mentionsOf(t, name.toLowerCase()) >= 2 || (single[0] === 'method' && said.length >= 2) ? 'duplicate' : 'single', dim: single[0], terms: [name], known: [name] };
       }
@@ -526,5 +633,5 @@ export function droppedMentions(current: Entities, next: Entities): string[] {
  * timestamps, so "last week" → "last month" or "card" → "upi" is a change, but re-typing the same text is not.
  */
 export function entitySignature(e: Entities): string {
-  return JSON.stringify([e.mentions.map((m) => `${m.key}:${m.value ?? m.label}`).sort(), e.urgency, e.compare?.values ?? [], e.periods ?? [], e.compareIssue ? [e.compareIssue.kind, ...e.compareIssue.terms] : [], e.focus?.areas ?? []]);
+  return JSON.stringify([e.mentions.map((m) => `${m.not ? '!' : ''}${m.key}:${m.value ?? m.label}`).sort(), e.urgency, e.compare?.values ?? [], e.periods ?? [], e.compareIssue ? [e.compareIssue.kind, ...e.compareIssue.terms] : [], e.focus?.areas ?? []]);
 }

@@ -3,7 +3,7 @@ import { ago, applyScope, dateOf, inr, pct, plural, rateText, summarize, timeOf,
 import { api } from '../data/store';
 import { GATEWAYS } from '../data/generate';
 import {
-  decisionOf, isOpenDispute, refundBatch, scopedDisputes, scopedRefunds, settlementMismatches, suspiciousCustomers, txById,
+  decisionOf, isOpenDispute, refundBatch, refundScopeLabel, scopedDisputes, scopedRefunds, settlementMismatches, suspiciousCustomers, txById,
 } from '../data/scoped';
 import { BrandName, Icon } from '../components/Icons';
 import { BarList, DataTable, Empty, Kpi, KpiRow, Pill, Sparkline, TableWrap, TrendRows } from './primitives';
@@ -168,7 +168,7 @@ export const settlementRecap: W = ({ db, scope, openRecord }) => {
 /** Each flagged refund with what decides it: why it was flagged, the payment behind it and the customer's refund history. */
 export const refundReview: W = ({ db, scope, openRecord }) => {
   const list = scopedRefunds(db, scope).filter((r) => r.status === 'pending' && r.flagged);
-  if (!list.length) return <div className="stack"><div className="callout tone-good"><Icon name="check" /> No flagged refunds left to verify{scope.merchants?.length ? ` for ${scope.merchants.join(', ')}` : ''}.</div></div>;
+  if (!list.length) return <div className="stack"><div className="callout tone-good"><Icon name="check" /> No flagged refunds left to verify for {refundScopeLabel(scope)}.</div></div>;
   const byId = txById(db);
   return (
     <ul className="cards">
@@ -198,14 +198,15 @@ export const refundReview: W = ({ db, scope, openRecord }) => {
 };
 
 export const refundBulk: W = ({ db, scope }) => {
-  const at = actionScope(scope, { empty: 'All merchants' });
+  // The preview names the period too when the request named one ("Yesterday · Card · Saffron Kitchen").
+  const at = actionScope(scope, { time: !scope.timeDefault, empty: 'All merchants' });
   const b = refundBatch(db, scope);
   const last = latestReceipt(db, 'refunds', at.scopeKey);
   return (
     <div className="stack">
       {last && <ReceiptCard r={last} />}
       <ActionPreview verb="Process" noun={['refund', 'refunds']} scope={at.scope} ids={b.ids} amount={b.amount} onRun={() => api.processRefunds(b.ids, at)}
-        empty={<>Queue is clear for {at.scope}</>}
+        empty={<>No pending refunds match {at.scope}</>}
         table={{ columns: ['Refund', 'Merchant', 'Amount', 'Reason', 'Requested'], rows: b.ready.map((r) => [<code>{r.id}</code>, <BrandName name={r.merchant} />, inr(r.amount), r.reason, ago(r.requestedTs, db.now)]) }}
         note={b.held.length > 0 && <p className="small muted">{b.held.length} flagged refund{b.held.length > 1 ? 's' : ''} held back for manual verification: {b.held.map((r) => r.id).join(', ')}.</p>} />
     </div>

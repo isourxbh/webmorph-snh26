@@ -1,4 +1,5 @@
 import type { Attempt, PaymentMethod, Region, Transaction, TxStatus } from './types';
+import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS } from './generate';
 
 /** A data scope derived from the user's intent (time range, filters…). Widgets render inside it. */
 export interface Scope {
@@ -19,7 +20,71 @@ export interface Scope {
   regions?: Region[];
   minAmount?: number;
   maxAmount?: number;
+  /** "Above ₹5,000" leaves ₹5,000 itself out; "at least ₹5,000" keeps it. Likewise "below" vs "at most". */
+  minExclusive?: boolean;
+  maxExclusive?: boolean;
+  /**
+   * Values the request excluded ("except Kestrel"). The list itself then holds every other value, so each reader of
+   * the scope filters correctly; this only says how to name it ("Not Kestrel gateway").
+   */
+  exclude?: Partial<Record<FilterKey, string[]>>;
+  /** The task's own default window, not one the request named: backlogs (refund requests) are not cut by it. */
+  timeDefault?: boolean;
 }
+
+/** The filters with a fixed set of values. */
+export type FilterKey = 'methods' | 'regions' | 'gateways' | 'banks' | 'merchants';
+export const ALL_VALUES: Record<FilterKey, readonly string[]> = { methods: METHODS, regions: REGIONS, gateways: GATEWAYS, banks: BANKS, merchants: MERCHANTS };
+const SUFFIX: Partial<Record<FilterKey, string>> = { gateways: ' gateway', regions: ' region' };
+/** One value as its chip reads: "Kestrel gateway", "South region", "Card". */
+export const valueLabel = (k: FilterKey, v: string) => `${v}${SUFFIX[k] ?? ''}`;
+/** Every value except these: the list an exclusion stands for. */
+export const allBut = (k: FilterKey, out: readonly string[]) => ALL_VALUES[k].filter((v) => !out.includes(v));
+/** A filter in words: "Card / UPI", "Kestrel gateway", or "not Kestrel gateway" for an exclusion. */
+export function filterWords(s: Scope, k: FilterKey, sep = ' / '): string | undefined {
+  const ex = s.exclude?.[k];
+  if (ex?.length) return `not ${ex.join(' or ')}${SUFFIX[k] ?? ''}`;
+  const vs = s[k] as string[] | undefined;
+  return vs?.length ? `${vs.join(sep)}${SUFFIX[k] ?? ''}` : undefined;
+}
+const rupees = (n: number) => `₹${n.toLocaleString('en-IN')}`;
+/** "> ₹5,000" (above) or "≥ ₹5,000" (at least); "< ₹500" (below) or "≤ ₹500" (at most). */
+export const minLabel = (s: Scope) => `${s.minExclusive ? '>' : '≥'} ${rupees(s.minAmount!)}`;
+export const maxLabel = (s: Scope) => `${s.maxExclusive ? '<' : '≤'} ${rupees(s.maxAmount!)}`;
+/** Whether an amount is inside the scope's bounds, strict or inclusive as asked. */
+export const inAmount = (s: Scope, amount: number) =>
+  (s.minAmount === undefined || (s.minExclusive ? amount > s.minAmount : amount >= s.minAmount)) &&
+  (s.maxAmount === undefined || (s.maxExclusive ? amount < s.maxAmount : amount <= s.maxAmount));
+/** A bound in words: "above ₹5,000", "₹5,000 or more", "below ₹500", "₹500 or less". */
+export const amountWords = (s: Scope, k: 'minAmount' | 'maxAmount') => k === 'minAmount'
+  ? (s.minExclusive ? `above ${rupees(s.minAmount!)}` : `${rupees(s.minAmount!)} or more`)
+  : (s.maxExclusive ? `below ${rupees(s.maxAmount!)}` : `${rupees(s.maxAmount!)} or less`);
+/** The scope without a filter: its list, the exclusion that named it, and (for amounts) whether the bound is strict. */
+export function dropFilter(s: Scope, k: keyof Scope): Scope {
+  const out = { ...s };
+  delete out[k];
+  if (k === 'minAmount') delete out.minExclusive;
+  if (k === 'maxAmount') delete out.maxExclusive;
+  if (out.exclude && k in out.exclude) {
+    const ex = { ...out.exclude };
+    delete ex[k as FilterKey];
+    if (Object.keys(ex).length) out.exclude = ex; else delete out.exclude;
+  }
+  return out;
+}
+/** Only the values a request named: an exclusion ("except Kestrel") names no gateway to look at. */
+export function positiveScope(s: Scope): Scope {
+  let out = s;
+  for (const k of Object.keys(s.exclude ?? {}) as FilterKey[]) out = dropFilter(out, k);
+  return out;
+}
+/** Bounds no amount can meet ("above ₹5,000 and below ₹500"). */
+export const impossibleAmounts = (s: Scope) => s.minAmount !== undefined && s.maxAmount !== undefined
+  && (s.minAmount > s.maxAmount || (s.minAmount === s.maxAmount && (!!s.minExclusive || !!s.maxExclusive)));
+/** Why nothing can match, and the range the operator may have meant. */
+export const impossibleNote = (s: Scope) => impossibleAmounts(s)
+  ? `No payment can be ${amountWords(s, 'minAmount')} and ${amountWords(s, 'maxAmount')} at once, so nothing matches. For a range, try “between ${rupees(Math.min(s.minAmount!, s.maxAmount!))} and ${rupees(Math.max(s.minAmount!, s.maxAmount!))}”.`
+  : undefined;
 
 export function applyScope(txs: Transaction[], s: Scope, opts: { ignoreStatus?: boolean } = {}): Transaction[] {
   return txs.filter((t) =>
@@ -31,8 +96,7 @@ export function applyScope(txs: Transaction[], s: Scope, opts: { ignoreStatus?: 
     (!s.banks?.length || s.banks.includes(t.bank)) &&
     (!s.merchants?.length || s.merchants.includes(t.merchant)) &&
     (!s.regions?.length || s.regions.includes(t.region)) &&
-    (s.minAmount === undefined || t.amount >= s.minAmount) &&
-    (s.maxAmount === undefined || t.amount <= s.maxAmount));
+    inAmount(s, t.amount));
 }
 
 /**

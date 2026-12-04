@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { Scenario } from './data/generate';
 import { store, useDb } from './data/store';
-import type { Scope } from './data/query';
+import { allBut, dropFilter, filterWords, impossibleNote, type FilterKey, type Scope } from './data/query';
 import { useEnvironment } from './hooks/useEnvironment';
 import { detectIntent, type IntentResult } from './engine/detect';
 import { converse, type Choice, type Turn, type View } from './engine/converse';
@@ -239,7 +239,14 @@ export default function App() {
   /** The view on screen: what a follow-up in the command bar builds on. */
   const view: View = useMemo(() => ({ intent: session.intent, entities: session.entities, query: session.query }), [session.intent, session.entities, session.query]);
   /** Applies a turn of the conversation. A follow-up that keeps the task keeps your step and progress too. */
-  const take = useCallback((q: string, turn: Turn) => {
+  const take = useCallback((q: string, turn: Turn, typed = true) => {
+    // A typed answer to the question on screen: exactly as if that choice were picked (the bar shows its request).
+    if (turn.kind === 'apply' && turn.answer) {
+      const c = turn.answer;
+      if (typed) syncCommand(c.query);
+      apply(c.intent, c.entities, c.query, { ...turn.result, intent: c.intent, entities: c.entities, needsClarification: false });
+      return;
+    }
     if (turn.kind === 'apply') {
       const r = turn.result;
       const same = !!r.followUp && r.intent === session.intent;
@@ -250,9 +257,11 @@ export default function App() {
       setClarify({ query: q, result: turn.result, reason: 'unsure', turn });
       setAnnounce(turn.kind === 'ask' ? turn.question : turn.message);
     }
-  }, [apply, session.intent, session.stage, session.completed]);
+  }, [apply, session.intent, session.stage, session.completed, syncCommand]);
+  /** The question on screen, which typed text may answer. */
+  const asked = clarify?.turn?.kind === 'ask' ? clarify.turn : undefined;
   /** Typed in the command bar: read against the view on screen ("what about yesterday?"). */
-  const submit = useCallback((q: string) => take(q, converse(q, view, learned)), [take, view, learned]);
+  const submit = useCallback((q: string) => take(q, converse(q, view, learned, undefined, asked)), [take, view, learned, asked]);
   /** A request on its own (quick-start cards, examples): never a follow-up. */
   const submitFresh = useCallback((q: string) => take(q, converse(q, null, learned)), [take, learned]);
   /** An answer to a question, or a way forward from a request that can't run: applied as it stands. */
@@ -279,14 +288,20 @@ export default function App() {
   // ---- entity chips: remove / refine re-plans instantly ----
   const removeMention = (i: number) => {
     const m = session.entities.mentions[i];
-    const scope: Scope = { ...session.entities.scope };
+    let scope: Scope = { ...session.entities.scope };
     let { urgency, timeExplicit, compare, periods } = session.entities;
     let focus = session.entities.focus;
     if (m.key === 'timeLabel') { for (const k of ['from', 'to', 'timeLabel', 'live', 'rolling', 'day'] as const) delete scope[k]; timeExplicit = false; periods = undefined; }
     else if (m.key === 'urgency') urgency = 0;
     else if (m.key === 'focus') focus = focus && { ...focus, areas: focus.areas.filter((a) => a !== m.value) };
-    else if (m.key === 'minAmount' || m.key === 'maxAmount') delete scope[m.key];
-    else {
+    else if (m.key === 'minAmount' || m.key === 'maxAmount') scope = dropFilter(scope, m.key);
+    else if (m.not) {
+      // "Not Kestrel gateway" removed: Kestrel is back in; with nothing left out, the filter is gone.
+      const k = m.key as FilterKey;
+      const out = (scope.exclude?.[k] ?? []).filter((v) => v !== m.value);
+      if (out.length) scope = { ...scope, [k]: allBut(k, out), exclude: { ...scope.exclude, [k]: out } };
+      else scope = dropFilter(scope, k);
+    } else {
       const arr = (scope[m.key] as string[] | undefined)?.filter((v) => v !== m.value);
       (scope as Record<string, unknown>)[m.key] = arr?.length ? arr : undefined;
       if (compare) { const values = compare.values.filter((v) => v !== m.value); compare = values.length >= 2 ? { ...compare, values } : undefined; }
@@ -297,8 +312,7 @@ export default function App() {
 
   const widen = useCallback((keys: (keyof Scope)[]) => {
     morph(() => setSession((s) => {
-      const scope = { ...s.entities.scope };
-      keys.forEach((k) => { delete scope[k]; });
+      const scope = keys.reduce(dropFilter, { ...s.entities.scope });
       // Widening the window means every date: mark it as chosen, so the task's default window is not put back.
       const allDates = keys.includes('timeLabel') || keys.includes('day');
       return { ...s, entities: { ...s.entities, scope, compare: undefined, ...(allDates ? { timeExplicit: true } : {}),
@@ -381,7 +395,7 @@ export default function App() {
   const stageLabel = plan.mode === 'workflow' ? plan.stages[Math.min(panel === 'workspaces' ? wsStage.current : activeStage, plan.stages.length - 1)]?.label : undefined;
   const workspaceName = session.intent === 'investigate_failures' && inc
     ? `${inc.id} · ${inc.resolvedAt ? 'resolved' : stageLabel}`
-    : [plan.label, session.entities.scope.merchants?.join(' & '), stageLabel].filter(Boolean).join(' · ');
+    : [plan.label, filterWords(session.entities.scope, 'merchants', ' & '), stageLabel].filter(Boolean).join(' · ');
   const saveWorkspace = (name: string, notes: string) => {
     const savedStage = Math.min(wsStage.current, plan.stages.length - 1);
     const st = plan.stages[savedStage];
@@ -421,8 +435,12 @@ export default function App() {
   const deleteWorkspace = (id: string) => setWorkspaces(storeWorkspaces(workspaces.filter((w) => w.id !== id)).kept);
   // Long windows ("last year") reach past the demo data: say so instead of drawing empty months.
   const firstTx = dataStart(db);
-  const notices = plan.scope.from !== undefined && plan.scope.from < firstTx - 3_600_000
-    ? [`Demo data starts ${dateOf(firstTx)} — “${plan.scope.timeLabel}” shows the ${Math.round((db.now - firstTx) / 86_400_000)} days available`] : [];
+  const notices = [
+    ...(plan.scope.from !== undefined && plan.scope.from < firstTx - 3_600_000
+      ? [`Demo data starts ${dateOf(firstTx)} — “${plan.scope.timeLabel}” shows the ${Math.round((db.now - firstTx) / 86_400_000)} days available`] : []),
+    // Bounds that contradict each other are kept as typed, and said to match nothing.
+    ...(impossibleNote(plan.scope) ? [impossibleNote(plan.scope)!] : []),
+  ];
   const simulated = sim.device !== 'auto' && sim.device !== env.device;
   const classes = [
     'app', `density-${plan.density}`, `device-${ctx.device}`, `urgency-${plan.urgency}`, clarify && 'clarifying',
@@ -441,7 +459,7 @@ export default function App() {
         </button>
         <CommandBar learned={learned} view={view} currentKey={entitySignature(session.entities)} sync={cmdSync}
           onSubmit={submit} liveMorph={liveMorph} setLiveMorph={setLiveMorph}
-          onLiveApply={(q, turn) => take(q, turn)} />
+          asked={asked} onLiveApply={(q, turn) => take(q, turn, false)} />
         <div className="topbar-actions">
           <button className={`live-toggle ${live ? 'on' : ''}`} onClick={() => { setLive(!live); if (!live) setSnapshotAt(null); }} aria-pressed={live} aria-label="Live data" title={live ? 'Pause live data' : 'Resume live data'}>
             <span className="live-dot" aria-hidden /><span className="hide-sm">{live ? 'Live' : 'Paused'}</span>

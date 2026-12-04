@@ -27,7 +27,7 @@ interface SpeechRecognitionLike { lang: string; interimResults: boolean; onresul
  * examples when empty) opens on focus and collapses once a task is applied. Fully keyboard operable as a
  * combobox: ↑ / ↓ pick an option, Enter runs it, Escape closes the panel.
  */
-export function CommandBar({ learned, view, currentKey, sync, onSubmit, onLiveApply, liveMorph, setLiveMorph }: {
+export function CommandBar({ learned, view, currentKey, sync, onSubmit, onLiveApply, liveMorph, setLiveMorph, asked }: {
   learned: Learned;
   /** What the canvas shows now: a request is read against it (follow-ups keep what they don't change). */
   view: View;
@@ -37,6 +37,8 @@ export function CommandBar({ learned, view, currentKey, sync, onSubmit, onLiveAp
   sync: { text: string; n: number };
   onSubmit: (q: string) => void;
   onLiveApply: (q: string, turn: Turn) => void;
+  /** The question on screen: typing one of its answers previews (and applies) that answer. */
+  asked?: Extract<Turn, { kind: 'ask' }>;
   liveMorph: boolean;
   setLiveMorph: (v: boolean) => void;
 }) {
@@ -73,9 +75,9 @@ export function CommandBar({ learned, view, currentKey, sync, onSubmit, onLiveAp
   // a follow-up of it.
   useEffect(() => {
     if (!text.trim()) { setTurn(null); return; }
-    const t = setTimeout(() => setTurn(converse(text, view, learned)), 90);
+    const t = setTimeout(() => setTurn(converse(text, view, learned, undefined, asked)), 90);
     return () => clearTimeout(t);
-  }, [text, learned, view]);
+  }, [text, learned, view, asked]);
   const preview = turn?.result ?? null;
   const ready = turn?.kind === 'apply' ? turn.result : null;
   const live = text.trim() ? liveApplicable(text, turn) : null;

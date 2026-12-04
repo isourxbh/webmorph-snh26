@@ -209,7 +209,9 @@ describe('two plausible readings: one focused question', () => {
 
   it('names of two kinds in one comparison, and “compare” with nothing to compare', () => {
     const mixed = asked(converse('compare kestrel and meridian bank', HOME, undefined, NOW));
-    expect(mixed.choices.map((c) => c.entities.compare?.focus)).toEqual(['Kestrel', 'Meridian Bank']);
+    // Each against its own kind, or the first against its kind on the second's payments only.
+    expect(mixed.choices.map((c) => c.entities.compare?.focus)).toEqual(['Kestrel', 'Meridian Bank', 'Kestrel']);
+    expect(mixed.choices[2].entities.scope.banks).toEqual(['Meridian Bank']);
     expect(asked(converse('compare all', HOME, undefined, NOW)).choices).toHaveLength(5);
   });
 

@@ -80,6 +80,7 @@ const ENTITY_TAGS = (e: Entities): string[] => {
 /** Resolve the data window: explicit time from the request, else the task's sensible default. */
 export function resolveScope(intent: IntentId, e: Entities, now: number): { scope: Scope; defaulted: boolean } {
   const scope = { ...e.scope };
+  delete scope.timeDefault;
   if (scope.live) {
     if (scope.rolling && scope.from !== undefined && scope.to !== undefined) scope.from = now - (scope.to - scope.from);
     scope.to = now;
@@ -94,7 +95,7 @@ export function resolveScope(intent: IntentId, e: Entities, now: number): { scop
   if (!e.timeExplicit && def) {
     if (def === 'today') { const w = todayWindow(now); Object.assign(scope, { from: w.from, to: w.to, timeLabel: w.label, live: true }); }
     else Object.assign(scope, { from: now - def * 3_600_000, to: now, timeLabel: def === 168 ? 'Last 7 days' : `Last ${def}h`, live: true });
-    return { scope, defaulted: true };
+    return { scope: { ...scope, timeDefault: true }, defaulted: true };
   }
   return { scope, defaulted: false };
 }

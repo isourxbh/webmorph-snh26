@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Database } from '../data/types';
 import type { Scenario } from '../data/generate';
-import { ago, inr, pct, plural, timeOf, type Scope } from '../data/query';
+import { ago, filterWords, inr, pct, plural, timeOf, valueLabel, type FilterKey, type Scope } from '../data/query';
 import { todayWindow } from '../data/generate';
 import { duration, incidentStatus } from '../data/incident';
 import type { SavedWorkspace } from '../data/workspaces';
@@ -110,8 +110,8 @@ export function layoutSummary(plan: LayoutPlan, entities: Entities): string {
   const s = entities.scope;
   const owner = s.merchants?.length === 1 && !entities.compare ? `${s.merchants[0]}’s ` : '';
   const versus = entities.compare ? `${entities.compare.values.join(' vs ')}: ` : '';
-  const filters = [...(s.methods ?? []), ...(s.gateways ?? []).map((g) => `${g} gateway`), ...(s.regions ?? []).map((r) => `${r} region`), ...(s.banks ?? []),
-    ...(s.merchants && (s.merchants.length > 1) && !entities.compare ? s.merchants : [])].filter((f) => !entities.compare?.values.includes(f));
+  const filters = (['methods', 'gateways', 'regions', 'banks', 'merchants'] as FilterKey[]).flatMap((k) => s.exclude?.[k] ? [filterWords(s, k)!]
+    : ((s[k] as string[] | undefined) ?? []).filter((v) => !entities.compare?.values.includes(v) && (k !== 'merchants' || (s.merchants!.length > 1 && !entities.compare))).map((v) => valueLabel(k, v)));
   const shape = plan.mode === 'workflow' ? `, in ${plural(plan.stages.length, 'step')}` : plan.mode === 'custom' ? `, ${plan.stages[0].widgets.length} widgets` : '';
   return `Showing ${versus}${owner}${SHOWS[plan.intent]}${filters.length ? ` (${filters.join(', ')})` : ''}${period(plan.scope.timeLabel)}${shape}.`;
 }

@@ -1,7 +1,8 @@
 import { INTENTS, INTENT_LIST, type IntentId } from './intents';
 import { AREA_BY_ID } from './catalog';
-import { HEALTH, bare, extractEntities, type CompareDim, type Entities } from './entities';
+import { HEALTH, bare, extractEntities, splitExclusions, type CompareDim, type Entities } from './entities';
 import { matchRoot, normalise, tokenize } from './text';
+import { positiveScope } from '../data/query';
 import { knownWord, repairQuery, type Repair } from './spell';
 import type { Learned } from './adaptation';
 
@@ -58,7 +59,9 @@ const WEAK_FUZZY = 2.5;
 export function detectIntent(query: string, learned?: Learned, now = Date.now()): IntentResult {
   // Run-together words and typos are repaired first ("upivs" → "upi vs"); the repairs are reported, never hidden.
   const fixed = repairQuery(query);
-  const tokens = tokenize(fixed.text);
+  // "Between ₹500 and ₹5,000" is an amount range, not a comparison; words left out ("not failed", "except Kestrel
+  // gateway") name what to leave out, not the task.
+  const tokens = tokenize(splitExclusions(normalise(fixed.text.replace(/\bbetween\s+(?=(?:rs\.?|inr|₹)?\s*\d)/gi, ' '))).kept);
   const norm = normalise(fixed.text);
   const entities = extractEntities(fixed.text, now);
   const repairs = fixed.fixes.length ? { repairs: fixed.fixes } : {};
@@ -97,7 +100,8 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
   const taskWords = ranked.some((r) => r.evidence.length > 0);
   const unknown = norm.split(' ').some((w) => w.length >= 3 && !/\d/.test(w) && !knownWord(w));
   const boost = (id: IntentId, term: string, weight: number) => ranked.find((r) => r.intent === id)!.evidence.push({ term, weight });
-  const s = entities.scope;
+  // Only what the request named: "except Kestrel" makes no gateway the subject.
+  const s = positiveScope(entities.scope);
   if (s.statuses?.includes('failed')) boost('investigate_failures', 'status: failed', 1.5);
   // A merchant name is the subject of "how is X doing?", but only a filter in "process refunds for X":
   // it argues for merchant health strongly only when no other task has clear keyword evidence of its own.

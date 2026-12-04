@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { applyScope, dateOf, inr, plural, rateText, series, summarize, timeOf, type Scope } from '../data/query';
-import { isOpenDispute, scopedDisputes, scopedSettlements, suspiciousCustomers, type CompareDim } from '../data/scoped';
+import { isOpenDispute, refundScopeLabel, scopedDisputes, scopedRefunds, scopedSettlements, suspiciousCustomers, type CompareDim } from '../data/scoped';
 import { incidentStatus, inSegment } from '../data/incident';
 import { METHODS } from '../data/generate';
 import type { Database, Transaction } from '../data/types';
@@ -169,14 +169,16 @@ export const merchantTrend: W = ({ db, scope }) => {
 
 /** Refund verification: requests per day, so a burst of requests is visible next to the flagged ones. */
 /** Requests over the span the queue actually covers (no run of empty days before the first request). */
-export const refundTrend: W = ({ db, variant }) => {
-  if (!db.refunds.length) return <Empty>No refund requests yet.</Empty>;
-  const first = Math.min(...db.refunds.map((r) => r.requestedTs));
+export const refundTrend: W = ({ db, scope, variant }) => {
+  // The same refunds as the queue beside it: merchant, linked payment and (when named) request date.
+  const refunds = scopedRefunds(db, scope);
+  if (!refunds.length) return <Empty>No refund requests for {refundScopeLabel(scope)}.</Empty>;
+  const first = Math.min(...refunds.map((r) => r.requestedTs));
   // Up to four days: one point every six hours; longer: one per day.
   const step = db.now - first <= 4 * DAY ? DAY / 4 : DAY;
   const n = Math.max(2, Math.ceil((db.now - first) / step));
   const from = db.now - n * step;
-  const buckets = Array.from({ length: n }, (_, i) => db.refunds.filter((r) => r.requestedTs >= from + i * step && r.requestedTs < from + (i + 1) * step));
+  const buckets = Array.from({ length: n }, (_, i) => refunds.filter((r) => r.requestedTs >= from + i * step && r.requestedTs < from + (i + 1) * step));
   const labels = buckets.map((_, i) => step < DAY ? `${dateOf(from + i * step)} ${timeOf(from + i * step)}` : dateOf(from + i * step));
   const per = step < DAY ? '6 hours' : 'day';
   return <LineChart title={`Refund requests per ${per}`} values={buckets.map((d) => d.length)} labels={labels} text={variant === 'text'}

@@ -1,6 +1,6 @@
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Database, Receipt, ReceiptKind, Transaction } from '../data/types';
-import { LOCALE, applyScope, dateOf, inr, inrExact, pct, rateText, series, timeOf, type Scope, type Summary } from '../data/query';
+import { LOCALE, applyScope, dateOf, filterWords, inr, inrExact, maxLabel, minLabel, pct, rateText, series, timeOf, type FilterKey, type Scope, type Summary } from '../data/query';
 import { todayWindow } from '../data/generate';
 import { scopeKey, scopeLabel } from '../data/scoped';
 import type { ActionScope } from '../data/store';
@@ -185,17 +185,17 @@ export const latestReceipt = (db: Database, kind: ReceiptKind, key: string) => d
 /** Filters that can hide results, with a readable description of what is active. */
 export const NARROWING: (keyof Scope)[] = ['methods', 'regions', 'gateways', 'banks', 'merchants', 'minAmount', 'maxAmount'];
 export const activeFilters = (scope: Scope) => NARROWING.filter((k) => scope[k] !== undefined && (!Array.isArray(scope[k]) || (scope[k] as unknown[]).length));
-export const filterText = (scope: Scope) => activeFilters(scope).map((k) => Array.isArray(scope[k]) ? (scope[k] as string[]).join(' / ') : k === 'minAmount' ? `≥ ${inr(scope.minAmount!)}` : `≤ ${inr(scope.maxAmount!)}`).join(', ');
+export const filterText = (scope: Scope) => activeFilters(scope).map((k) => Array.isArray(scope[k]) ? filterWords(scope, k as FilterKey)! : k === 'minAmount' ? minLabel(scope) : maxLabel(scope)).join(', ');
 /** Everything that sets the time window (`day` is a settlement day, e.g. "yesterday's settlements"). */
 export const TIME_KEYS: (keyof Scope)[] = ['from', 'to', 'timeLabel', 'live', 'rolling', 'day'];
 
 /** A compact empty state that says what your filters hid and offers to widen them, instead of a big blank card. */
-export function FilteredEmpty({ what, outside, scope, widen, keys }: { what: string; outside: ReactNode; scope: Scope; widen: WidgetProps['widen']; keys?: (keyof Scope)[] }) {
+export function FilteredEmpty({ what, outside, scope, widen, keys, label }: { what: string; outside: ReactNode; scope: Scope; widen: WidgetProps['widen']; keys?: (keyof Scope)[]; label?: string }) {
   return (
     <div className="empty-filtered">
       <Icon name="info" size={14} />
       <div className="grow">
-        <strong>No {what} for {keys ? scope.timeLabel ?? 'this window' : filterText(scope)}.</strong> <span className="muted">{outside}</span>
+        <strong>No {what} for {label ?? (keys ? scope.timeLabel ?? 'this window' : filterText(scope))}.</strong> <span className="muted">{outside}</span>
       </div>
       <button className="btn ghost sm" onClick={() => widen(keys ?? activeFilters(scope))}>Show all</button>
     </div>

@@ -86,7 +86,7 @@ export const CATALOG: WidgetMeta[] = [
   W('recovery_trend', 'Recovery check', 'chart', ['failures', 'action'], 0.4, { sub: 'The affected segment against everything else', timed: true }),
   W('settlement_trend', 'Settled per day', 'chart', ['settlements'], 0.4, { sub: 'Each gateway, every settled day on record' }),
   W('merchant_trend', 'Top merchants over time', 'chart', ['merchants', 'revenue'], 0.4, { sub: 'Net revenue, one scale', timed: true }),
-  W('refund_trend', 'Refund requests', 'chart', ['refunds'], 0.4, { sub: 'New requests over time, every merchant' }),
+  W('refund_trend', 'Refund requests', 'chart', ['refunds'], 0.4, { sub: 'New requests over time' }),
   W('dispute_calendar', 'Amount due by day', 'chart', ['disputes'], 0.4, { sub: 'Open disputes over the next two weeks' }),
   W('risk_spread', 'Payments by risk score', 'chart', ['fraud', 'risk'], 0.4, { sub: 'Scores of 80 or more count as high risk', timed: true }),
   W('risk_trend', 'High-risk payments over time', 'chart', ['fraud', 'risk'], 0.4, { sub: 'Payments scored 80 or more', timed: true }),

@@ -1,6 +1,6 @@
 import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS } from '../data/generate';
-import { LOCALE } from '../data/query';
-import type { Scope } from '../data/query';
+import { LOCALE, amountWords, maxLabel, minLabel, valueLabel } from '../data/query';
+import type { FilterKey, Scope } from '../data/query';
 import { AREA_BY_ID } from './catalog';
 import { detectIntent, type IntentResult } from './detect';
 import { HEALTH, extractEntities, futureTime, parseTime, periodWords, type CompareDim, type Entities } from './entities';
@@ -29,7 +29,8 @@ export interface View { intent: IntentId; entities: Entities; query: string }
 export interface Choice { label: string; query: string; intent: IntentId; entities: Entities }
 
 export type Turn =
-  | { kind: 'apply'; result: IntentResult & { intent: IntentId } }
+  /** `answer`: the text answered the question on screen, as picking that choice would. */
+  | { kind: 'apply'; result: IntentResult & { intent: IntentId }; answer?: Choice }
   /** Not sure which task: the task picker (and the answer is learned). */
   | { kind: 'clarify'; result: IntentResult }
   /** Two (or a few) readings are plausible: one focused question. */
@@ -53,14 +54,18 @@ export function mentionsFor(e: Entities): Entities['mentions'] {
   const s = e.scope;
   const out: Entities['mentions'] = [];
   if (e.timeExplicit && s.timeLabel) out.push({ key: 'timeLabel', label: s.timeLabel });
-  s.methods?.forEach((m) => out.push({ key: 'methods', label: m, value: m }));
-  s.regions?.forEach((r) => out.push({ key: 'regions', label: `${r} region`, value: r }));
+  // An exclusion shows what was left out ("Not Kestrel gateway"), never the list of everything else.
+  const list = (k: FilterKey) => s.exclude?.[k]?.length
+    ? s.exclude[k]!.forEach((v) => out.push({ key: k, label: `Not ${valueLabel(k, v)}`, value: v, not: true }))
+    : (s[k] as string[] | undefined)?.forEach((v) => out.push({ key: k, label: valueLabel(k, v), value: v }));
+  list('methods');
+  list('regions');
   s.statuses?.forEach((x) => out.push({ key: 'statuses', label: cap(x), value: x }));
-  s.gateways?.forEach((g) => out.push({ key: 'gateways', label: `${g} gateway`, value: g }));
-  s.banks?.forEach((b) => out.push({ key: 'banks', label: b, value: b }));
-  s.merchants?.forEach((m) => out.push({ key: 'merchants', label: m, value: m }));
-  if (s.minAmount !== undefined) out.push({ key: 'minAmount', label: `≥ ₹${s.minAmount.toLocaleString('en-IN')}` });
-  if (s.maxAmount !== undefined) out.push({ key: 'maxAmount', label: `≤ ₹${s.maxAmount.toLocaleString('en-IN')}` });
+  list('gateways');
+  list('banks');
+  list('merchants');
+  if (s.minAmount !== undefined) out.push({ key: 'minAmount', label: minLabel(s) });
+  if (s.maxAmount !== undefined) out.push({ key: 'maxAmount', label: maxLabel(s) });
   if (e.urgency) out.push({ key: 'urgency', label: e.urgency === 2 ? 'Urgent' : 'Time-sensitive' });
   e.focus?.areas.forEach((id) => AREA_BY_ID[id] && e.mentions.some((m) => m.key === 'focus' && m.value === id) && out.push({ key: 'focus', label: AREA_BY_ID[id].label, value: id }));
   return out;
@@ -69,6 +74,15 @@ export function mentionsFor(e: Entities): Entities['mentions'] {
 /** Entities with a scope / comparison changed, chips rebuilt to match. */
 function edit(e: Entities, patch: Partial<Scope>, more: Partial<Entities> = {}): Entities {
   const scope = { ...e.scope, ...patch };
+  // A list set or cleared here is no longer an exclusion; a bound set or cleared here drops its old strictness.
+  const touched = Object.keys(patch).filter((k) => e.scope.exclude && k in e.scope.exclude);
+  if (touched.length) {
+    const ex = { ...scope.exclude };
+    touched.forEach((k) => delete ex[k as FilterKey]);
+    scope.exclude = Object.keys(ex).length ? ex : undefined;
+  }
+  if ('minAmount' in patch && !('minExclusive' in patch)) delete scope.minExclusive;
+  if ('maxAmount' in patch && !('maxExclusive' in patch)) delete scope.maxExclusive;
   for (const k of Object.keys(scope) as (keyof Scope)[]) if (scope[k] === undefined || (Array.isArray(scope[k]) && !(scope[k] as unknown[]).length)) delete scope[k];
   const next: Entities = { ...e, scope, ...more };
   return { ...next, mentions: mentionsFor(next) };
@@ -109,6 +123,8 @@ const WIDEN: [RegExp, (keyof Scope)[]][] = [
   [/\b(?:any ?time|all ?time|all dates|every date|whole period|full period|all days)\b/, ['from', 'to', 'timeLabel', 'live', 'rolling', 'day']],
   [/\b(?:any|all) amounts?\b/, ['minAmount', 'maxAmount']],
 ];
+/** Nothing but a filter dropped: "any gateway", "ok, all banks again". */
+const WIDEN_ONLY = /^(?:(?:ok|okay|and|now|then|so|but|right|actually)\s+)*(?:for\s+|across\s+|on\s+|in\s+)?(?:all|any|every|each|across)\s+(?:the\s+)?(?:payment\s+)?(?:gateways?|banks?|methods?|merchants?|regions?|amounts?|status(?:es)?|outcomes?)(?:\s+(?:please|instead|again|too))*$/;
 /** "The day before", "the previous week", "the day after": the view's window, moved. */
 const SHIFT = /\b(?:the\s+)?(day|week)\s+(before|after)(?:\s+that)?\b|\bprevious\s+(day|week)\b/;
 const SHOW = /^(?:please\s+)?(?:show|list|display|give|open|view|see|find|get|pull|bring|load|start|go to)\b/;
@@ -139,6 +155,8 @@ function followUpKind(n: string, r: IntentResult, prev: View | null, d: Delta): 
   if (!prev || !prev.query.trim()) return null;
   const strong = STRONG.test(n), weak = WEAK.test(n);
   const delta = hasDelta(r.entities, d);
+  // "Any gateway", "all banks": a filter dropped from this view, not a request for the gateway (or bank) page.
+  if (d.widen.length && WIDEN_ONLY.test(n)) return 'refine';
   const other = r.task && r.task.intent !== prev.intent ? r.task.intent : undefined;
   // In a custom workspace, naming a topic with "also" / "add" / "without" changes its topics, not the task.
   if (other && prev.intent === 'custom_view' && (ADDING.test(n) || d.areasOut.length) && (r.entities.focus?.areas.length || d.areasOut.length)) return 'refine';
@@ -166,18 +184,24 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
   if (kind === 'switch' && r.task && r.intent === 'overview') intent = r.task.intent;
   let compare = p.compare;
   let timeExplicit = p.timeExplicit;
-  const named = (k: ListKey) => ((n.scope[k] as string[] | undefined) ?? []).filter((v) => !d.removed[k]?.includes(v));
+  // An exclusion in the follow-up ("except Kestrel") takes values away; it names none to filter to.
+  const outOf = (k: ListKey) => [...new Set([...(d.removed[k] ?? []), ...(k !== 'statuses' ? n.scope.exclude?.[k] ?? [] : [])])];
+  const named = (k: ListKey) => (k !== 'statuses' && n.scope.exclude?.[k] ? [] : (n.scope[k] as string[] | undefined) ?? []).filter((v) => !outOf(k).includes(v));
+  const exclude: Partial<Record<FilterKey, string[]>> = { ...p.scope.exclude };
 
   // Lists: replaced by what is named, added to ("too", "also"), or taken away from ("without").
   for (const k of LIST_KEYS) {
     const before = (scope[k] as string[] | undefined) ?? [];
     let after = before;
     if (d.widen.includes(k)) after = [];
-    const rem = d.removed[k];
+    const rem = outOf(k);
     // "Without Kestrel" on a Kestrel-only view means every other gateway, not no filter at all.
-    if (rem?.length) {
+    // Taken from every value (no filter, an exclusion, or the only value named): an exclusion, named by what is out.
+    let fromAll = false;
+    if (rem.length) {
+      fromAll = !after.length || !!p.scope.exclude?.[k as FilterKey];
       after = (after.length ? after : [...ALL[k]]).filter((v) => !rem.includes(v));
-      if (!after.length) after = ALL[k].filter((v) => !rem.includes(v));
+      if (!after.length) { after = ALL[k].filter((v) => !rem.includes(v)); fromAll = true; }
     }
     const said = named(k);
     // A value of the dimension being compared joins (or replaces) the comparison instead of filtering it.
@@ -188,19 +212,23 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
       else compare = { dim, values: [...new Set(d.adding || /^(?:and|what about|how about)\b/.test(normalise(r.query)) ? [...compare.values, ...said] : said)] };
       after = compare.focus ? [compare.focus] : compare.values;
     } else if (said.length) after = d.adding ? [...new Set([...after, ...said])] : said;
-    if (compare && dim === compare.dim && rem?.length) {
+    if (compare && dim === compare.dim && rem.length) {
       const values = compare.values.filter((v) => !rem.includes(v));
       compare = values.length >= 2 ? { ...compare, values } : values.length === 1 ? { dim: compare.dim, values: [values[0], ...ALL[k].filter((v) => v !== values[0])], focus: values[0] } : undefined;
     }
     const same = after.length === before.length && after.every((v) => before.includes(v));
     if (!same) {
       const L = (vs: string[]) => vs.map((v) => labelOf(k, v)).join(', ');
-      if (rem?.length && !said.length) changed.push(`without ${L(rem)}`);
+      if (rem.length && !said.length) changed.push(`without ${L(rem)}`);
       else if (!before.length) changed.push(L(after));
       else if (!after.length) changed.push(`every ${k === 'statuses' ? 'status' : KIND_LABEL[DIM_OF[k]!][0]}`);
       else if (after.length > before.length && before.every((v) => after.includes(v))) changed.push(`${L(after.filter((v) => !before.includes(v)))} added`);
       else changed.push(`${L(after)} instead of ${L(before)}`);
       (scope as Record<string, unknown>)[k] = after.length ? after : undefined;
+      if (k !== 'statuses') {
+        if (fromAll && !said.length && after.length && !(compare && dim === compare.dim)) exclude[k] = ALL[k].filter((v) => !after.includes(v));
+        else delete exclude[k as FilterKey];
+      }
     } else if (before.length) keptKeys.add(k);
   }
   // A new task does not inherit the old one's status filter ("failed" belongs to the investigation, not to refunds).
@@ -254,9 +282,14 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
     changed.push(`every date instead of ${was}`);
   } else if (p.timeExplicit && p.scope.timeLabel) keptKeys.add('timeLabel');
 
+  // Amounts keep their meaning: "above" stays strictly above, "at least" keeps the amount itself.
   for (const k of ['minAmount', 'maxAmount'] as const) {
-    if (n.scope[k] !== undefined) { scope[k] = n.scope[k]; changed.push(`₹${n.scope[k]!.toLocaleString('en-IN')} ${k === 'minAmount' ? 'and above' : 'and below'}`); }
-    else if (d.widen.includes(k)) delete scope[k];
+    const strict = k === 'minAmount' ? 'minExclusive' : 'maxExclusive';
+    if (n.scope[k] !== undefined) {
+      scope[k] = n.scope[k];
+      if (n.scope[strict]) scope[strict] = true; else delete scope[strict];
+      changed.push(amountWords(scope, k));
+    } else if (d.widen.includes(k)) { delete scope[k]; delete scope[strict]; }
   }
 
   // Two periods named: a comparison of them, whatever the view was.
@@ -265,6 +298,7 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
   // Comparisons: a new one replaces the old (keeping the period and other filters); one value left compares it with the rest.
   if (n.compare && n.compare.values.length >= 2 && (n.compare.dim !== compare?.dim || !compare || kind === 'switch')) {
     compare = n.compare;
+    delete exclude[KEY_OF[n.compare.dim] as FilterKey];
     (scope as Record<string, unknown>)[KEY_OF[n.compare.dim]] = n.compare.focus ? [n.compare.focus] : undefined;
     if (!n.compare.focus) delete scope[KEY_OF[n.compare.dim]];
     if (intent !== 'compare' && kind !== 'refine') intent = 'compare';
@@ -303,6 +337,8 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
 
   const urgency = n.urgency || p.urgency;
   if (intent !== prev.intent) changed.unshift(`${INTENTS[intent].label} instead of ${INTENTS[prev.intent].label}`);
+  for (const k of Object.keys(exclude) as FilterKey[]) if (!scope[k]?.length) delete exclude[k];
+  if (Object.keys(exclude).length) scope.exclude = exclude; else delete scope.exclude;
   const base: Entities = { ...p, scope, compare, periods, timeExplicit, urgency, focus, compareIssue: undefined, ignored: n.ignored ?? p.ignored, mentions: focusMentions };
   if (!base.ignored) delete base.ignored;
   if (!base.periods) delete base.periods;
@@ -466,10 +502,13 @@ function questions(n: string, r: IntentResult, now: number): Turn | undefined {
       const [a, b] = single.map((d) => ({ d, v: (s[KEY_OF[d]] as string[])[0] }));
       const focus = ({ d, v }: { d: CompareDim; v: string }) => choice(`${v} against the other ${KIND_LABEL[d][1]}`, `Compare ${v} with all ${KIND_LABEL[d][1]}`, 'compare',
         edit(without(e, single.map((x) => KEY_OF[x])), { [KEY_OF[d]]: [v] }, { compare: { dim: d, values: [v, ...ALL[KEY_OF[d]].filter((x) => x !== v)], focus: v } }));
+      // Or where they meet: the first one against the rest of its kind, on the second's payments only.
+      const both = choice(`${a.v} against the other ${KIND_LABEL[a.d][1]}, ${b.v} only`, `Compare ${a.v} with all ${KIND_LABEL[a.d][1]} for ${b.v}`, 'compare',
+        edit(without(e, single.map((x) => KEY_OF[x])), { [KEY_OF[a.d]]: [a.v], [KEY_OF[b.d]]: [b.v] }, { compare: { dim: a.d, values: [a.v, ...ALL[KEY_OF[a.d]].filter((x) => x !== a.v)], focus: a.v } }));
       return {
         kind: 'ask', result: r,
-        question: `${a.v} is a ${KIND_LABEL[a.d][0]} and ${b.v} is a ${KIND_LABEL[b.d][0]} — which comparison do you want?`,
-        choices: [focus(a), focus(b)],
+        question: `${a.v} is a ${KIND_LABEL[a.d][0]} and ${b.v} is a ${KIND_LABEL[b.d][0]}, so they can't be ranked against each other. Which comparison do you want?`,
+        choices: [focus(a), focus(b), both],
       };
     }
     if (/\bapps?\b/.test(n)) {
@@ -499,7 +538,30 @@ function calendarOf(v: View, now: number): Period | undefined {
   return undefined;
 }
 
-export function converse(text: string, prev: View | null, learned?: Learned, now = Date.now()): Turn {
+/** Words around an answer that don't pick one ("the gateways, please", "I mean methods"). */
+const ANSWER_FILLER = new Set(['the', 'a', 'an', 'i', 'mean', 'meant', 'please', 'one', 'ones', 'option', 'compare', 'all', 'of', 'them', 'those', 'these', 'yes', 'ok', 'okay', 'just', 'only', 'go', 'with', 'for', 'and', 'other', 'against']);
+const ORDINAL: Record<string, number> = { first: 0, '1': 0, '1st': 0, second: 1, '2': 1, '2nd': 1, third: 2, '3': 2, '3rd': 2 };
+/**
+ * Typed instead of clicked: the choice of the question on screen that the text names ("Gateways", "payment
+ * methods", "the first one"), if exactly one does. Anything else (a new request) is read as usual.
+ */
+export function answerOf(text: string, asked: Extract<Turn, { kind: 'ask' }>): Choice | undefined {
+  const words = normalise(repairQuery(text).text).split(' ').filter((w) => w && !ANSWER_FILLER.has(w));
+  if (!words.length || words.length > 4) return undefined;
+  if (words.length === 1 && words[0] in ORDINAL) return asked.choices[ORDINAL[words[0]]];
+  const stem = (w: string) => w.replace(/(?:es|s)$/, '');
+  const scored = asked.choices.map((c) => {
+    const label = normalise(c.label.replace(/\(.*?\)/g, ' ')).split(' ').filter((w) => w && !ANSWER_FILLER.has(w));
+    const hit = (w: string) => label.some((l) => l === w || stem(l) === stem(w) || (w.length >= 5 && levenshtein(w, l) <= 1));
+    return { c, all: words.every(hit), share: words.filter(hit).length / Math.max(1, label.length) };
+  }).filter((x) => x.all).sort((a, b) => b.share - a.share);
+  return scored.length && !(scored[1] && scored[1].share === scored[0].share) ? scored[0].c : undefined;
+}
+
+export function converse(text: string, prev: View | null, learned?: Learned, now = Date.now(), asked?: Extract<Turn, { kind: 'ask' }>): Turn {
+  // The answer to the question on screen, typed: the same as picking it.
+  const answer = asked && answerOf(text, asked);
+  if (answer) return { kind: 'apply', answer, result: { ...asked.result, intent: answer.intent, entities: answer.entities, needsClarification: false, clarifyReason: undefined } };
   let r = detectIntent(text, learned, now);
   const n = normalise(repairQuery(text).text);
   // "Compare with yesterday" on a view of today: the view's period and the one named, side by side.
