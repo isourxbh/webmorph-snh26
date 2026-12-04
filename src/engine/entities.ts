@@ -5,7 +5,7 @@ import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS, startOfDay, todayWindow }
 import { levenshtein, matchRoot, normalise, tokenize } from './text';
 import { AREAS } from './catalog';
 import { repairQuery } from './spell';
-import { pairScope, periodPair, periodsIn, type Period } from '../data/periods';
+import { pairLabel, pairScope, periodLabel, periodPair, periodsIn, samePeriod, type Period } from '../data/periods';
 import { MEASURES, type MeasureKey, type Rank } from '../data/measures';
 
 export type Urgency = 0 | 1 | 2;
@@ -36,7 +36,9 @@ export interface Entities {
   mentions: { key: keyof Scope | 'urgency' | 'focus'; label: string; value?: string; not?: boolean }[];
   timeExplicit: boolean;
   /** Things the user asked to filter by that WebMorph cannot (e.g. cash): shown, never silently dropped. */
-  ignored?: { term: string; note: string }[];
+  ignored?: { term: string; note: string; chip?: string }[];
+  /** "UPI vs card success rate today vs yesterday": the values set side by side within each of the two periods. */
+  split?: { dim: CompareDim; values: string[] };
   /** Topic areas and words named in the request; the custom workspace is built from these. */
   focus?: { areas: string[]; terms: string[] };
   question?: Question;
@@ -122,7 +124,10 @@ export function futureTime(text: string, now: number): string | undefined {
 function timeWords(text: string) {
   return normalise(text)
     .replace(/\b(last|past|previous|prior|this)[-\s]?(day|week|month|year|quarter|fortnight)(s?)\b/g, '$1 $2$3')
-    .replace(/\bthis (week|month|year)s\b/g, 'this $1')
+    .replace(/\bthis (week|month|year|quarter)s\b/g, 'this $1')
+    // "Since the start of the month" is this month; "since the beginning of the day", today.
+    .replace(/\b(?:since|from)\s+(?:the\s+)?(?:very\s+)?(?:beginning|start)\s+of\s+(?:the\s+|this\s+)?(week|month|quarter|year)\b/g, 'this $1')
+    .replace(/\b(?:since|from)\s+(?:the\s+)?(?:very\s+)?(?:beginning|start)\s+of\s+(?:the\s+|this\s+)?day\b/g, 'today')
     .split(' ').map((tok) => dayWord(tok) ?? tok).join(' ');
 }
 
@@ -141,6 +146,11 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
   // "2 days ago", "the day before yesterday". Read before the clock-time forms ("since 1 Dec" is not 01:00).
   const dated = parseDates(text, now);
   if (dated) return dated;
+  // "Q1", "the first quarter of this year", "H2 2025", "November", "Jan to Mar", "since October".
+  const span = quarterOf(t, now) ?? monthsOf(t, now);
+  if (span) return span;
+  // "Since the beginning", "all time", "ever": every payment on record.
+  if (ALL_TIME.test(t)) return { from: 0, to: now, label: 'All time' };
   // "Since yesterday"; "today and yesterday" (without "vs": that is two periods side by side) is the same window.
   if (/\bsince yesterday\b/.test(t) || (/\byesterday\b/.test(t) && /\btoday\b/.test(t))) return { from: sod - DAY, to: now, label: 'Since yesterday' };
   if (/\byesterday\b/.test(t)) return { from: sod - DAY, to: sod - 1, label: 'Yesterday', day: sod - DAY };
@@ -151,6 +161,10 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
     const d = new Date(sod);
     const back = (d.getDay() + 6) % 7; // Monday start
     return { from: sod - back * DAY, to: now, label: 'This week' };
+  }
+  if (/\bthis quarter\b|\bqtd\b|\bquarter to date\b/.test(t)) {
+    const d = new Date(now); d.setMonth(Math.floor(d.getMonth() / 3) * 3, 1); d.setHours(0, 0, 0, 0);
+    return { from: d.getTime(), to: now, label: 'This quarter' };
   }
   if (/\bthis month\b|\bmtd\b|\bmonth to date\b/.test(t)) {
     const d = new Date(now); d.setDate(1); d.setHours(0, 0, 0, 0);
@@ -193,6 +207,76 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
     const yesterday = from > now;
     if (yesterday) from -= DAY;
     return { from, to: now, label: `Since ${shown}${yesterday ? ' yesterday' : ''}` };
+  }
+  return undefined;
+}
+
+/** Every payment on record: "since the beginning", "all time", "ever", "since launch", "till date". */
+const ALL_TIME = /\b(?:all[- ]?time|any ?time|ever|forever|lifetime|till date|since (?:the )?(?:very )?(?:beginning|start|inception|launch|day one)|from (?:the )?(?:very )?(?:beginning|start|day one)|since (?:we|you|it|they) (?:started|launched|began|opened)|(?:full|entire|whole) history|all (?:the )?history|all records)\b/;
+
+const ORDINAL: Record<string, number> = { first: 1, '1st': 1, second: 2, '2nd': 2, third: 3, '3rd': 3, fourth: 4, '4th': 4, final: 4 };
+/** "of this year", "of last year", "2025": the year a quarter, half or month belongs to. */
+const OF_YEAR = '\\s+(?:of\\s+)?(?:the\\s+)?(?:(?:(this|current|last|previous|prior)\\s+)?year\\b|(20\\d\\d)\\b)';
+
+/** A calendar quarter or half: "Q1", "the first quarter of this year", "Q3 2025", "H2", "second half of last year". */
+function quarterOf(t: string, now: number): TimeHit | { future: string } | undefined {
+  // [number, months long, "this" / "last", year]. A half needs its year ("the second half of the day" is not one).
+  const q = t.match(new RegExp(`\\b(?:q([1-4])|(first|second|third|fourth|1st|2nd|3rd|4th|final) quarter|h([12]))(?:${OF_YEAR})?`));
+  const h = q ? undefined : t.match(new RegExp(`\\b(first|second|1st|2nd) half${OF_YEAR}`));
+  const hit: [number, number, string | undefined, string | undefined] | undefined = q
+    ? [q[1] ? +q[1] : q[2] ? ORDINAL[q[2]] : +q[3], q[3] ? 6 : 3, q[4], q[5]]
+    : h ? [ORDINAL[h[1]], 6, h[2], h[3]] : undefined;
+  if (!hit) return undefined;
+  const [n, len, which, yr] = hit;
+  const quarter = len === 3;
+  const y0 = new Date(now).getFullYear();
+  const start = (y: number) => new Date(y, (n - 1) * len, 1).getTime();
+  let year = yr ? +yr : which ? (/^(this|current)$/.test(which) ? y0 : y0 - 1) : y0;
+  // "Q4" typed in February is the one that happened, last year's.
+  if (!which && !yr && start(year) > now) year -= 1;
+  const label = `${quarter ? 'Q' : 'H'}${n} ${year}`;
+  const from = start(year), end = new Date(year, n * len, 1).getTime() - 1;
+  return from > now ? { future: label } : { from, to: Math.min(end, now), label };
+}
+
+const MONTH_WORD = '(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const FULL_MONTHS = ['january', 'february', 'march', 'april', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+
+/** Whole calendar months: "November", "in Nov 2025", "Jan to Mar", "since October", "last December". */
+function monthsOf(t: string, now: number): TimeHit | { future: string } | undefined {
+  const y0 = new Date(now).getFullYear(), m0 = new Date(now).getMonth();
+  const startOf = (m: number, y: number) => new Date(y, m, 1).getTime();
+  const yearFor = (m: number, y?: string) => (y ? +y : startOf(m, y0) > now ? y0 - 1 : y0);
+  const name = (m: number, y: number, month: 'long' | 'short') => new Date(y, m, 1).toLocaleDateString(LOCALE, { month });
+  const r = t.match(new RegExp(`\\b${MONTH_WORD}(?:\\s+(20\\d\\d))?\\s*(-|to|till|until|through|thru|and)\\s*${MONTH_WORD}(?:\\s+(20\\d\\d))?\\b`));
+  if (r) {
+    let [m1, m2] = [monthOf(r[1]), monthOf(r[4])];
+    let [w1, w2] = [r[2], r[5]];
+    // "Nov and Oct" is the same two months as "Oct and Nov".
+    if (r[3] === 'and' && !w1 && !w2 && m1 > m2) { [m1, m2] = [m2, m1]; [w1, w2] = [w2, w1]; }
+    const y2 = yearFor(m2, w2), y1 = w1 ? +w1 : m1 <= m2 ? y2 : y2 - 1;
+    const from = startOf(m1, y1), to = startOf(m2 + 1, y2) - 1;
+    if (from > to) return undefined;
+    const label = y1 === y2 ? `${name(m1, y1, 'short')} – ${name(m2, y2, 'short')} ${y2}` : `${name(m1, y1, 'short')} ${y1} – ${name(m2, y2, 'short')} ${y2}`;
+    return from > now ? { future: label } : { from, to: Math.min(to, now), label };
+  }
+  const since = t.match(new RegExp(`\\b(?:since|from)\\s+(?:the\\s+)?(?:(?:start|beginning)\\s+of\\s+)?${MONTH_WORD}(?:\\s+(20\\d\\d))?\\b`));
+  if (since) {
+    const m = monthOf(since[1]), y = yearFor(m, since[2]);
+    const from = startOf(m, y);
+    return from > now ? { future: since[0] } : { from, to: now, label: `Since ${new Date(from).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short', ...(y !== y0 ? { year: 'numeric' } : {}) })}` };
+  }
+  // One month: a full name ("November"), or a short one ("in Nov", "Nov 2025"); "may" only as "in May" / "May 2026".
+  const re = new RegExp(`\\b(?:(in|for|during|over|across|throughout|of|month of|whole of|all of|last|this|previous|past)\\s+)?${MONTH_WORD}(?:\\s+(20\\d\\d))?\\b`, 'g');
+  for (const one of t.matchAll(re)) {
+    const [, before, word, yr] = one;
+    if (!before && !yr && !FULL_MONTHS.includes(word)) continue;
+    const m = monthOf(word);
+    // "Last December" on 4 Dec is a year ago; "this November" is this year's.
+    const y = yr ? +yr : before === 'this' ? y0 : /^(last|previous|past)$/.test(before ?? '') && m >= m0 ? y0 - 1 : yearFor(m);
+    const from = startOf(m, y), to = startOf(m + 1, y) - 1;
+    const label = name(m, y, 'long') + ' ' + y;
+    return from > now ? { future: label } : { from, to: Math.min(to, now), label };
   }
   return undefined;
 }
@@ -493,20 +577,32 @@ const SUPER: [string, 'high' | 'low' | 'good' | 'bad' | 'fast' | 'slow' | 'busy'
   ['top|biggest|largest|highest|most|leading|greatest|maximum|number one|no 1', 'high'], ['bottom|smallest|lowest|least|fewest|minimum', 'low'],
 ];
 const SUPER_RE = SUPER.map(([re]) => re).join('|');
+type Sup = typeof SUPER[number][1];
+/** Qualities a ranking can be asked by: "most successful", "most consistent", "most popular". */
+const QUALITY = 'successful|reliable|consistent|stable|dependable|trusted|profitable|lucrative|popular|active|used';
 /** Words that may sit between a superlative and its noun: "top 3 merchants", "best performing card gateway". */
-const BETWEEN = '(?:\\d+|one|two|three|four|five|ten|performing|selling|earning|grossing|failing|rated|card|upi|wallet|netbanking|payment|north|south|east|west)';
+const BETWEEN = `(?:\\d+|one|two|three|four|five|ten|performing|selling|earning|grossing|failing|rated|${QUALITY}|card|upi|wallet|netbanking|payment|north|south|east|west)`;
 const RANK_RES = [
   new RegExp(`\\b(${SUPER_RE})\\b(?:\\s+${BETWEEN}){0,2}\\s+(${NOUN})\\b`),
-  new RegExp(`\\b(?:which|what)\\s+(${NOUN})\\b.*?\\b(${SUPER_RE})\\b`),
+  new RegExp(`\\b(?:which|what)\\s+(?:payment\\s+)?(${NOUN})\\b.*?\\b(${SUPER_RE})\\b`),
   new RegExp(`\\b(${NOUN})\\s+(?:with|having|that has|that have)\\s+(?:the\\s+)?(${SUPER_RE})\\b`),
 ];
+/** Two or more named values set against each other: "which is more reliable, Kestrel or Aurora?", "is UPI faster than card?" */
+const COMPARATIVE: [string, Sup][] = [
+  [`better|stronger|healthier|more (?:reliable|successful|consistent|stable|dependable|trusted)`, 'good'],
+  [`worse|weaker|poorer|less (?:reliable|successful|consistent|stable|dependable|trusted)`, 'bad'],
+  ['faster|quicker', 'fast'], ['slower', 'slow'],
+  ['busier|more (?:popular|active|used)', 'busy'], ['quieter|less (?:popular|active|used)', 'quiet'],
+  ['bigger|larger|higher|greater|more', 'high'], ['smaller|lower|less|fewer', 'low'],
+];
+const COMPARATIVE_RE = new RegExp(`\\b(${COMPARATIVE.map(([re]) => re).join('|')})\\b`);
 /** What a ranking ranks by, most specific first: failures before success rate, both before revenue. */
 const MEASURE_WORDS: [RegExp, MeasureKey][] = [
   [/\b(fail(?!over)\w*|declin\w*|errors?|unsuccessful)\b/, 'failures'],
-  [/\b(success(?:ful)?(?: rates?)?|approval(?: rates?)?|conversion|reliab\w*|uptime|perform\w*|health\w*)\b/, 'success'],
+  [/\b(success(?:ful)?(?: rates?)?|approval(?: rates?)?|conversion|reliab\w*|consisten\w*|stab(?:le|ility)|dependab\w*|trust\w*|uptime|perform\w*|health\w*)\b/, 'success'],
   [/\b(latency|speed|response times?|fast\w*|slow\w*|quick\w*)\b/, 'latency'],
-  [/\b(revenue|sales|sell\w*|gmv|earn\w*|income|money|turnover)\b/, 'revenue'],
-  [/\b(?:(?:most|fewest|least|more|number of|count of|by)\s+(?:payments?|transactions?|txns?|orders?)|busiest|quietest|traffic)\b/, 'payments'],
+  [/\b(revenue|sales|sell\w*|gmv|earn\w*|income|money|turnover|profit\w*|lucrative)\b/, 'revenue'],
+  [/\b(?:(?:most|fewest|least|more|less|number of|count of|by)\s+(?:payments?|transactions?|txns?|orders?)|busiest|busier|quietest|quieter|traffic|popular\w*|active|used)\b/, 'payments'],
 ];
 const NUMBER: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, ten: 10 };
 
@@ -523,6 +619,37 @@ export function rankOf(t: string): Rank | undefined {
   return m ? { by: m } : undefined;
 }
 
+/** The ranking a superlative or comparative asks for: by what, which end first, and how many. */
+function rankFor(sup: Sup, t: string): Rank {
+  const said = measureIn(t);
+  const by: MeasureKey = sup === 'fast' || sup === 'slow' ? 'latency' : sup === 'busy' || sup === 'quiet' ? 'payments'
+    : said ?? (sup === 'good' || sup === 'bad' ? 'success' : 'revenue');
+  const good = MEASURES[by].good;
+  const low = sup === 'low' || sup === 'fast' || sup === 'quiet' || (sup === 'good' && good === 'low') || (sup === 'bad' && good === 'high');
+  const nHit = t.match(new RegExp(`\\b(?:(?:${SUPER_RE})\\s+(\\d+|${Object.keys(NUMBER).join('|')})|(\\d+|${Object.keys(NUMBER).join('|')})\\s+(?:${SUPER_RE}))\\b`));
+  const nWord = nHit?.[1] ?? nHit?.[2];
+  const n = nWord ? NUMBER[nWord] ?? Number(nWord) : undefined;
+  return { by, ...(low ? { low: true } : {}), ...(n && n > 1 ? { n } : {}) };
+}
+
+/**
+ * "Which is more reliable, Kestrel or Aurora?", "is UPI faster than card?", "which earns more, X or Y": two or more
+ * named values of one kind, set against each other by a comparative. Plain "more" / "less" need a measure ("more
+ * failures"); "more than ₹5,000" is an amount, not a comparison.
+ */
+function comparativeOf(t: string, named: Record<FilterKey, string[]>): Question | undefined {
+  const hit = t.match(COMPARATIVE_RE);
+  if (!hit || new RegExp(`\\b${hit[1]}\\s+than\\s+(?:rs\\.?|inr|₹)?\\s*\\d`).test(t)) return undefined;
+  if (/^(more|less|fewer)$/.test(hit[1]) && !measureIn(t)) return undefined;
+  if (!/\b(which|who|whose|than|or)\b/.test(t) && !/^(is|are|does|do|did|has|have|was|were)\b/.test(t)) return undefined;
+  const dims = (Object.keys(KEY_OF) as CompareDim[]).filter((d) => named[KEY_OF[d]].length >= 2);
+  const noun = DIM_NOUN.find(([w, d]) => dims.includes(d) && new RegExp(`\\b(?:${w})\\b`).test(t))?.[1];
+  const dim = noun ?? (dims.length === 1 ? dims[0] : undefined);
+  if (!dim) return undefined;
+  const sup = COMPARATIVE.find(([w]) => new RegExp(`^(?:${w})$`).test(hit[1]))![1];
+  return { kind: 'rank', dim, rank: rankFor(sup, t) };
+}
+
 function questionOf(t: string): Question | undefined {
   // "Fastest growing", "most improved": a trend over time, not a ranking this console can make honestly. "Most
   // refunds" or "most disputes" ranks records it cannot split this way: the task's own view answers instead.
@@ -533,15 +660,7 @@ function questionOf(t: string): Question | undefined {
     const [a, b] = re === RANK_RES[0] ? [hit[1], hit[2]] : [hit[2], hit[1]];
     const sup = SUPER.find(([w]) => new RegExp(`^(?:${w})$`).test(a))![1];
     const dim = DIM_NOUN.find(([w]) => new RegExp(`^(?:${w})$`).test(b))![1];
-    const said = measureIn(t);
-    const by: MeasureKey = sup === 'fast' || sup === 'slow' ? 'latency' : sup === 'busy' || sup === 'quiet' ? 'payments'
-      : said ?? (sup === 'good' || sup === 'bad' ? 'success' : 'revenue');
-    const good = MEASURES[by].good;
-    const low = sup === 'low' || sup === 'fast' || sup === 'quiet' || (sup === 'good' && good === 'low') || (sup === 'bad' && good === 'high');
-    const nHit = t.match(new RegExp(`\\b(?:(?:${SUPER_RE})\\s+(\\d+|${Object.keys(NUMBER).join('|')})|(\\d+|${Object.keys(NUMBER).join('|')})\\s+(?:${SUPER_RE}))\\b`));
-    const nWord = nHit?.[1] ?? nHit?.[2];
-    const n = nWord ? NUMBER[nWord] ?? Number(nWord) : undefined;
-    return { kind: 'rank', dim, rank: { by, ...(low ? { low: true } : {}), ...(n && n > 1 ? { n } : {}) } };
+    return { kind: 'rank', dim, rank: rankFor(sup, t) };
   }
   const count = t.match(/\b(?:how many|number of|count of|total number of)\b(.*)/);
   if (count) {
@@ -700,13 +819,35 @@ export function extractEntities(typed: string, now: number): Entities {
   const areas = AREAS.filter((a) => tokens.some((tok) => a.roots.some((r) => matchRoot(tok, r) > 0))).map((a) => a.id);
   const focus = { areas, terms: [...new Set(tokens.filter((tok) => tok.length >= 4))] };
 
-  // A period comparison is the comparison: the names around it are its filters ("Saffron Kitchen's card success rate").
-  if (periods) { compare = undefined; compareIssue = undefined; }
+  // A period comparison is the comparison: the names around it are its filters ("Saffron Kitchen's card success rate"),
+  // and two or more of one kind set against each other ("UPI vs card") are compared within each period.
+  let split: Entities['split'];
+  if (periods) {
+    if (compare && !compare.focus && compare.values.length >= 2 && compare.values.length <= 5 && best) split = { dim: compare.dim, values: compare.values };
+    compare = undefined; compareIssue = undefined;
+    // Only two periods sit side by side: a third one typed is said to be left out, never dropped silently.
+    const extra = periodsIn(timeWords(text)).filter((p, i, all) => all.findIndex((q) => samePeriod(p, q)) === i && !periods.some((q) => samePeriod(p, q)));
+    if (extra.length) {
+      const left = extra.map((p) => periodLabel(p, now)).join(', ');
+      ignored.push({ term: left, chip: `${left} left out`, note: `Two periods compare at a time — showing ${pairLabel(periods, now).replace(/^./, (c) => c.toLowerCase())}; ${left} is left out` });
+    }
+  }
 
   // "Top merchant this month", "which gateway fails most", "is Kestrel the best gateway?": a ranking of one kind by
   // a measure. The names of that kind typed are the field ("best of UPI and card"); one name is ranked against all.
   // "Rank the gateways by latency" ranks by the measure named. Nothing about the future is answered from the past.
-  const question = periods || compareIssue || /\b(will|going to|tomorrow|next)\b/.test(t) ? undefined : questionOf(t);
+  const asksAhead = periods || compareIssue || /\b(will|going to|tomorrow|next)\b/.test(t);
+  const question = asksAhead ? undefined
+    : questionOf(t) ?? (scope.minAmount === undefined && scope.maxAmount === undefined ? comparativeOf(t, named) : undefined);
+  // The outcome a ranking is by is its measure, not a filter: "the most successful gateway" ranks every payment by
+  // success rate, "the most failures" counts failed ones among all.
+  const measured = question?.kind === 'rank' ? ({ success: 'success', failures: 'failed' } as Partial<Record<MeasureKey, TxStatus>>)[question.rank.by] : undefined;
+  if (measured && said.includes(measured)) {
+    scope.statuses = scope.statuses?.filter((x) => x !== measured);
+    if (!scope.statuses?.length) delete scope.statuses;
+    const i = mentions.findIndex((m) => m.key === 'statuses' && m.value === measured);
+    if (i >= 0) mentions.splice(i, 1);
+  }
   if (question?.kind === 'rank' && (!compare || compare.dim === question.dim)) {
     const k = KEY_OF[question.dim];
     const out = scope.exclude?.[k] ?? [];
@@ -720,7 +861,7 @@ export function extractEntities(typed: string, now: number): Entities {
     if (rank) compare = { ...compare, rank };
   }
   const asked = question?.kind === 'rank' && compare?.rank !== question.rank ? undefined : question;
-  return { scope, urgency, urgencyTerms: [...strong, ...weak], compare, ...(compareIssue ? { compareIssue } : {}), ...(periods ? { periods } : {}), mentions, timeExplicit: !!time || !!periods, ...(ignored.length ? { ignored } : {}), focus, ...(asked ? { question: asked } : {}) };
+  return { scope, urgency, urgencyTerms: [...strong, ...weak], compare, ...(compareIssue ? { compareIssue } : {}), ...(periods ? { periods } : {}), ...(split ? { split } : {}), mentions, timeExplicit: !!time || !!periods, ...(ignored.length ? { ignored } : {}), focus, ...(asked ? { question: asked } : {}) };
 }
 
 /**
@@ -736,5 +877,5 @@ export function droppedMentions(current: Entities, next: Entities): string[] {
  * timestamps, so "last week" → "last month" or "card" → "upi" is a change, but re-typing the same text is not.
  */
 export function entitySignature(e: Entities): string {
-  return JSON.stringify([e.mentions.map((m) => `${m.not ? '!' : ''}${m.key}:${m.value ?? m.label}`).sort(), e.urgency, e.compare?.values ?? [], e.periods ?? [], e.compareIssue ? [e.compareIssue.kind, ...e.compareIssue.terms] : [], e.focus?.areas ?? [], e.compare?.rank ?? null, e.question?.kind ?? null]);
+  return JSON.stringify([e.mentions.map((m) => `${m.not ? '!' : ''}${m.key}:${m.value ?? m.label}`).sort(), e.urgency, e.compare?.values ?? [], e.periods ?? [], e.compareIssue ? [e.compareIssue.kind, ...e.compareIssue.terms] : [], e.focus?.areas ?? [], e.compare?.rank ?? null, e.question?.kind ?? null, e.split?.values ?? []]);
 }

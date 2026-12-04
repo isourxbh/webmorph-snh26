@@ -66,8 +66,9 @@ export const segRows = (g: Pick<Summary, 'volume' | 'count' | 'successRate' | 'r
 export const dataStart = (db: Database) => db.transactions[db.transactions.length - 1]?.ts ?? db.now - 14 * DAY;
 
 function windowSeries(tx: Transaction[], scope: Scope, now: number, start = 0) {
-  const from = Math.max(scope.from ?? now - 7 * DAY, start);
   const to = scope.to ?? now;
+  // Drawn from the first payment on record, unless the whole window lies before it: then its own (empty) span.
+  const from = Math.max(scope.from ?? now - 7 * DAY, start) > to ? scope.from ?? to - 7 * DAY : Math.max(scope.from ?? now - 7 * DAY, start);
   const hourly = to - from <= 1.5 * DAY;
   // Whole buckets only: a window a few seconds past N buckets must not grow a near-empty extra one.
   const exact = (to - from) / (hourly ? 3_600_000 : DAY);

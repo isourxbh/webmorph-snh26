@@ -87,6 +87,10 @@ export type Scenario = 'linked' | 'unrelated' | 'none';
 
 let simCount = 0;
 
+/** Days of history before today in the demo data: payments are on record from local midnight that many days ago. */
+export const HISTORY_DAYS = 13;
+export const historyStart = (now: number) => startOfDay(now) - HISTORY_DAYS * DAY;
+
 /** `volume` multiplies the hourly traffic (1 ≈ 20k payments over 14 days): the benchmark's 10k / 30k / 60k datasets. */
 export function generateDatabase(now = Date.now(), seed = 2026, scenario: Scenario = 'linked', volume = 1): Database {
   const r = rng(seed);
@@ -98,7 +102,7 @@ export function generateDatabase(now = Date.now(), seed = 2026, scenario: Scenar
   const merchantWeights = MERCHANTS.map((m, i) => [m, 10 - i * 0.7] as const);
   const fraudCustomer = 'CUS-7741';
 
-  for (let day = 13; day >= 0; day--) {
+  for (let day = HISTORY_DAYS; day >= 0; day--) {
     const dayStart = today - day * DAY;
     for (let h = 0; h < 24; h++) {
       const hourStart = dayStart + h * HOUR;

@@ -289,7 +289,7 @@ export default function App() {
   const removeMention = (i: number) => {
     const m = session.entities.mentions[i];
     let scope: Scope = { ...session.entities.scope };
-    let { urgency, timeExplicit, compare, periods } = session.entities;
+    let { urgency, timeExplicit, compare, periods, split } = session.entities;
     let focus = session.entities.focus;
     if (m.key === 'timeLabel') { for (const k of ['from', 'to', 'timeLabel', 'live', 'rolling', 'day'] as const) delete scope[k]; timeExplicit = false; periods = undefined; }
     else if (m.key === 'urgency') urgency = 0;
@@ -305,9 +305,11 @@ export default function App() {
       const arr = (scope[m.key] as string[] | undefined)?.filter((v) => v !== m.value);
       (scope as Record<string, unknown>)[m.key] = arr?.length ? arr : undefined;
       if (compare) { const values = compare.values.filter((v) => v !== m.value); compare = values.length >= 2 ? { ...compare, values } : undefined; }
+      if (split) { const values = split.values.filter((v) => v !== m.value); split = values.length >= 2 ? { ...split, values } : undefined; }
     }
+    if (!periods) split = undefined;
     const mentions = session.entities.mentions.filter((_, j) => j !== i);
-    morph(() => setSession({ ...session, entities: { ...session.entities, scope, urgency, timeExplicit, compare, periods, mentions, focus } }));
+    morph(() => setSession({ ...session, entities: { ...session.entities, scope, urgency, timeExplicit, compare, periods, split, mentions, focus } }));
   };
 
   const widen = useCallback((keys: (keyof Scope)[]) => {
@@ -436,8 +438,11 @@ export default function App() {
   // Long windows ("last year") reach past the demo data: say so instead of drawing empty months.
   const firstTx = dataStart(db);
   const notices = [
-    ...(plan.scope.from !== undefined && plan.scope.from < firstTx - 3_600_000
-      ? [`Demo data starts ${dateOf(firstTx)} — “${plan.scope.timeLabel}” shows the ${Math.round((db.now - firstTx) / 86_400_000)} days available`] : []),
+    // A window that ends before it ("Q1 2026") has nothing at all: said once here, not by every empty card.
+    ...(plan.scope.to !== undefined && plan.scope.to < firstTx
+      ? [`No demo data for “${plan.scope.timeLabel}” — payments are on record from ${dateOf(firstTx)}`]
+      : plan.scope.from !== undefined && plan.scope.from < firstTx - 3_600_000
+        ? [`Demo data starts ${dateOf(firstTx)} — “${plan.scope.timeLabel}” shows the ${Math.max(1, Math.round((Math.min(plan.scope.to ?? db.now, db.now) - firstTx) / 86_400_000))} days available`] : []),
     // Bounds that contradict each other are kept as typed, and said to match nothing.
     ...(impossibleNote(plan.scope) ? [impossibleNote(plan.scope)!] : []),
   ];

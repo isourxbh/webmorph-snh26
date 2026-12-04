@@ -16,7 +16,8 @@ import { extraRows, useGrow } from './space';
 
 const HOUR = 3_600_000;
 const lower = (s: string) => (/^(Today|Yesterday|This|Last|Week of)/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
-const pts = (v: number) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(1)} pts`;
+/** "+1.2 pts", "−0.4 pts", and "0.0 pts" when it rounds to nothing (never "−0.0"). */
+const pts = (v: number) => (Math.abs(v) < 0.05 ? '0.0 pts' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)} pts`);
 const n = (v: number) => v.toLocaleString('en-IN');
 
 function useComparison(db: Parameters<W>[0]['db'], scope: Scope, pair: [Period, Period] | undefined): PeriodComparison | undefined {
@@ -39,9 +40,14 @@ function cutNote(c: PeriodComparison): string | undefined {
   return `${cut.label} is counted up to ${at}, the point ${lower(run.label)} has reached, so both cover the same ${cut.period.unit === 'day' ? 'hours' : 'span'}.`;
 }
 
+const KEY: Record<CompareDim, FilterKey> = { method: 'methods', merchant: 'merchants', gateway: 'gateways', region: 'regions', bank: 'banks' };
+
 export const periodCompare: W = ({ db, scope, entities, variant, openRecord }) => {
   const c = useComparison(db, scope, entities.periods);
   const [open, setOpen] = useState<'a' | 'b' | null>(null);
+  // "UPI vs card … today vs yesterday": each value's own two periods, like for like.
+  const split = entities.split;
+  const byValue = useMemo(() => (split && entities.periods ? split.values.map((v) => ({ v, c: comparePeriods(db, { ...scope, [KEY[split.dim]]: [v] }, entities.periods!) })) : []), [db, scope, split, entities.periods]);
   if (!c) return <Empty>Name two periods to compare, such as “today vs yesterday”.</Empty>;
   const { a, b, diff, ci } = c;
   const level = diff !== null && (Math.abs(diff) < 0.05 || rateText(a.s.successRate) === rateText(b.s.successRate));
@@ -82,6 +88,16 @@ export const periodCompare: W = ({ db, scope, entities, variant, openRecord }) =
         {(note || c.dataFrom) && <p className="small muted period-note">{note}{note && c.dataFrom ? ' ' : ''}{c.dataFrom ? `Payments are on record from ${new Date(c.dataFrom).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' })}.` : ''}</p>}
       </div>
       <div className="compare-tiles" style={{ '--n': 2 } as React.CSSProperties}>{tile(a, 'a')}{tile(b, 'b')}</div>
+      {byValue.length > 0 && (
+        <DataTable caption={`Success rate by ${split!.dim}, ${lower(a.label)} and ${lower(b.label)}`} columns={[`By ${split!.dim}`, a.label, b.label, 'Change']}
+          rows={byValue.map(({ v, c: x }) => [
+            <BrandName name={v} />,
+            <span className="num">{x.a.s.settled ? `${rateText(x.a.s.successRate)} · ${n(x.a.s.settled)}` : '—'}</span>,
+            <span className="num">{x.b.s.settled ? `${rateText(x.b.s.successRate)} · ${n(x.b.s.settled)}` : '—'}</span>,
+            x.diff === null || x.ci === null ? <span className="muted">—</span>
+              : <span className="num" title={`±${x.ci.toFixed(1)} pts at 95% confidence`}>{pts(x.diff)} <span className={`small ${Math.abs(x.diff) > x.ci ? '' : 'muted'}`}>{Math.abs(x.diff) > x.ci ? 'real change' : 'normal variation'}</span></span>,
+          ])} />
+      )}
       {side ? <Behind side={side} compact={variant === 'compact'} openRecord={openRecord} onClose={() => setOpen(null)} />
         : <DataTable columns={['', a.label, b.label, ...(variant === 'compact' ? [] : ['Change'])]} rows={([
           ['Payments', n(a.s.count), n(b.s.count), change(a.s.count, b.s.count)],
@@ -174,8 +190,9 @@ const DIMS: [CompareDim, string, keyof Scope][] = [['gateway', 'gateway', 'gatew
 export const periodDriversW: W = ({ db, scope, entities, variant }) => {
   const c = useComparison(db, scope, entities.periods);
   const grow = useGrow();
-  // A filter pinned to one value explains everything and nothing: it is not offered as a split.
-  const dims = DIMS.filter(([, , k]) => (scope[k] as string[] | undefined)?.length !== 1);
+  // A filter pinned to one value explains everything and nothing: it is not offered as a split. Values already set
+  // side by side in the comparison ("UPI vs card") are not split again here.
+  const dims = DIMS.filter(([d, , k]) => (scope[k] as string[] | undefined)?.length !== 1 && d !== entities.split?.dim);
   const splits = useMemo(() => (c && c.diff !== null ? dims.map(([d, word]) => ({ d, word, rows: periodDrivers(c, d) })).filter((x) => x.rows.length) : []), [c, dims.map(([d]) => d).join()]);
   if (!c) return <Empty>Name two periods to compare.</Empty>;
   if (c.diff === null) {

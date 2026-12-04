@@ -8,6 +8,7 @@ import { copyText, useFlash } from '../components/clipboard';
 import { compareSegments, isOpenDispute, scopeLabel, scopedDisputes, scopedRefunds, type CompareDim } from '../data/scoped';
 import { BrandMark, BrandName, Icon } from '../components/Icons';
 import { DataTable, DonutChart, HatchBar, Kpi, KpiRow, LineChart, RowFills, type DonutSlice } from './primitives';
+import { useGrow } from './space';
 import { OTHER, seriesColor } from './palette';
 import {
   DAY, SUCCESS_TARGET, StatusPill, actionScope, change, dataStart, downloadCsv, latestReceipt, previousWindow, segRows, useScoped, useSeries, type W,
@@ -15,26 +16,43 @@ import {
 
 // ---------- Revenue ----------
 
+type Split = 'method' | 'region' | 'merchant' | 'gateway';
+const SPLIT_KEY: Record<Split, 'methods' | 'regions' | 'merchants' | 'gateways'> = { method: 'methods', region: 'regions', merchant: 'merchants', gateway: 'gateways' };
+
 export const revenueBreakdown: W = ({ db, scope, variant }) => {
-  const [dim, setDim] = useState<'method' | 'region' | 'merchant' | 'gateway'>('method');
+  // A kind the view is pinned to one value of ("North region") is one slice at 100%: not offered as a split.
+  const dims = (['method', 'region', 'merchant', 'gateway'] as Split[]).filter((d) => scope[SPLIT_KEY[d]]?.length !== 1);
+  const [pick, setDim] = useState<Split>(dims[0] ?? 'method');
+  const dim = dims.includes(pick) ? pick : dims[0] ?? 'method';
+  const grow = useGrow();
   const tx = useScoped(db, scope);
   const total = summarize(tx).revenue || 1;
-  const all = groupBy(tx, (t) => t[dim]).sort((a, b) => b.revenue - a.revenue);
-  // Merchants: the top six get one tone each, the long tail folds into a grey "Other".
-  const top = dim === 'merchant' ? all.slice(0, 6) : all, rest = all.slice(top.length);
-  const brand = dim === 'merchant' || dim === 'gateway';
-  const slices: DonutSlice[] = top.map((g, i) => ({ key: g.key, label: g.key, value: g.revenue, color: seriesColor(g.key, i), brand, rows: segRows(g, g.revenue / total, 'revenue') }));
-  if (rest.length) {
-    const o = summarize(rest.flatMap((g) => g.list));
-    slices.push({ key: 'Other', label: `Other (${rest.length})`, value: o.revenue, color: OTHER, note: rest.map((g) => g.key).join(', '), rows: segRows(o, o.revenue / total, 'revenue') });
-  }
+  // A step with room to spare shows the next splits under the first, rather than leaving the space empty.
+  const more = variant === 'text' ? 0 : Math.min(dims.length - 1, Math.floor(grow / 280));
+  const shown = [dim, ...dims.filter((d) => d !== dim).slice(0, more)];
+  const donut = (d: Split) => {
+    const all = groupBy(tx, (t) => t[d]).sort((a, b) => b.revenue - a.revenue);
+    // Merchants: the top six get one tone each, the long tail folds into a grey "Other".
+    const top = d === 'merchant' ? all.slice(0, 6) : all, rest = all.slice(top.length);
+    const brand = d === 'merchant' || d === 'gateway';
+    const slices: DonutSlice[] = top.map((g, i) => ({ key: g.key, label: g.key, value: g.revenue, color: seriesColor(g.key, i), brand, rows: segRows(g, g.revenue / total, 'revenue') }));
+    if (rest.length) {
+      const o = summarize(rest.flatMap((g) => g.list));
+      slices.push({ key: 'Other', label: `Other (${rest.length})`, value: o.revenue, color: OTHER, note: rest.map((g) => g.key).join(', '), rows: segRows(o, o.revenue / total, 'revenue') });
+    }
+    return <DonutChart key={d} title={`Revenue by ${d}`} text={variant === 'text'} slices={slices} format={inr} labelHeader={d} valueHeader="Net revenue" extra={['Payments', 'Success rate']}
+      // The total once, in the first; the ones under it count their parts instead of repeating it.
+      {...(d === shown[0] ? { centerValue: inr(summarize(tx).revenue), centerLabel: 'net revenue' } : { centerValue: String(all.length), centerLabel: `${d}${all.length === 1 ? '' : 's'}` })}
+      size={variant === 'compact' ? 150 : 196} />;
+  };
   return (
-    <div className="stack">
-      <div className="chips" role="tablist" aria-label="Break down by">
-        {(['method', 'region', 'merchant', 'gateway'] as const).map((d) => <button key={d} role="tab" aria-selected={dim === d} className={`chip ${dim === d ? 'on' : ''}`} onClick={() => setDim(d)}>{d}</button>)}
-      </div>
-      <DonutChart key={dim} title={`Revenue by ${dim}`} text={variant === 'text'} slices={slices} format={inr} labelHeader={dim} valueHeader="Net revenue" extra={['Payments', 'Success rate']}
-        centerValue={inr(summarize(tx).revenue)} centerLabel="net revenue" size={variant === 'compact' ? 150 : 196} />
+    <div className="stack" {...(dims.length > shown.length ? { 'data-grow': '' } : {})}>
+      {dims.length > shown.length && (
+        <div className="chips" role="tablist" aria-label="Break down by">
+          {dims.map((d) => <button key={d} role="tab" aria-selected={dim === d} className={`chip ${dim === d ? 'on' : ''}`} onClick={() => setDim(d)}>{d}</button>)}
+        </div>
+      )}
+      {shown.map(donut)}
     </div>
   );
 };
@@ -498,7 +516,7 @@ export const merchantProfile: W = ({ db, scope, refine, variant }) => {
       </KpiRow>
       <div>
         <HatchBar value={s.revenue / platform} label={`${m} earns ${pct(s.revenue / platform)} of platform revenue`} caption="" />
-        <div className="kpi-sub"><span className="num">{pct(s.revenue / platform)} of platform revenue</span><span className="num">rank #{rank} of {db.merchants.length}</span></div>
+        <div className="kpi-sub"><span className="num">{pct(s.revenue / platform)} of platform revenue</span><span className="num">{rank ? `rank #${rank} of ${db.merchants.length}` : 'no payments in this window'}</span></div>
       </div>
       {variant !== 'compact' && <LineChart title={`${m} net revenue`} values={buckets.map((b) => b.revenue)} labels={labels} tips={tips} format={inr} height={76} text={variant === 'text'} />}
     </div>

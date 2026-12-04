@@ -1,5 +1,5 @@
-import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS } from '../data/generate';
-import { LOCALE, amountWords, maxLabel, minLabel, valueLabel } from '../data/query';
+import { BANKS, GATEWAYS, HISTORY_DAYS, MERCHANTS, METHODS, REGIONS, historyStart } from '../data/generate';
+import { LOCALE, amountWords, dateOf, maxLabel, minLabel, valueLabel } from '../data/query';
 import type { FilterKey, Scope } from '../data/query';
 import { AREA_BY_ID } from './catalog';
 import { detectIntent, type IntentResult } from './detect';
@@ -363,8 +363,13 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
   // The question on screen stays asked while the task does ("top merchant" → "this year"); a new one replaces it.
   let question = n.question ?? (intent === prev.intent ? p.question : undefined);
   if (question?.kind === 'rank') question = compare?.rank && compare.dim === question.dim ? { ...question, rank: compare.rank } : undefined;
-  const base: Entities = { ...p, scope, compare, periods, timeExplicit, urgency, focus, compareIssue: undefined, ignored: n.ignored ?? p.ignored, mentions: focusMentions, question };
+  // "UPI vs card" within two periods follows the filter it splits: "only UPI" leaves nothing to split.
+  const splitOf = periods ? n.split ?? p.split : undefined;
+  const splitValues = splitOf ? (scope[KEY_OF[splitOf.dim]] as string[] | undefined) ?? [] : [];
+  const split = splitOf && splitValues.length >= 2 ? { dim: splitOf.dim, values: splitValues } : undefined;
+  const base: Entities = { ...p, scope, compare, periods, split, timeExplicit, urgency, focus, compareIssue: undefined, ignored: n.ignored ?? p.ignored, mentions: focusMentions, question };
   if (!base.ignored) delete base.ignored;
+  if (!base.split) delete base.split;
   if (!base.question) delete base.question;
   if (!base.periods) delete base.periods;
   const entities = { ...base, mentions: [...mentionsFor({ ...base, mentions: [] }), ...focusMentions] };
@@ -449,6 +454,15 @@ function gaps(text: string, n: string, r: IntentResult, prev: View | null, now: 
       kind: 'unsupported', result: r,
       message: f ? 'Forecasts aren\'t available — WebMorph shows payments that have already happened.' : `There's no data for “${ahead}” yet — payments are recorded up to now.`,
       choices: [as(withPeriod(base.entities, 'today', now), `${label} · today`), as(withPeriod(base.entities, 'last 7 days', now), `${label} · last 7 days`)],
+    };
+  }
+  // A window that ends before the first payment on record ("Q1 2026", "until 1 Nov"): nothing to show, said once.
+  const past = parseTime(text, now);
+  if (past && past.to < historyStart(now)) {
+    return {
+      kind: 'unsupported', result: r,
+      message: `There's no data for “${past.label}” — payments are on record from ${dateOf(historyStart(now))}.`,
+      choices: [as(withPeriod(base.entities, 'all time', now), `${label} · all ${HISTORY_DAYS + 1} days`), as(withPeriod(base.entities, 'last 7 days', now), `${label} · last 7 days`)],
     };
   }
   for (const g of GAPS) {
@@ -639,8 +653,11 @@ export function converse(text: string, prev: View | null, learned?: Learned, now
   return { kind: 'apply', result: r as IntentResult & { intent: IntentId } };
 }
 
-/** Words that are also the start of a time word that means something else: "this mon…" is on its way to "this month". */
-const ON_THE_WAY = new Set(['mon']);
+/**
+ * Time words that are also the start of a word that means something else: "this mon…" is on its way to "this month",
+ * "for dec…" to "for declined", "ever…" to "every". Typed with a space or Enter after them, they count.
+ */
+const ON_THE_WAY = new Set(['mon', 'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec', 'ever']);
 
 /**
  * Is the last word finished? Live morph waits for a complete word ("yes" is not yet "yesterday", "mer" not yet

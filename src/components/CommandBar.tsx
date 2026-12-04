@@ -27,6 +27,16 @@ interface SpeechRecognitionLike { lang: string; interimResults: boolean; onresul
  * examples when empty) opens on focus and collapses once a task is applied. Fully keyboard operable as a
  * combobox: ↑ / ↓ pick an option, Enter runs it, Escape closes the panel.
  */
+/** What Enter does with the text as typed: ask, show the options, let you pick the task, or morph the page. */
+export function enterHint(turn: Turn | null | undefined, dropped: string[], liveMorph: boolean): string {
+  if (turn?.kind === 'ask') return 'Enter to ask';
+  if (turn?.kind === 'unsupported') return 'Enter to see options';
+  // Not sure which task: Enter opens the task picker, it applies nothing.
+  if (turn?.kind === 'clarify') return 'Enter to pick the task';
+  if (dropped.length) return `Enter removes ${dropped.join(', ')}`;
+  return `Enter to ${liveMorph ? 'apply now' : 'morph'}`;
+}
+
 export function CommandBar({ learned, view, currentKey, sync, onSubmit, onLiveApply, liveMorph, setLiveMorph, asked }: {
   learned: Learned;
   /** What the canvas shows now: a request is read against it (follow-ups keep what they don't change). */
@@ -202,14 +212,14 @@ export function CommandBar({ learned, view, currentKey, sync, onSubmit, onLiveAp
                   {ready?.followUp
                     ? <span className="small cmd-follow"><strong>Follow-up</strong> · {followUpLine(ready.followUp)}</span>
                     : preview.entities.mentions.map((m, i) => <span key={i} className="chip static">{m.label}</span>)}
-                  {preview.entities.ignored?.map((n) => <span key={n.term} className="chip static notice" title={n.note}><Icon name="info" size={12} /> “{n.term}” not tracked</span>)}
+                  {preview.entities.ignored?.map((n) => <span key={n.term} className="chip static notice" title={n.note}><Icon name="info" size={12} /> {n.chip ?? <>“{n.term}” not tracked</>}</span>)}
                   {preview.repairs?.length ? <span className="small muted cmd-repairs">read {preview.repairs.map((r) => `“${r.from}” as “${r.to}”`).join(', ')}</span> : null}
                   {preview.needsClarification && <span className="small tone-warn">— not sure, I'll ask</span>}
                 </>
               ) : preview ? (
                 <span className="muted small">No task recognised yet — keep typing, or pick an example.</span>
               ) : <span className="muted small">Reading…</span>}
-              <span className="cmd-hint muted small">{turn?.kind === 'ask' ? 'Enter to ask' : turn?.kind === 'unsupported' ? 'Enter to see options' : dropped.length ? `Enter removes ${dropped.join(', ')}` : `Enter to ${liveMorph ? 'apply now' : 'morph'}`}</span>
+              <span className="cmd-hint muted small">{enterHint(turn, dropped, liveMorph)}</span>
             </div>
           ) : (
             <>

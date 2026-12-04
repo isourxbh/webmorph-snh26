@@ -41,6 +41,9 @@ const GENERIC_PHRASES = new Set(['how is', 'how are', 'going on', 'what about', 
 /** Kind words that only label a name ("the Nimbus gateway", "merchant Saffron Kitchen"). */
 const KIND_ROOTS: Record<string, 'merchants' | 'gateways'> = { merchant: 'merchants', seller: 'merchants', store: 'merchants', partner: 'merchants', client: 'merchants', gateway: 'gateways', provider: 'gateways' };
 
+/** Words that ask for a comparison of their own. */
+const COMPARING = /\b(compar\w*|vs|versus|against|between|rank\w*|side by side|league|differen\w*|better|worse|stack up|head to head)\b/;
+
 /** Below this confidence WebMorph asks instead of morphing. */
 export const CLARIFY_BELOW = 0.55;
 /** A guess resting only on typo-matches this weak is never trusted on its own. */
@@ -69,6 +72,7 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
   // A word repaired from a typo is still only a typo-match: it counts for less and can't carry a guess alone.
   const typoOf = new Map(fixed.fixes.filter((f) => !f.to.includes(' ')).map((f) => [f.to, f.from.toLowerCase()]));
 
+  const comparable = !!(entities.compare || entities.compareIssue || entities.periods) || COMPARING.test(norm);
   const own: Partial<Record<IntentId, number>> = {};
   const ranked: RankedIntent[] = INTENT_LIST.map((def) => {
     const evidence: RankedIntent['evidence'] = [];
@@ -76,6 +80,10 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
     for (const [root, w] of Object.entries(def.keywords)) {
       let best = 0, term = '';
       for (const tok of tokens) {
+        // A word of its own is never a typo of another ("company" is not "compare", "restaurant" not "reset");
+        // only a cut-short one is ("broke" for "broken").
+        const exact = matchRoot(tok, root) === 1 || root.startsWith(tok);
+        if (!exact && knownWord(tok) && !typoOf.has(tok)) continue;
         const m = matchRoot(tok, root) * (typoOf.has(tok) ? 0.8 : 1);
         if (m > best) { best = m; term = typoOf.get(tok) ?? tok; }
       }
@@ -85,7 +93,9 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
     for (const [phrase, w] of Object.entries(def.phrases ?? {})) {
       if (norm.includes(phrase)) { evidence.push({ term: `“${phrase}”`, weight: w }); if (!GENERIC_PHRASES.has(phrase)) mine += w; }
     }
-    if (learned) {
+    // A word learned from an earlier pick ("performance" → Compare) can't make a comparison out of a request with
+    // nothing to compare: "Saffron Kitchen's performance in Q1" stays about the merchant.
+    if (learned && (def.id !== 'compare' || comparable)) {
       // Only task words count: a period, a name or a filler word learned from an earlier pick ("month" after
       // "top merchant of this month") says nothing about the task.
       for (const tok of new Set(tokens.filter(taskWord))) {

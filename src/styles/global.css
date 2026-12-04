@@ -1174,3 +1174,6 @@ button.recap-cell:hover { border-color: var(--ink-2); color: var(--ink); }
 /* A timeline evened out to a taller neighbour spreads its events instead of leaving a gap under them. */
 .widget.filled .widget-body > .timeline:has(> li:nth-child(4)) { flex: 1 1 auto; justify-content: space-between; }
 .device-mobile .recap-history { display: none; }
+
+/* A widget with nothing to add beside the others in its step steps aside (see Gone). */
+.widget:has(.widget-gone) { display: none; }

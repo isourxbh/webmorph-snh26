@@ -556,6 +556,12 @@ export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty">{children}</div>;
 }
 
+/**
+ * Nothing to add beside the step's other widgets, whose own empty state already says so ("No customers to review
+ * for UPI" with Show all): the card steps aside instead of saying it again.
+ */
+export const Gone = () => <span className="widget-gone" hidden />;
+
 // ---------------------------------------------------------------- trend rows (small multiples)
 
 export interface TrendRowItem { key: string; name: ReactNode; values: number[]; label: string; value: ReactNode; sub?: ReactNode; bad?: boolean }

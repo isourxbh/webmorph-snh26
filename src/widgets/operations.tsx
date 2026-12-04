@@ -6,7 +6,7 @@ import {
   decisionOf, isOpenDispute, refundBatch, refundScopeLabel, scopedDisputes, scopedRefunds, settlementMismatches, suspiciousCustomers, txById,
 } from '../data/scoped';
 import { BrandName, Icon } from '../components/Icons';
-import { BarList, DataTable, Empty, Kpi, KpiRow, Pill, Sparkline, TableWrap, TrendRows } from './primitives';
+import { BarList, DataTable, Empty, Gone, Kpi, KpiRow, Pill, Sparkline, TableWrap, TrendRows } from './primitives';
 import { extraRows, useGrow } from './space';
 import {
   ActionPreview, DAY, FilteredEmpty, NARROWING, ReceiptCard, StatusPill, TIME_KEYS, actionScope, activeFilters, disputeBench, downloadCsv, latestReceipt,
@@ -461,7 +461,8 @@ function Stakes({ list }: { list: ReturnType<typeof suspiciousCustomers> }) {
 /** Every payment in the window by the customers under review — the record behind each Block / Allow. */
 export const customerPayments: W = ({ db, scope, openRecord }) => {
   const people = suspiciousCustomers(db, scope).map((c) => c.customer);
-  if (!people.length) return <Empty>No customers under review.</Empty>;
+  // Risk decisions already says there is no one to review (and what lies outside the filter).
+  if (!people.length) return <Gone />;
   const who = new Set(people);
   const list = applyScope(db.transactions, { ...scope, minAmount: undefined, maxAmount: undefined }, { ignoreStatus: true })
     .filter((t) => who.has(t.customerId)).sort((a, b) => b.ts - a.ts);

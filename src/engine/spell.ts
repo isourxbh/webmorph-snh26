@@ -68,6 +68,8 @@ amount amounts big value values worth total totals sum count counts number numbe
 customer customers user users buyer buyers people person account accounts card holder cardholder
 fastest slowest quickest quicker faster slower busiest busier quietest quieter strongest stronger weakest weaker poorest poorer healthiest healthier
 smallest leading greatest bottom underperforming struggling reliable reliability rank ranked ranking rankings earn earns earned earning sells sold
+consistent consistency inconsistent stable stability unstable dependable trusted profitable profitability lucrative popular active used efficient greater
+beginning start started inception launch launched began history lifetime forever ever quarter quarters half qtd
 `;
 
 const NAME_WORDS = [...MERCHANTS, ...GATEWAYS, ...BANKS].flatMap((n) => n.toLowerCase().split(/[^a-z0-9]+/)).filter(Boolean);

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
-import { ago, dateOf, groupBy, inr, inrExact, pct, plural, rateText, summarize, timeOf, type Summary } from '../data/query';
+import { ALL_VALUES, ago, dateOf, groupBy, inr, inrExact, pct, plural, rateText, summarize, timeOf, type FilterKey, type Scope, type Summary } from '../data/query';
 import type { GatewayState } from '../data/types';
 import { ERROR_CODES } from '../data/generate';
 import { isOpenDispute, refundBatch, refundScopeLabel, scopedDisputes, scopedRefunds, scopedSettlements } from '../data/scoped';
@@ -10,7 +10,7 @@ import { DataTable, DonutChart, Empty, Kpi, LineChart, Pill, RadialGauge, Readab
 import { OTHER, seriesColor, severityColor } from './palette';
 import { extraRows, useGrow } from './space';
 import {
-  DAY, FilteredEmpty, LATENCY_SLO, SUCCESS_TARGET, StatusPill, TIME_KEYS, activeFilters, change, previousWindow, segRows, seriesOf, smoothRate, statusTone, useRootCause, useScoped, useSeries, type W,
+  DAY, FilteredEmpty, LATENCY_SLO, SUCCESS_TARGET, StatusPill, TIME_KEYS, activeFilters, change, filterText, previousWindow, segRows, seriesOf, smoothRate, statusTone, useRootCause, useScoped, useSeries, type W,
 } from './shared';
 
 /** Hatched bar against the previous period: fills to cur/prev, with a marker where the previous period ended. */
@@ -234,11 +234,14 @@ function GatewayTable({ rows, tips }: { rows: { g: GatewayState; s: Summary; rat
 export const topMerchants: W = ({ db, scope, variant, goIntent, wide }) => {
   const grow = useGrow();
   const all = groupBy(useScoped(db, { ...scope, merchants: undefined }), (t) => t.merchant).sort((a, b) => b.revenue - a.revenue);
+  // The ranking spans every merchant; the ones the view is filtered to are the ones marked ("Saffron Kitchen"), else the top three.
+  const named = scope.merchants?.length && !scope.exclude?.merchants ? scope.merchants : undefined;
+  const marked = (key: string, i: number) => (named ? named.includes(key) : i < 3);
   // A full-width card with a long ranking stands its bars upright, one column per merchant; a short ranking
   // (or a narrow card) keeps rows that run the width of the card.
   if (variant === 'full' && wide && all.length >= 7) {
     return <VerticalBarChart title="Net revenue by merchant" valueHeader="Net revenue" height={210} items={all.slice(0, 12).map((g, i) => ({
-      key: g.key, label: g.key, brand: true, value: g.revenue, display: inr(g.revenue), color: i < 3 ? 'var(--accent-fill)' : 'var(--t3)', head: `${i + 1}. ${g.key}`,
+      key: g.key, label: g.key, brand: true, value: g.revenue, display: inr(g.revenue), color: marked(g.key, i) ? 'var(--accent-fill)' : 'var(--t3)', head: `${i + 1}. ${g.key}${named?.includes(g.key) ? ' · in your filter' : ''}`,
       rows: [{ label: 'Net revenue', value: inr(g.revenue) }, { label: 'Success rate', value: rateText(g.successRate) }, { label: 'Payments', value: g.count.toLocaleString('en-IN') }],
       open: { run: () => goIntent('merchant_health', `How is ${g.key} doing?`), label: `Open merchant health for ${g.key}` },
     }))} />;
@@ -246,8 +249,10 @@ export const topMerchants: W = ({ db, scope, variant, goIntent, wide }) => {
   // Six by default; a step with room shows more of the ranking instead of empty space.
   const groups = all.slice(0, 6 + extraRows(grow, 40));
   if (variant === 'text') return <DataTable columns={['Merchant', 'Revenue', 'Success']} rows={groups.map((g) => [g.key, inr(g.revenue), rateText(g.successRate)])} />;
-  return <RowFills grow={all.length > groups.length - extraRows(grow, 40)} header={['Merchant', variant === 'compact' ? 'Revenue' : 'Success · Net revenue']} items={groups.map((g) => ({
-    key: g.key, label: <BrandName name={g.key} size={20} />, value: g.revenue, display: inr(g.revenue), color: 'var(--accent-fill)',
+  // The named merchant stays in the list even when it ranks below the rows shown.
+  const shown = named ? [...groups, ...all.filter((g) => named.includes(g.key) && !groups.includes(g))] : groups;
+  return <RowFills grow={all.length > groups.length - extraRows(grow, 40)} header={['Merchant', variant === 'compact' ? 'Revenue' : 'Success · Net revenue']} items={shown.map((g) => ({
+    key: g.key, label: <BrandName name={g.key} size={20} />, value: g.revenue, display: inr(g.revenue), color: !named || named.includes(g.key) ? 'var(--accent-fill)' : 'var(--t3)',
     secondary: variant === 'compact' ? undefined : rateText(g.successRate), title: `Open merchant health for ${g.key}`,
     onClick: () => goIntent('merchant_health', `How is ${g.key} doing?`),
   }))} />;
@@ -297,12 +302,32 @@ const EVENT_FOCUS: Partial<Record<IntentId, RegExp>> = {
   reconcile_settlements: /settle|nimbus|ledger|reconcil|signed off/i,
   review_fraud: /risk|velocity|fraud|block|allow|CUS-/i,
 };
-export const alertsFeed: W = ({ db, intent, scope, variant }) => {
+/** How an event names a value: "card payments", "UPI collect", "Kestrel", "Meridian Bank BINs", "Cobalt Gaming". */
+const NAMED: Record<string, RegExp> = { Card: /\bcards?\b/i, UPI: /\bupi\b/i, NetBanking: /\bnet ?banking\b/i, Wallet: /\bwallets?\b/i };
+const names = (text: string, v: string) => (NAMED[v] ?? new RegExp(`\\b${v.replace(/ Bank$/, '')}\\b`, 'i')).test(text);
+/**
+ * An event about other values of a filtered kind is left out: under "UPI", an alert about card payments is not
+ * this view's. Events that name no value of that kind (a deploy, a disk alert) stay.
+ */
+const eventFits = (text: string, scope: Scope) => (Object.keys(ALL_VALUES) as FilterKey[]).every((k) => {
+  const keep = scope[k] as string[] | undefined;
+  if (!keep?.length || keep.length === ALL_VALUES[k].length) return true;
+  const about = ALL_VALUES[k].filter((v) => names(text, v));
+  return !about.length || about.some((v) => keep.includes(v));
+});
+export const alertsFeed: W = ({ db, intent, scope, variant, widen }) => {
   const from = Math.min(scope.from ?? db.now - DAY, db.now - DAY);
   const focus = EVENT_FOCUS[intent];
   const grow = useGrow();
-  const all = db.events.filter((e) => (focus ? focus.test(`${e.title} ${e.detail} ${e.source}`) : e.ts >= from));
+  const text = (e: (typeof db.events)[number]) => `${e.title} ${e.detail} ${e.source}`;
+  const any = db.events.filter((e) => (focus ? focus.test(text(e)) : e.ts >= from));
+  const all = any.filter((e) => eventFits(text(e), scope));
   const list = all.slice(0, (variant === 'compact' ? 4 : 7) + extraRows(grow, 64));
+  if (!all.length && any.length) {
+    const keys = (Object.keys(ALL_VALUES) as FilterKey[]).filter((k) => scope[k]?.length);
+    return <FilteredEmpty what={focus ? 'related events' : 'events'} scope={scope} widen={widen} keys={keys}
+      label={filterText({ ...Object.fromEntries(keys.map((k) => [k, scope[k]])), exclude: scope.exclude })} outside={<>{plural(any.length, 'event')} outside your filter: {any.slice(0, 2).map((e) => e.title).join('; ')}{any.length > 2 ? '…' : ''}.</>} />;
+  }
   return (
     <ol className="timeline" {...(all.length > list.length - extraRows(grow, 64) ? { 'data-grow': '' } : {})}>
       {list.map((e) => (
