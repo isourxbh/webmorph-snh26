@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { extractEntities, parseTime } from './engine/entities';
+import { converse, type View } from './engine/converse';
+import { scopedRefunds } from './data/scoped';
 import { generateDatabase, pendingTotals, startOfDay } from './data/generate';
 import { settlementMismatches, shortOf } from './data/scoped';
 import { planLayout } from './engine/planner';
@@ -166,5 +168,87 @@ describe('the way back holds for every hop', () => {
     expect(pushStop(trail, at(orbit, ['TXL06JZ']), orbit)).toBe(trail);
     // A new hop after leaving starts a fresh trail instead of resuming the old one.
     expect(pushStop(trail, at(refunds, []), verde)).toHaveLength(1);
+  });
+});
+
+describe('a refund window says how far back, and the queue follows it', () => {
+  // Every request used to fall within 72 hours, so 3 days, 5 days and 5 weeks showed the same queue.
+  const HOUR = 3_600_000;
+  const pendingIn = (d: Database, q: string) => {
+    const turn = converse(q, null, undefined, d.now);
+    if (turn.kind !== 'apply') throw new Error(`${q}: ${turn.kind}`);
+    expect(turn.result.intent).toBe('process_refunds');
+    return { chips: turn.result.entities.mentions.map((m) => m.label), rows: scopedRefunds(d, turn.result.entities.scope).filter((r) => r.status === 'pending') };
+  };
+
+  it.each(Array.from({ length: 12 }, (_, i) => NOW + i * 53 * 60_000 * 7))('requests span the history; 3 days, 5 days and 2 weeks are different queues (now = %i)', (now) => {
+    const d = generateDatabase(now);
+    const pending = d.refunds.filter((r) => r.status === 'pending');
+    const ages = pending.map((r) => (d.now - r.requestedTs) / HOUR);
+    expect(Math.max(...ages)).toBeGreaterThan(6 * 24); // an ageing tail, not just the last 72 hours
+    expect(Math.max(...d.refunds.map((r) => d.now - r.requestedTs)) / HOUR).toBeGreaterThan(7 * 24);
+    const three = pendingIn(d, 'Process pending refunds since last 3days').rows.length;
+    const five = pendingIn(d, 'Process pending refunds since last 5 days').rows.length;
+    const weeks = pendingIn(d, 'Process pending refunds since last 5 weeks').rows.length;
+    expect(three).toBeGreaterThan(0);
+    expect(three).toBeLessThan(five);
+    expect(five).toBeLessThan(weeks);
+    expect(weeks).toBe(pending.length);
+  });
+
+  it.each([
+    ['Process pending refunds for 5 days', 'Last 5 days'],
+    ['Process pending refunds over 2 weeks', 'Last 2 weeks'],
+    ['Process pending refunds within 12 hours', 'Last 12h'],
+    ['pending refunds 5 days', 'Last 5 days'],
+  ])('“%s” → %s, Pending', (q, label) => {
+    const { chips, rows } = pendingIn(db, q);
+    expect(chips).toEqual([label, 'Pending']);
+    expect(rows.every((r) => r.requestedTs >= parseTime(q, NOW)!.from)).toBe(true);
+  });
+
+  it('under a Pending chip the queue and its trend list pending refunds only', () => {
+    const e = extractEntities('pending refunds older than 3 days', NOW);
+    const props: WidgetProps = { db, scope: e.scope, variant: 'full', intent: 'process_refunds', entities: e, refine: noop, completeStage: noop, goIntent: noop, widen: noop, openRecord: noop };
+    const Queue = WIDGETS.refunds_queue;
+    const html = text(renderToStaticMarkup(<Queue {...props} />));
+    expect(html).not.toMatch(/Processed|Rejected/);
+    expect(scopedRefunds(db, e.scope).every((r) => r.status === 'pending')).toBe(true);
+    // Without "pending" the queue is the whole history, pending first.
+    const all = scopedRefunds(db, extractEntities('refunds older than 3 days', NOW).scope);
+    expect(all.some((r) => r.status !== 'pending')).toBe(true);
+  });
+
+  it.each([
+    ['pending refunds older than 3 days', 'Older than 3 days', 3],
+    ['refunds pending for over 5 days', 'Older than 5 days', 5],
+    ['pending refunds more than 2 days old', 'Older than 2 days', 2],
+  ])('“%s” is an age: requested before then', (q, label, days) => {
+    const { chips, rows } = pendingIn(db, q);
+    expect(chips).toEqual([label, 'Pending']);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((r) => r.requestedTs <= NOW - days * 86_400_000)).toBe(true);
+    // The other side of the line: together they are the whole queue.
+    expect(rows.length + pendingIn(db, `pending refunds in the last ${days} days`).rows.length).toBe(db.refunds.filter((r) => r.status === 'pending').length);
+  });
+
+  it('typing an age never shows its opposite on the way', () => {
+    for (const full of ['pending refunds older than 3 days', 'refunds pending for over 3 days', 'refunds more than 2 days old']) {
+      for (let i = 1; i <= full.length; i++) expect(parseTime(full.slice(0, i), NOW)?.label ?? '', full.slice(0, i)).not.toMatch(/^Last/);
+    }
+  });
+
+  it('“older” is a word, not a typo of “order”; counts without a unit stay what they were', () => {
+    expect(extractEntities('refunds older than 2 weeks', NOW).mentions.map((m) => m.label)).toEqual(['Older than 2 weeks']);
+    for (const q of ['refunds 3 days ago', 'next 5 days', 'top 5 merchants', 'refunds every 2 days', 'refunds for 5000']) expect(parseTime(q, NOW)?.label ?? '-', q).not.toMatch(/^(Last|Older)/);
+  });
+
+  it('a follow-up on the queue moves the window', () => {
+    const first = converse('Process pending refunds for 5 days', null, undefined, NOW);
+    if (first.kind !== 'apply') throw new Error(first.kind);
+    const view: View = { intent: first.result.intent, entities: first.result.entities, query: 'Process pending refunds for 5 days' };
+    const next = converse('older than 5 days', view, undefined, NOW);
+    if (next.kind !== 'apply') throw new Error(next.kind);
+    expect([next.result.intent, next.result.entities.mentions.map((m) => m.label)]).toEqual(['process_refunds', ['Older than 5 days', 'Pending']]);
   });
 });
