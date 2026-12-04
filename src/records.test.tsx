@@ -9,6 +9,8 @@ import { emptyLearned } from './engine/adaptation';
 import { renderRecord } from './components/RecordPanel';
 import { ContextBar } from './components/Panels';
 import { WIDGETS, type WidgetProps } from './widgets/registry';
+import { pushStop, stopLabel, trailAt, type Page, type Stop } from './components/trail';
+import type { IntentId } from './engine/intents';
 import type { Database } from './data/types';
 
 /**
@@ -129,5 +131,40 @@ describe('a task opened from a record drawer has a way back', () => {
 
   it('without one, the arrow goes to the overview as before', () => {
     expect(bar()).toContain('aria-label="Overview"');
+  });
+});
+
+describe('the way back holds for every hop', () => {
+  // Refunds → RF-889's payment → Verde Grocers health → a payment there → Orbit Electronics health, as recorded.
+  const page = (intent: IntentId, query: string) => ({ intent, query, entities: extractEntities(query, NOW) });
+  const refunds = page('process_refunds', 'Process pending refunds since last 3days');
+  const verde = page('merchant_health', 'How is Verde Grocers doing?');
+  const orbit = page('merchant_health', 'How is Orbit Electronics doing?');
+  type S = typeof refunds;
+  const at = (p: S, records: string[]) => ({ intent: p.intent, query: p.query, session: p, records: records.map((id) => ({ kind: 'tx' as const, id })) });
+  const back = (t: Stop<S>[], here: Page) => { const w = trailAt(t, here); return { stop: w[w.length - 1], rest: w.slice(0, -1) }; };
+
+  let trail: Stop<S>[] = [];
+  trail = pushStop(trail, at(refunds, ['RF-889', 'TX2HOJ']), verde);
+  trail = pushStop(trail, at(verde, ['ST-KES-T', 'TXL06JZ']), orbit);
+
+  it('two hops deep, Back goes to Verde Grocers and its drawer, then to the refunds and theirs', () => {
+    const one = back(trail, orbit);
+    expect([stopLabel(one.stop.session), one.stop.records.map((r) => r.id)]).toEqual(['Verde Grocers', ['ST-KES-T', 'TXL06JZ']]);
+    const two = back(one.rest, verde); // the restored page is Verde Grocers: the rest of the trail still applies
+    expect([stopLabel(two.stop.session), two.stop.records.map((r) => r.id)]).toEqual(['Process refunds', ['RF-889', 'TX2HOJ']]);
+    expect(trailAt(two.rest, refunds)).toEqual([]); // back where it started: the arrow is Overview again
+  });
+
+  it('a merchant review is named by its merchant, so two on the trail can be told apart', () => {
+    expect([stopLabel(verde), stopLabel(orbit), stopLabel(refunds)]).toEqual(['Verde Grocers', 'Orbit Electronics', 'Process refunds']);
+  });
+
+  it('leaving the trail by another route ends it; opening the page already on screen adds no stop', () => {
+    expect(trailAt(trail, page('overview', ''))).toEqual([]);
+    expect(trailAt(trail, page('merchant_health', 'How is Orbit Electronics doing this week?'))).toEqual([]);
+    expect(pushStop(trail, at(orbit, ['TXL06JZ']), orbit)).toBe(trail);
+    // A new hop after leaving starts a fresh trail instead of resuming the old one.
+    expect(pushStop(trail, at(refunds, []), verde)).toHaveLength(1);
   });
 });

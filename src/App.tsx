@@ -23,6 +23,7 @@ import { RecordPanel } from './components/RecordPanel';
 import { Icon, LogoMark } from './components/Icons';
 import { META } from './engine/catalog';
 import { dataStart, type RecordRef } from './widgets/registry';
+import { pushStop, stopLabel, trailAt, type Stop } from './components/trail';
 import { CLOCK, LOCALE, dateOf, timeOf } from './data/query';
 import type { Database } from './data/types';
 import { derivedCompletion } from './data/progress';
@@ -103,11 +104,11 @@ export default function App() {
   /** Record drill-down: a stack, so related records open in place and Back returns. */
   const [records, setRecords] = useState<RecordRef[]>([]);
   /**
-   * A task opened from a record drawer ("Open Verde Grocers health" on a refund's payment) remembers where it came
-   * from: the task, its step and the drawer stack. Back returns to all three. It applies only while that task is on
-   * screen; navigating anywhere else makes it stale.
+   * Tasks opened from record drawers ("Open Verde Grocers health" on a refund's payment, then "Open Orbit Electronics
+   * health" from there) leave a trail: each stop is the task, its step and the drawer stack. Back returns one stop at a
+   * time. It holds only while you stay on the page the last stop led to (see components/trail.ts).
    */
-  const [cameFrom, setCameFrom] = useState<{ session: Session; records: RecordRef[]; to: { intent: IntentId; query: string } } | null>(null);
+  const [trail, setTrail] = useState<Stop<Session>[]>([]);
   const [workspaces, setWorkspaces] = useState<SavedWorkspace[]>(loadWorkspaces);
   const [wsError, setWsError] = useState<string>();
   /** When a saved workspace is open, the time its data was saved (live data stays paused so figures match). */
@@ -383,18 +384,19 @@ export default function App() {
 
   const openRecord = useCallback((r: RecordRef) => setRecords((st) => [...st, r]), []);
   const goFromRecord = (intent: IntentId, query: string) => {
-    setCameFrom({ session, records, to: { intent, query } });
+    setTrail((t) => pushStop(t, { intent: session.intent, query: session.query, session, records }, { intent, query }));
     goIntent(intent, query);
   };
-  const backTo = cameFrom && cameFrom.to.intent === session.intent && cameFrom.to.query === session.query && cameFrom.session.simId === db.simId ? cameFrom : null;
+  const way = trailAt(trail, session).filter((s) => s.session.simId === db.simId);
+  const backTo = way[way.length - 1];
   const goBack = () => {
     if (!backTo) return;
     const { session: was, records: stack } = backTo;
-    setCameFrom(null);
+    setTrail(way.slice(0, -1));
     syncCommand(was.query);
     morph(() => { setSession(was); setClarify(null); setLayoutRated(0); });
     setRecords(stack);
-    setAnnounce(`Back to ${INTENTS[was.intent].label}.`);
+    setAnnounce(`Back to ${stopLabel(was)}.`);
   };
   const widgetProps = { db, scope: plan.scope, intent: session.intent, entities: session.entities, refine, completeStage, goIntent, widen, openRecord };
 
@@ -526,7 +528,7 @@ export default function App() {
 
       <ContextBar plan={plan} entities={session.entities} confidence={session.result?.intent === session.intent ? session.result.confidence : session.query ? -1 : null}
         notices={notices} onRemoveMention={removeMention} onExplain={() => setPanel('explain')} onHome={() => goIntent('overview', '')}
-        back={backTo ? { label: INTENTS[backTo.session.intent].label, record: backTo.records[backTo.records.length - 1]?.id, onBack: goBack } : undefined}
+        back={backTo ? { label: stopLabel(backTo.session), record: backTo.records[backTo.records.length - 1]?.id, onBack: goBack } : undefined}
         onRate={rateCurrentLayout} rated={layoutRated} onSave={plan.navigation === 'stepper-top' ? undefined : openWorkspaces} />
 
       {plan.navigation === 'stepper-top' && <WorkflowNav plan={plan} activeStage={activeStage} completed={completed} setStage={plan.oneStageAtATime ? goStage : jumpTo}
