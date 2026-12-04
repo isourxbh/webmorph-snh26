@@ -124,7 +124,6 @@ export function futureTime(text: string, now: number): string | undefined {
 const unglue = (text: string) => text.replace(/\b(\d+)(minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|fortnights?|months?|quarters?|years?)\b/gi, '$1 $2');
 
 /** A request's time words in one spelling: "lastweek" → "last week", "this weeks'" → "this week", "yday" → "yesterday". */
-
 function timeWords(text: string) {
   return normalise(unglue(text))
     .replace(/\b(last|past|previous|prior|this)[-\s]?(day|week|month|year|quarter|fortnight)(s?)\b/g, '$1 $2$3')
@@ -184,6 +183,13 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
     const start = new Date(end); start.setMonth(start.getMonth() - 1);
     return { from: start.getTime(), to: end.getTime() - 1, label: start.toLocaleDateString(LOCALE, { month: 'long', year: 'numeric' }) };
   }
+  // A backlog by age: "older than 3 days", "more than 2 days old", "pending for over 3 days" — requested before then.
+  const older = t.match(OLDER);
+  if (older) {
+    const [, w, u] = older[0].match(AMOUNT_OF_TIME)!;
+    const n = NUM_WORDS[w] ?? parseInt(w, 10), unit = unitOf(u);
+    return { from: 0, to: now - n * UNIT_MS[unit] - 1, label: rollingLabel(n, unit).replace(/^Last /, 'Older than ') }; // strictly older: never in both
+  }
   // "last 3 days", "past week", "previous quarter", "last year", "last couple of hours"…
   const m = t.match(/\b(?:last|past|previous|prior)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|ten|twelve|few|couple)\s+(?:of\s+)?)?(minute|min|hour|hr|day|week|fortnight|month|quarter|year)s?\b/);
   if (m) {
@@ -197,8 +203,17 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
     const n = NUM_WORDS[sinceN[1]] ?? parseInt(sinceN[1], 10), unit = unitOf(sinceN[2]);
     return { from: now - n * UNIT_MS[unit], to: now, label: rollingLabel(n, unit) };
   }
+  // "for 5 days", "over 2 weeks", "within 12 hours", "less than 3 days old", a bare "5 days": the last 5 days.
+  // (Never "5 days ago" — a calendar day, read above — "after 5 days" or "next 5 days".)
+  const loose = t.match(LAST_N_LOOSE);
+  if (loose) {
+    const [, w, u] = loose[0].match(AMOUNT_OF_TIME)!;
+    const n = NUM_WORDS[w] ?? parseInt(w, 10), unit = unitOf(u);
+    return { from: now - n * UNIT_MS[unit], to: now, label: rollingLabel(n, unit) };
+  }
   // Short forms: "24h", "7d", "2w", "3mo".
-  const short = t.match(/\b(\d+)\s?(h|hrs?|d|w|wks?|mo|mos)\b/);
+  // Not after "than": "more than 2 d…" is on its way to an age ("more than 2 days old").
+  const short = t.match(/(?<!\bthan\s)\b(\d+)\s?(h|hrs?|d|w|wks?|mo|mos)\b/);
   if (short) {
     const n = parseInt(short[1], 10), unit = unitOf(short[2]);
     return { from: now - n * UNIT_MS[unit], to: now, label: rollingLabel(n, unit) };
@@ -221,6 +236,20 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
   }
   return undefined;
 }
+
+const COUNT_WORD = '(\\d+|a|an|one|two|three|four|five|six|seven|ten|twelve|few|couple)';
+const TIME_UNIT = '(minute|min|hour|hr|day|week|fortnight|month|quarter|year)s?';
+/** Full or short ("3 d", "12 h"): an age typed so far must never read as its opposite, a window. */
+const ANY_UNIT = '(minute|min|hour|hr|h|day|d|week|wk|w|fortnight|month|mo|quarter|year|yr)s?';
+/** "3 days", "a couple of weeks", "3 d": the count and the unit, inside a longer match. */
+const AMOUNT_OF_TIME = new RegExp(`${COUNT_WORD}\\s+(?:of\\s+)?${ANY_UNIT}`);
+/** An age, not a window: older than, more than … old, pending / waiting for more than. */
+const OLDER = new RegExp(`\\b(?:older than\\s+${COUNT_WORD}\\s+(?:of\\s+)?${ANY_UNIT}`
+  + `|(?:more than|over|longer than|at least)\\s+${COUNT_WORD}\\s+${TIME_UNIT}\\s+old`
+  + `|(?:pending|waiting|open|outstanding|stuck|unprocessed|for)\\s+(?:for\\s+)?(?:more than|over|longer than|at least)\\s+${COUNT_WORD}\\s+(?:of\\s+)?${ANY_UNIT})\\b`);
+/** A window said without "last": "for / over / within / during / in 5 days", "less than 3 days old", or a bare "5 days" (digits only: "a day" is a rate). */
+const LAST_N_LOOSE = new RegExp(`(?:\\b(?:for|over|within|during|from|of|in|under|less than|younger than|newer than)\\s+(?:the\\s+)?${COUNT_WORD}\\s+(?:of\\s+)?${TIME_UNIT}`
+  + `|(?<!\\b(?:next|coming|after|than|every|per|each)\\s)\\b\\d+\\s+${TIME_UNIT})\\b(?!\\s+(?:ago|back|later|before|after|earlier|from now|hence))`);
 
 /** Every payment on record: "since the beginning", "all time", "ever", "since launch", "till date". */
 const ALL_TIME = /\b(?:all[- ]?time|any ?time|ever|forever|lifetime|till date|since (?:the )?(?:very )?(?:beginning|start|inception|launch|day one)|from (?:the )?(?:very )?(?:beginning|start|day one)|since (?:we|you|it|they) (?:started|launched|began|opened)|(?:full|entire|whole) history|all (?:the )?history|all records)\b/;
