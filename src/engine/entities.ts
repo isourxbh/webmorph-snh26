@@ -120,9 +120,13 @@ export function futureTime(text: string, now: number): string | undefined {
   return r && 'future' in r ? r.future : undefined;
 }
 
+/** "3days", "2weeks", "12hrs" read like "3 days": a number typed against its unit. */
+const unglue = (text: string) => text.replace(/\b(\d+)(minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|fortnights?|months?|quarters?|years?)\b/gi, '$1 $2');
+
 /** A request's time words in one spelling: "lastweek" → "last week", "this weeks'" → "this week", "yday" → "yesterday". */
+
 function timeWords(text: string) {
-  return normalise(text)
+  return normalise(unglue(text))
     .replace(/\b(last|past|previous|prior|this)[-\s]?(day|week|month|year|quarter|fortnight)(s?)\b/g, '$1 $2$3')
     .replace(/\bthis (week|month|year|quarter)s\b/g, 'this $1')
     // "Since the start of the month" is this month; "since the beginning of the day", today.
@@ -138,6 +142,7 @@ type TimeHit = { from: number; to: number; label: string; day?: number };
 
 function parseTimeRaw(text: string, now: number): TimeHit | { future: string } | undefined {
   // "lastday" / "lastweek" / "pastmonth" / "last-year" read like their spaced forms; "this weeks'" like "this week".
+  text = unglue(text);
   const t = timeWords(text);
   const sod = startOfDay(now);
   const ahead = t.match(/\b(tomorrow|tmrw|tmr|day after tomorrow|next (?:day|week|month|year|quarter|fortnight|\d+ (?:days|weeks|months))|coming (?:week|month|days)|upcoming|later today|tonight onwards)\b/);
@@ -184,6 +189,12 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
   if (m) {
     const n = m[1] ? (NUM_WORDS[m[1]] ?? parseInt(m[1], 10)) : 1;
     const unit = unitOf(m[2]);
+    return { from: now - n * UNIT_MS[unit], to: now, label: rollingLabel(n, unit) };
+  }
+  // "Since 3 days" (no "ago") is the last 3 days, never "since 03:00".
+  const sinceN = t.match(/\bsince\s+(\d+|a|an|one|two|three|four|five|six|seven|ten|twelve|few|couple)\s+(?:of\s+)?(minute|min|hour|hr|day|week|fortnight|month|quarter|year)s?\b(?!\s+(?:ago|back)\b)/);
+  if (sinceN) {
+    const n = NUM_WORDS[sinceN[1]] ?? parseInt(sinceN[1], 10), unit = unitOf(sinceN[2]);
     return { from: now - n * UNIT_MS[unit], to: now, label: rollingLabel(n, unit) };
   }
   // Short forms: "24h", "7d", "2w", "3mo".
