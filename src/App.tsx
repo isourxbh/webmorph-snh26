@@ -483,7 +483,7 @@ export default function App() {
 
       <ContextBar plan={plan} entities={session.entities} confidence={session.result?.intent === session.intent ? session.result.confidence : session.query ? -1 : null}
         notices={notices} onRemoveMention={removeMention} onExplain={() => setPanel('explain')} onHome={() => goIntent('overview', '')}
-        onRate={rateCurrentLayout} rated={layoutRated} onSave={openWorkspaces} />
+        onRate={rateCurrentLayout} rated={layoutRated} onSave={plan.navigation === 'stepper-top' ? undefined : openWorkspaces} />
 
       {plan.navigation === 'stepper-top' && <WorkflowNav plan={plan} activeStage={activeStage} completed={completed} setStage={plan.oneStageAtATime ? goStage : jumpTo}
         position="top" stepView={stepView} setStepView={setStepView} completeStage={completeStage} onSave={openWorkspaces} />}

@@ -71,8 +71,8 @@ export function WorkflowNav({ plan, activeStage, completed, setStage, position, 
   const n = plan.stages.length;
   const toggle = position === 'top' && stepView && setStepView && (
     <div className="nav-end">
-    {/* Save stays reachable while you read any step (it saves the step you are on). */}
-    {onSave && <button className="icon-btn" onClick={onSave} aria-label={`Save this view (${plan.stages[activeStage]?.label})`} title="Save this view"><Icon name="bookmark" size={15} /></button>}
+    {/* The workflow's only Save: the bar is sticky, so it stays reachable while you read any step (it saves the step you are on). */}
+    {onSave && <button className="btn ghost sm" onClick={onSave} aria-label={`Save this view (${plan.stages[activeStage]?.label})`} title="Save this view"><Icon name="bookmark" size={14} /> <span className="hide-tab" aria-hidden>Save</span></button>}
     {n > 1 && <div className="view-toggle" role="group" aria-label="Workflow layout">
       <button className={stepView === 'step' ? 'on' : ''} aria-pressed={stepView === 'step'} onClick={() => setStepView('step')} title="Show one step at a time">
         <Icon name="square" size={13} /> Step view

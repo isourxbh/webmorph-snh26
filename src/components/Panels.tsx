@@ -354,7 +354,9 @@ export function ClarifyCard({ query, result, onPick, onDismiss, reason, merchant
 export function ContextBar({ plan, entities, confidence, notices = [], onRemoveMention, onExplain, onHome, onRate, rated, onSave }: {
   plan: LayoutPlan; entities: Entities; confidence: number | null; notices?: string[];
   onRemoveMention: (i: number) => void; onExplain: () => void; onHome: () => void;
-  onRate: (v: 1 | -1, reason?: 'cluttered' | 'missing' | 'wrong-task') => void; rated: 1 | -1 | 0; onSave: () => void;
+  onRate: (v: 1 | -1, reason?: 'cluttered' | 'missing' | 'wrong-task') => void; rated: 1 | -1 | 0;
+  /** Left out when the workflow's sticky step bar carries Save: one Save per screen. */
+  onSave?: () => void;
 }) {
   const [asking, setAsking] = useState(false);
   const size = plan.mode === 'workflow' ? plural(plan.stages.length, 'step') : plural(plan.stages[0]?.widgets.length ?? 0, 'widget');
@@ -379,7 +381,7 @@ export function ContextBar({ plan, entities, confidence, notices = [], onRemoveM
       </div>
       <div className="ctx-actions">
         {plan.intent !== 'overview' && <button className="btn ghost sm" onClick={onHome} aria-label="Overview" title="Back to the overview"><Icon name="arrowLeft" size={14} /> <span className="hide-tab" aria-hidden>Overview</span></button>}
-        <button className="btn ghost sm save-btn" onClick={onSave} aria-label="Save this view" title="Save this view"><Icon name="bookmark" size={14} /> <span className="hide-tab" aria-hidden>Save</span></button>
+        {onSave && <button className="btn ghost sm save-btn" onClick={onSave} aria-label="Save this view" title="Save this view"><Icon name="bookmark" size={14} /> <span className="hide-tab" aria-hidden>Save</span></button>}
         <button className="btn ghost sm" onClick={onExplain} aria-label="Why this layout?" title="Why this layout?"><Icon name="help" size={14} /> <span className="hide-tab" aria-hidden>Why this layout?</span></button>
         <span className="rate" role="group" aria-label="Rate this layout">
           <span className="small muted hide-md">Helpful?</span>
