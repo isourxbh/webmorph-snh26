@@ -3,6 +3,7 @@ import type { Database } from '../data/types';
 import type { Scenario } from '../data/generate';
 import { ago, filterWords, inr, pct, plural, timeOf, valueLabel, type FilterKey, type Scope } from '../data/query';
 import { todayWindow } from '../data/generate';
+import { inPeriod } from '../data/periods';
 import { duration, incidentStatus } from '../data/incident';
 import type { SavedWorkspace } from '../data/workspaces';
 import { rootCauseOf } from '../widgets/registry';
@@ -103,7 +104,7 @@ const SHOWS: Record<IntentId, string> = {
   compare: 'a head-to-head comparison and what drives the gap',
   custom_view: 'the widgets you asked for',
 };
-const period = (label?: string) => !label ? '' : /^since/i.test(label) ? ` ${label[0].toLowerCase()}${label.slice(1)}` : ` for ${/^last/i.test(label) ? 'the last' + label.slice(4) : label.toLowerCase()}`;
+const period = (label?: string) => (label ? ` ${inPeriod(label)}` : '');
 
 /** "Showing Saffron Kitchen’s payments, failures and disputes for the last 7 days, in 3 steps." */
 export function layoutSummary(plan: LayoutPlan, entities: Entities): string {

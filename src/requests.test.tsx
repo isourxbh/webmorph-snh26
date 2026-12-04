@@ -171,7 +171,7 @@ describe('merchant requests, however they are phrased', () => {
   it('“Why this layout?” leads with one plain sentence', () => {
     const r = detectIntent('How is Saffron Kitchen doing?', undefined, NOW);
     const plan = planLayout({ intent: r.intent!, entities: r.entities, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now: NOW });
-    expect(layoutSummary(plan, r.entities)).toBe('Showing Saffron Kitchen’s payments, failures and disputes for the last 7 days, in 3 steps.');
+    expect(layoutSummary(plan, r.entities)).toBe('Showing Saffron Kitchen’s payments, failures and disputes in the last 7 days, in 3 steps.');
   });
 
   it('latest activity counts every payment in the last hour, not just the rows shown', () => {

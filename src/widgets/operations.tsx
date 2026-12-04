@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ago, applyScope, dateOf, inr, pct, plural, rateText, summarize, timeOf, type Scope } from '../data/query';
 import { api } from '../data/store';
 import { GATEWAYS } from '../data/generate';
+import { inPeriod } from '../data/periods';
 import {
   decisionOf, isOpenDispute, refundBatch, refundScopeLabel, scopedDisputes, scopedRefunds, settlementMismatches, shortOf, suspiciousCustomers, txById,
 } from '../data/scoped';
@@ -22,7 +23,7 @@ export const settlementMismatchesW: W = ({ db, scope, widen, openRecord }) => {
   const last = latestReceipt(db, 'reconcile', at.scopeKey);
   const outside = m.outside.length > 0 && (
     <FilteredEmpty what="other mismatches" scope={scope} widen={widen} keys={TIME_KEYS}
-      outside={<>{m.outside.length} more outside {scope.timeLabel ?? 'this scope'}: {m.outside.map((s) => `${s.id} (${dateOf(s.date)})`).join(', ')}. Not part of this reconciliation.</>} />
+      outside={<>{m.outside.length} more outside this period: {m.outside.map((s) => `${s.id} (${dateOf(s.date)})`).join(', ')}. Not part of this reconciliation.</>} />
   );
   if (!m.mismatches.length) {
     const onlyPending = m.batches.length > 0 && m.settled.length === 0;
@@ -30,7 +31,7 @@ export const settlementMismatchesW: W = ({ db, scope, widen, openRecord }) => {
       <div className="stack">
         {last ? <ReceiptCard r={last} />
           : onlyPending ? <div className="callout"><Icon name="clock" /> <span><strong>{m.pending.length} batches for {dateOf(m.pending[0].date)} are still pending</strong> <span className="muted">— they settle tomorrow, so there is nothing to reconcile yet.</span></span></div>
-            : <div className="callout tone-good"><Icon name="check" /> All {m.settled.length} settled batches in {scope.timeLabel ?? 'scope'} reconcile{m.pending.length ? ` · ${m.pending.length} pending` : ''}.</div>}
+            : <div className="callout tone-good"><Icon name="check" /> All {m.settled.length} settled batches{scope.timeLabel ? ` ${inPeriod(scope.timeLabel)}` : ''} reconcile{m.pending.length ? ` · ${m.pending.length} pending` : ''}.</div>}
         {outside}
       </div>
     );
@@ -74,7 +75,7 @@ export const closeout: W = ({ db, scope }) => {
   const onlyPending = !batches.length && m.pending.length > 0;
   const blocked = m.mismatches.length;
   const items = [
-    { label: `Mismatches in ${scope.timeLabel ?? 'scope'} reconciled`, ok: m.mismatches.length === 0 },
+    { label: `Mismatches${scope.timeLabel ? ` ${inPeriod(scope.timeLabel)}` : ''} reconciled`, ok: m.mismatches.length === 0 },
     ...(m.pending.length ? [{ label: `${m.pending.length} batches for ${dateOf(m.pending[0].date)} pending — they settle tomorrow`, ok: !onlyPending }] : []),
     { label: `Ledger totals for ${batches.length} batches exported`, ok: !!signed },
   ];
@@ -111,7 +112,7 @@ export const closeout: W = ({ db, scope }) => {
 export const settlementRecap: W = ({ db, scope, openRecord }) => {
   const m = settlementMismatches(db, scope);
   const grow = useGrow();
-  if (!m.batches.length) return <Empty>No settlement batches in {scope.timeLabel ?? 'this period'}.</Empty>;
+  if (!m.batches.length) return <Empty>No settlement batches {inPeriod(scope.timeLabel) || 'in this period'}.</Empty>;
   const days = [...new Set(m.batches.map((s) => s.date))].sort((a, b) => a - b);
   const gateways = [...new Set(m.batches.map((s) => s.gateway))].sort((a, b) => GATEWAYS.indexOf(a as never) - GATEWAYS.indexOf(b as never));
   const byYou = new Set(db.receipts.filter((r) => r.kind === 'reconcile').flatMap((r) => r.ids));
@@ -538,7 +539,7 @@ export const cardSuccessTrend: W = ({ db, scope }) => {
         const s = summarize(tx.filter((t) => t.gateway === g.name));
         return {
           key: g.name, name: <><BrandName name={g.name} size={18} /><StatusPill s={g.status} /></>, values: rate, bad: statusTone[g.status] !== 'good',
-          label: `${g.name}: card success over ${scope.timeLabel ?? 'the period'}, now ${rateText(s.successRate)}`,
+          label: `${g.name}: card success ${inPeriod(scope.timeLabel) || 'over the period'}, now ${rateText(s.successRate)}`,
           value: rateText(s.successRate), sub: `${pct(g.routingShare, 0)} of card traffic`,
         };
       })} />

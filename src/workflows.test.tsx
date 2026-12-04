@@ -85,7 +85,8 @@ describe('scoped actions act on exactly what they show', () => {
 
     const html = render('settlement_mismatches', scope, 'reconcile_settlements');
     expect(html).toContain(m.mismatches[0].id);
-    expect(html).toContain('outside Yesterday');
+    expect(html).toContain('No other mismatches yesterday.');
+    expect(html).toContain('outside this period');
 
     api.reconcileSettlements(m.mismatches.map((s) => s.id), { scopeKey: scopeKey(scope), scope: 'Yesterday' });
     const db = store.get();

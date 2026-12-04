@@ -46,7 +46,25 @@ export function periodLabel(p: Period, now: number): string {
 
 /** "Today vs yesterday", "This week vs last week". */
 export const pairLabel = (pair: [Period, Period], now: number) => `${periodLabel(pair[0], now)} vs ${lower(periodLabel(pair[1], now))}`;
-const lower = (s: string) => (/^(Today|Yesterday|This|Last|Week of)/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
+export const lower = (s: string) => (/^(Today|Yesterday|This|Last|Week of)/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
+
+/**
+ * A period label inside a sentence: "this month", "in the last 7 days", "on Wed 3 Dec", "since yesterday", "in 2025",
+ * "across all time", "more than 2 days ago". Empty without a label: the caller says "across all data" or nothing.
+ */
+export function inPeriod(label?: string): string {
+  if (!label) return '';
+  const first = (s: string) => s[0].toLowerCase() + s.slice(1);
+  if (/^all time$/i.test(label)) return 'across all time';
+  if (/^older than /i.test(label)) return `more than ${label.slice(11)} ago`;
+  if (/^last \d/i.test(label)) return `in the ${first(label)}`;
+  if (/^week of /i.test(label)) return `in the ${first(label)}`;
+  if (/^weekend · /i.test(label)) return `on the weekend of ${label.slice(10)}`;
+  if (/^(since|until|today|yesterday|this|last)\b/i.test(label)) return first(label);
+  if (/^([a-z]{3},? )?\d{1,2}(–\d{1,2})? [a-z]{3}/i.test(label)) return `on ${label}`; // "Wed, 2 Dec", "1–3 Dec"
+  if (/ – /.test(label)) return `from ${label.replace(' – ', ' to ')}`; // "Jan – Mar 2026"
+  return `in ${label}`;
+}
 
 /** Words for a period, as people type them. */
 const WORDS: [RegExp, Period][] = [

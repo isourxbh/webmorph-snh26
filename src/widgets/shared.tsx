@@ -3,6 +3,7 @@ import type { Database, Receipt, ReceiptKind, Transaction } from '../data/types'
 import { LOCALE, applyScope, dateOf, filterWords, inr, inrExact, maxLabel, minLabel, pct, rateText, series, timeOf, type FilterKey, type Scope, type Summary } from '../data/query';
 import { todayWindow } from '../data/generate';
 import { scopeKey, scopeLabel } from '../data/scoped';
+import { inPeriod } from '../data/periods';
 import type { ActionScope } from '../data/store';
 import { correlateEvents, detectOnset, findRootCauses } from '../engine/analysis';
 import type { IntentId } from '../engine/intents';
@@ -196,7 +197,7 @@ export function FilteredEmpty({ what, outside, scope, widen, keys, label }: { wh
     <div className="empty-filtered">
       <Icon name="info" size={14} />
       <div className="grow">
-        <strong>No {what} for {label ?? (keys ? scope.timeLabel ?? 'this window' : filterText(scope))}.</strong> <span className="muted">{outside}</span>
+        <strong>No {what} {label ? `for ${label}` : keys ? inPeriod(scope.timeLabel) || 'in this window' : `for ${filterText(scope)}`}.</strong> <span className="muted">{outside}</span>
       </div>
       <button className="btn ghost sm" onClick={() => widen(keys ?? activeFilters(scope))}>Show all</button>
     </div>
