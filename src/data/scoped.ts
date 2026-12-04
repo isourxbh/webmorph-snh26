@@ -81,13 +81,16 @@ export function scopedSettlements(db: Database, scope: Scope): Settlement[] {
       : (scope.from === undefined || s.date + DAY > scope.from) && (scope.to === undefined || s.date <= scope.to)));
 }
 
+/** What a batch is short by. A pending batch has settled nothing yet, which is not a shortfall. */
+export const shortOf = (s: Settlement) => (s.status === 'mismatch' ? s.expected - s.settled : 0);
+
 /** Mismatches inside the scope, plus the ones outside it (shown as a note, never acted on). */
 export function settlementMismatches(db: Database, scope: Scope) {
   const inScope = scopedSettlements(db, scope);
   const mine = inScope.filter((s) => s.status === 'mismatch');
   const outside = db.settlements.filter((s) => s.status === 'mismatch' && !inScope.includes(s));
   const pending = inScope.filter((s) => s.status === 'pending');
-  return { batches: inScope, settled: inScope.filter((s) => s.status !== 'pending'), pending, mismatches: mine, outside, short: mine.reduce((a, s) => a + s.expected - s.settled, 0) };
+  return { batches: inScope, settled: inScope.filter((s) => s.status !== 'pending'), pending, mismatches: mine, outside, short: mine.reduce((a, s) => a + shortOf(s), 0) };
 }
 
 // ---------------------------------------------------------------- fraud

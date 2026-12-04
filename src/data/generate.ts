@@ -220,14 +220,22 @@ export function generateDatabase(now = Date.now(), seed = 2026, scenario: Scenar
       });
     }
   }
+  // Today's batches are still open: what they will be expected to settle is what has been paid so far (kept current by pendingTotals).
   for (const g of GATEWAYS) settlements.push({ id: `ST-${g.slice(0, 3).toUpperCase()}-T`, date: today, gateway: g, expected: 0, settled: 0, txCount: 0, status: 'pending' });
 
   // ---------- Disputes ----------
   const reasons = ['Item not received', 'Duplicate charge', 'Unrecognised transaction', 'Product not as described', 'Cancelled subscription'];
   const successTx = tx.filter((t) => t.status === 'success' && t.amount > 500);
+  // A dispute or refund always follows the payment it is about: the k-th payment (newest first) captured before `ts`.
+  const paidBefore = (ts: number, k: number) => {
+    const first = successTx.findIndex((t) => t.ts < ts);
+    const pool = first < 0 ? successTx : successTx.slice(first);
+    return pool[k % pool.length];
+  };
   const disputes: Dispute[] = Array.from({ length: 16 }, (_, i) => {
-    const t = successTx[r.int(40, successTx.length - 1)];
+    const k = r.int(40, successTx.length - 1);
     const opened = now - r.int(1, 12) * DAY + r.int(0, 20) * HOUR;
+    const t = paidBefore(opened - DAY, k);
     const status = r.weighted([['open', 6], ['evidence', 4], ['submitted', 2], ['won', 2], ['lost', 1]] as const);
     const due = opened + r.int(7, 14) * DAY;
     // A case still waiting for a response is never past its deadline: the network would already have closed it
@@ -242,17 +250,18 @@ export function generateDatabase(now = Date.now(), seed = 2026, scenario: Scenar
 
   // ---------- Refunds ----------
   const refunds: Refund[] = Array.from({ length: 22 }, (_, i) => {
-    const t = successTx[r.int(0, 400)];
+    const k = r.int(0, 400);
+    const requestedTs = now - r.int(1, 72) * HOUR;
+    const t = paidBefore(requestedTs - HOUR, k);
     const flagged = t.amount > 6000 || r.next() < 0.1;
     return {
-      id: `RF-${880 + i}`, txId: t.id, merchant: t.merchant, amount: t.amount,
-      requestedTs: now - r.int(1, 72) * HOUR,
+      id: `RF-${880 + i}`, txId: t.id, merchant: t.merchant, amount: t.amount, requestedTs,
       reason: r.pick(['Customer cancelled', 'Out of stock', 'Duplicate payment', 'Late delivery']),
       status: i < 15 ? 'pending' : r.next() < 0.8 ? 'processed' : 'rejected', flagged,
     };
   });
 
-  return {
+  return pendingTotals({
     // A counter as well as the clock: two resets in the same millisecond are still two simulations.
     simId: `SIM-${seed}-${now.toString(36)}${(++simCount).toString(36)}`, genNow: now, seed, scenario,
     now, transactions: tx, events, settlements, disputes, refunds,
@@ -262,5 +271,24 @@ export function generateDatabase(now = Date.now(), seed = 2026, scenario: Scenar
       { name: 'Aurora', routingShare: 0.25, status: 'healthy' },
     ],
     merchants: [...MERCHANTS], banks: [...BANKS], blockedCustomers: [], allowedCustomers: [], notifiedMerchants: [], receipts: [],
-  };
+  });
+}
+
+/**
+ * A pending batch has settled nothing yet, but it is expected to carry every successful payment of its day so far.
+ * Recomputed whenever the data changes (live payments, retries), so the batch and the payments listed under it agree.
+ */
+export function pendingTotals(d: Database): Database {
+  let changed = false;
+  const settlements = d.settlements.map((s) => {
+    if (s.status !== 'pending') return s;
+    let expected = 0, txCount = 0;
+    for (const t of d.transactions) {
+      if (t.gateway === s.gateway && t.status === 'success' && t.ts >= s.date && t.ts < s.date + DAY) { expected += t.amount; txCount++; }
+    }
+    if (expected === s.expected && txCount === s.txCount) return s;
+    changed = true;
+    return { ...s, expected, txCount };
+  });
+  return changed ? { ...d, settlements } : d;
 }

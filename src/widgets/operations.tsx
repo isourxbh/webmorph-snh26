@@ -3,7 +3,7 @@ import { ago, applyScope, dateOf, inr, pct, plural, rateText, summarize, timeOf,
 import { api } from '../data/store';
 import { GATEWAYS } from '../data/generate';
 import {
-  decisionOf, isOpenDispute, refundBatch, refundScopeLabel, scopedDisputes, scopedRefunds, settlementMismatches, suspiciousCustomers, txById,
+  decisionOf, isOpenDispute, refundBatch, refundScopeLabel, scopedDisputes, scopedRefunds, settlementMismatches, shortOf, suspiciousCustomers, txById,
 } from '../data/scoped';
 import { BrandName, Icon } from '../components/Icons';
 import { BarList, DataTable, Empty, Gone, Kpi, KpiRow, Pill, Sparkline, TableWrap, TrendRows } from './primitives';
@@ -48,7 +48,7 @@ export const settlementMismatchesW: W = ({ db, scope, widen, openRecord }) => {
                 {evidence && s.gateway === 'Nimbus' && <div className="small">Likely cause: <em>{evidence.title}</em></div>}
               </div>
               <div className="act-side">
-                <span className="tone-bad num">short {inr(s.expected - s.settled)}</span>
+                <span className="tone-bad num">short {inr(shortOf(s))}</span>
                 <button className="btn sm" aria-label={`Re-request file and reconcile ${s.id}`} onClick={() => api.reconcileSettlements([s.id], at)}>Re-request file & reconcile</button>
               </div>
             </li>
@@ -134,7 +134,7 @@ export const settlementRecap: W = ({ db, scope, openRecord }) => {
           <tbody>
             {gateways.map((g) => {
               const mine = m.batches.filter((s) => s.gateway === g);
-              const short = mine.filter((s) => s.status === 'mismatch').reduce((a, s) => a + s.expected - s.settled, 0);
+              const short = mine.reduce((a, s) => a + shortOf(s), 0);
               return (
                 <tr key={g}>
                   <th scope="row"><BrandName name={g} size={18} /></th>
@@ -142,11 +142,11 @@ export const settlementRecap: W = ({ db, scope, openRecord }) => {
                     const s = at.get(`${g}|${d}`);
                     if (!s) return <td key={d} className="muted">—</td>;
                     const k = state(s);
-                    const label = `${s.id}, ${dateOf(s.date)}: ${WORD[k]}${k === 'short' ? ` ${inr(s.expected - s.settled)}` : ''}`;
+                    const label = `${s.id}, ${dateOf(s.date)}: ${WORD[k]}${k === 'short' ? ` ${inr(shortOf(s))}` : ''}`;
                     return <td key={d}><button type="button" className={`recap-cell s-${k}`} aria-label={label} title={label} onClick={() => openRecord({ kind: 'settlement', id: s.id })}><Icon name={ICON[k]} size={13} /></button></td>;
                   })}
                   {history.length > 1 && <td className="recap-history"><Sparkline always values={line(g)} domain={[0, top]} label={`${g}: settled per day over the last ${history.length} days`} /></td>}
-                  <td className="num">{inr(mine.reduce((a, s) => a + s.expected, 0))}</td>
+                  <td className="num">{inr(mine.reduce((a, s) => a + (s.status === 'pending' ? 0 : s.expected), 0))}</td>
                   <td className="num">{inr(mine.reduce((a, s) => a + (s.status === 'pending' ? 0 : s.settled), 0))}</td>
                   <td className={`num ${short ? 'tone-bad' : 'muted'}`}>{short ? inr(short) : '—'}</td>
                 </tr>

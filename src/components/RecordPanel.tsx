@@ -4,7 +4,7 @@ import { attemptsOf, dateOf, inr, timeOf } from '../data/query';
 import { api } from '../data/store';
 import { ERROR_CODES } from '../data/generate';
 import { TRANSIENT } from '../data/incident';
-import { decisionOf, txById } from '../data/scoped';
+import { decisionOf, shortOf, txById } from '../data/scoped';
 import type { IntentId } from '../engine/intents';
 import type { RecordRef } from '../widgets/registry';
 import { StatusPill } from '../widgets/shared';
@@ -53,7 +53,7 @@ export function RecordPanel({ db, stack, open, back, onClose, goIntent }: {
   );
 }
 
-function renderRecord(db: Database, ref: RecordRef, open: (r: RecordRef) => void, goIntent: (i: IntentId, q: string) => void): { title: string; content: ReactNode } | undefined {
+export function renderRecord(db: Database, ref: RecordRef, open: (r: RecordRef) => void, goIntent: (i: IntentId, q: string) => void): { title: string; content: ReactNode } | undefined {
   if (ref.kind === 'tx') {
     const t = txById(db).get(ref.id);
     if (!t) return undefined;
@@ -116,8 +116,10 @@ function renderRecord(db: Database, ref: RecordRef, open: (r: RecordRef) => void
       <div className="stack">
         <div className="act-row"><StatusPill s={s.status} /><span className="muted small">{s.gateway} · {dateOf(s.date)}</span>
           {s.status === 'mismatch' && <button className="btn sm act" onClick={() => api.reconcileSettlements([s.id])}>Re-request file & reconcile</button>}</div>
-        <Facts items={[['Expected', <span className="num">{inr(s.expected)}</span>], ['Settled', <span className="num">{inr(s.settled)}</span>],
-          ['Difference', s.expected - s.settled ? <span className="tone-bad num">{inr(s.expected - s.settled)} short</span> : 'none'], ['Payments', <span className="num">{s.txCount}</span>]]} />
+        <Facts items={s.status === 'pending'
+          ? [['Expected so far', <span className="num">{inr(s.expected)}</span>], ['Settled', 'not yet'], ['Payments so far', <span className="num">{s.txCount}</span>]]
+          : [['Expected', <span className="num">{inr(s.expected)}</span>], ['Settled', <span className="num">{inr(s.settled)}</span>],
+            ['Difference', shortOf(s) ? <span className="tone-bad num">{inr(shortOf(s))} short</span> : 'none'], ['Payments', <span className="num">{s.txCount}</span>]]} />
         <h3>Timeline</h3>
         <Timeline steps={[{ ts: s.date, title: 'Settlement day opened' }, { ts: s.date + DAY, title: s.status === 'pending' ? 'Settles tomorrow' : 'Settlement file received' },
           ...db.events.filter((e) => (e.kind === 'action' && e.title.includes(s.id)) || (e.source === 'Settlements' && s.status !== 'matched' && s.gateway === 'Nimbus')).map((e) => ({ ts: e.ts, title: e.title, detail: e.detail }))]} />

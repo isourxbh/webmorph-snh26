@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { generateDatabase, type Scenario } from './generate';
+import { generateDatabase, pendingTotals, type Scenario } from './generate';
 import { attemptsOf, vsNormal } from './query';
 import { incidentStatus } from './incident';
 import type {
@@ -62,7 +62,7 @@ function saveNow() {
 if (typeof window !== 'undefined') window.addEventListener('pagehide', () => { if (saveTimer) { clearTimeout(saveTimer); saveNow(); } });
 
 function commit(next: Database, opts: { save?: 'soon' | 'later' } = { save: 'soon' }) {
-  db = settleIncident(next);
+  db = settleIncident(pendingTotals(next));
   listeners.forEach((l) => l());
   if (opts.save) scheduleSave(opts.save === 'soon');
 }
@@ -406,4 +406,4 @@ export const api = {
   },
 };
 
-db = initial();
+db = pendingTotals(initial());

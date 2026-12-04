@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } f
 import { ALL_VALUES, ago, dateOf, groupBy, inr, inrExact, pct, plural, rateText, summarize, timeOf, type FilterKey, type Scope, type Summary } from '../data/query';
 import type { GatewayState } from '../data/types';
 import { ERROR_CODES } from '../data/generate';
-import { isOpenDispute, refundBatch, refundScopeLabel, scopedDisputes, scopedRefunds, scopedSettlements } from '../data/scoped';
+import { isOpenDispute, refundBatch, refundScopeLabel, scopedDisputes, scopedRefunds, scopedSettlements, shortOf } from '../data/scoped';
 import { countFigure } from '../data/measures';
 import type { IntentId } from '../engine/intents';
 import { BrandName } from '../components/Icons';
@@ -346,8 +346,8 @@ export const settlementsTable: W = ({ db, scope, variant, openRecord }) => {
   return <DataTable maxRows={variant === 'compact' ? 6 : 8} columns={variant === 'compact' ? ['Batch', 'Diff', 'Status'] : ['Batch', 'Date', 'Gateway', 'Expected', 'Settled', 'Diff', 'Status']}
     onRow={(i) => openRecord({ kind: 'settlement', id: rows[i].id })} rowLabel={(i) => `Open settlement batch ${rows[i].id}`}
     rows={rows.map((s) => variant === 'compact'
-      ? [s.id, inr(s.expected - s.settled), <StatusPill s={s.status} />]
-      : [s.id, dateOf(s.date), <BrandName name={s.gateway} />, inr(s.expected), inr(s.settled), s.expected - s.settled ? <span className="tone-bad">{inr(s.expected - s.settled)}</span> : '—', <StatusPill s={s.status} />])} />;
+      ? [s.id, inr(shortOf(s)), <StatusPill s={s.status} />]
+      : [s.id, dateOf(s.date), <BrandName name={s.gateway} />, inr(s.expected), s.status === 'pending' ? 'not yet' : inr(s.settled), shortOf(s) ? <span className="tone-bad">{inr(shortOf(s))}</span> : '—', <StatusPill s={s.status} />])} />;
 };
 
 export const refundsQueue: W = ({ db, scope, variant, openRecord, widen }) => {
