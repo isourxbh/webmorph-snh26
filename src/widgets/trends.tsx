@@ -1,8 +1,10 @@
 import { useMemo } from 'react';
 import { applyScope, dateOf, inr, plural, rateText, series, summarize, timeOf, type Scope } from '../data/query';
-import { isOpenDispute, refundScopeLabel, scopedDisputes, scopedRefunds, scopedSettlements, suspiciousCustomers, type CompareDim } from '../data/scoped';
+import { compareSegments, isOpenDispute, refundScopeLabel, scopedDisputes, scopedRefunds, scopedSettlements, suspiciousCustomers, type CompareDim } from '../data/scoped';
 import { incidentStatus, inSegment } from '../data/incident';
 import { METHODS } from '../data/generate';
+import { rankRows } from '../data/measures';
+import { inPeriod } from '../data/periods';
 import type { Database, Transaction } from '../data/types';
 import { BrandName } from '../components/Icons';
 import { DataTable, Empty, LineChart, TrendRows, VerticalBarChart, type ColumnItem } from './primitives';
@@ -38,8 +40,15 @@ const KEY: Record<CompareDim, keyof Scope> = { method: 'methods', merchant: 'mer
 
 /** Comparison: is the gap steady, or one bad hour? Success per segment over time, one scale. */
 export const compareTrend: W = ({ db, scope, entities }) => {
-  const cmp = entities.compare ?? { dim: 'method' as CompareDim, values: METHODS as string[] };
-  const base = useMemo<Scope>(() => ({ ...scope, [KEY[cmp.dim]]: undefined }), [scope, cmp.dim]);
+  const field = entities.compare ?? { dim: 'method' as CompareDim, values: METHODS as string[] };
+  const base = useMemo<Scope>(() => ({ ...scope, [KEY[field.dim]]: undefined }), [scope, field.dim]);
+  // "The best and the worst": just those two, so the gap between them reads over time.
+  const ends = useMemo(() => {
+    if (!field.rank?.ends) return undefined;
+    const { ranked } = rankRows(compareSegments(db, scope, field).rows, field.rank);
+    return ranked.length > 2 ? [ranked[0].v, ranked[ranked.length - 1].v] : undefined;
+  }, [db, scope, field]);
+  const cmp = ends ? { ...field, values: ends } : field;
   if (entities.compareIssue) return <Empty>Shows once two segments are picked.</Empty>;
   const rows = cmp.values.map((v) => {
     const b = bucketsWhere(db, base, (t) => t[FIELD[cmp.dim]] === v);
@@ -61,7 +70,7 @@ export const compareTrend: W = ({ db, scope, entities }) => {
       const low = argMin(r.rate);
       return {
         key: r.v, name: <strong><BrandName name={r.v} size={18} /></strong>, values: r.rate,
-        label: `${r.v}: success rate over ${scope.timeLabel ?? 'the period'}, lowest ${rateText(r.rate[low])} at ${labels[low]}`,
+        label: `${r.v}: success rate ${inPeriod(scope.timeLabel) || 'over the period'}, lowest ${rateText(r.rate[low])} at ${labels[low]}`,
         value: `low ${rateText(r.rate[low])}`, sub: `ahead in ${ahead(k)} of ${n} ${unit}`,
       };
     })} />

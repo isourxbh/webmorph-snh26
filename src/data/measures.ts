@@ -8,8 +8,11 @@ import type { Question } from '../engine/entities';
  */
 export type MeasureKey = 'revenue' | 'payments' | 'success' | 'failures' | 'latency';
 
-/** A ranking: by what, which end first (`low`: the lowest value leads), and how many were asked for. */
-export interface Rank { by: MeasureKey; low?: boolean; n?: number }
+/**
+ * A ranking: by what, which end first (`low`: the lowest value leads), how many were asked for, and whether both
+ * ends were (`ends`: "the best and the worst merchants").
+ */
+export interface Rank { by: MeasureKey; low?: boolean; n?: number; ends?: boolean }
 
 interface Measure {
   /** "net revenue", "success rate" */

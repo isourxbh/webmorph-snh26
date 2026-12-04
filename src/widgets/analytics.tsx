@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { ago, applyScope, dateOf, groupBy, inr, pct, plural, rateText, summarize, timeOf, type Summary } from '../data/query';
 import { api } from '../data/store';
 import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS } from '../data/generate';
@@ -6,6 +6,7 @@ import { MEASURES, countFigure, rankRows, type MeasureKey, type Rank } from '../
 import type { Question } from '../engine/entities';
 import { copyText, useFlash } from '../components/clipboard';
 import { compareSegments, isOpenDispute, scopeLabel, scopedDisputes, scopedRefunds, type CompareDim } from '../data/scoped';
+import { inPeriod } from '../data/periods';
 import { BrandMark, BrandName, Icon } from '../components/Icons';
 import { DataTable, DonutChart, HatchBar, Kpi, KpiRow, LineChart, RowFills, type DonutSlice } from './primitives';
 import { useGrow } from './space';
@@ -132,7 +133,7 @@ function CompareIssue({ db, scope, entities, goIntent }: Pick<Parameters<W>[0], 
     : iss.dim === 'gateway' ? [...GATEWAYS] : iss.dim === 'region' ? REGIONS : [...BANKS];
   const first = iss.known[0];
   const pairs = [[pool[0], pool[1]], [pool[0], pool[2]], [pool[1], pool[3] ?? pool[2]]];
-  const when = entities.timeExplicit && scope.timeLabel ? ` ${scope.timeLabel.toLowerCase()}` : '';
+  const when = entities.timeExplicit && scope.timeLabel ? ` ${inPeriod(scope.timeLabel)}` : '';
   // How each option stands right now, so the next pick is an informed one: against the value you did name when there is one.
   const r = compareSegments(db, scope, { dim: iss.dim, values: first ? [first, ...pool.filter((v) => v !== first).slice(0, 7)] : pool.slice(0, 8) });
   const base = first ? r.rows.find((x) => x.v === first) : undefined;
@@ -268,9 +269,9 @@ function CompareField({ db, scope, cmp, variant, answered }: {
         {gap && rival && (
           <div className={`compare-verdict ${gap.real ? 'real' : 'noise'}`}>
             <Icon name={gap.real ? 'check' : 'info'} size={13} />
-            {rateText((me ?? top).s.successRate) === rateText(rival.s.successRate)
+            <span>{rateText((me ?? top).s.successRate) === rateText(rival.s.successRate)
               ? <>{(me ?? top).v} level with {rival.v} at <span className="num">{rateText(rival.s.successRate)}</span>: within normal variation.</>
-              : <>{(me ?? top).v} {pos === 1 || !me ? 'ahead of' : 'behind'} {rival.v} by <span className="num">{gap.pts.toFixed(1)}</span> pts: {gap.real ? <>a real gap (±{gap.ci.toFixed(1)} at 95%).</> : <>within normal variation (±{gap.ci.toFixed(1)} at 95%).</>}</>}
+              : <>{(me ?? top).v} {pos === 1 || !me ? 'ahead of' : 'behind'} {rival.v} by <span className="num">{gap.pts.toFixed(1)}</span> pts: {gap.real ? <>a real gap (±{gap.ci.toFixed(1)} at 95%).</> : <>within normal variation (±{gap.ci.toFixed(1)} at 95%).</>}</>}</span>
           </div>
         )}
       </div>
@@ -323,13 +324,13 @@ function RankTable({ rows, cmp, rank }: { rows: { v: string; s: Summary }[]; cmp
 }
 
 const ALL_OF: Record<CompareDim, readonly string[]> = { method: METHODS, merchant: MERCHANTS, gateway: GATEWAYS, region: REGIONS, bank: BANKS };
-/** "this month", "today", "in the last 7 days", "on Wed 3 Dec" — a period inside a sentence. */
-const during = (label?: string) => !label ? 'across all data' : /^last \d/i.test(label) ? `in the ${label.toLowerCase()}`
-  : /^(today|yesterday|this |last )/i.test(label) ? label.toLowerCase() : /^[a-z]{3} \d/i.test(label) ? `on ${label}` : `in ${label}`;
+/** A period inside a sentence ("this month", "in the last 7 days", "since yesterday"); no period is all the data. */
+const during = (label?: string) => inPeriod(label) || 'across all data';
 
 /**
- * The answer to a question, before the evidence: "Saffron Kitchen: ₹14.99 L net revenue this month", "the highest
- * of 10 merchants". Its figures come from the same ranking (and the same scoped records) as the widgets below it.
+ * The answer to a question, before the evidence: "Saffron Kitchen has the highest net revenue this month, ₹14.99 L".
+ * Its figures come from the same ranking (and the same scoped records) as the table below it, which shows the rest:
+ * the runner-up, every position. Only what the table cannot say is added: a tie, and whether a gap is real.
  */
 export const answer: W = ({ db, scope, entities }) => {
   const q = entities.question;
@@ -337,47 +338,51 @@ export const answer: W = ({ db, scope, entities }) => {
   return q.kind === 'rank' ? <RankAnswer db={db} scope={scope} q={q} cmp={entities.compare} /> : <CountAnswer db={db} scope={scope} q={q} />;
 };
 
+/** The 95 % margin of the difference between two success rates: a gap larger than it is not chance. */
+const margin = (a: Summary, b: Summary) =>
+  1.96 * Math.sqrt((a.successRate! * (1 - a.successRate!)) / a.settled + (b.successRate! * (1 - b.successRate!)) / b.settled) * 100;
+
 function RankAnswer({ db, scope, q, cmp }: { db: Parameters<W>[0]['db']; scope: Parameters<W>[0]['scope']; q: Extract<Question, { kind: 'rank' }>; cmp: Parameters<W>[0]['entities']['compare'] }) {
   const field = cmp?.dim === q.dim ? cmp : { dim: q.dim, values: [...ALL_OF[q.dim]] };
   const r = compareSegments(db, scope, field);
   const m = MEASURES[q.rank.by];
   const { ranked } = rankRows(r.rows, q.rank);
   const [, many] = KIND[q.dim];
-  const end = m.words[q.rank.low ? 1 : 0];
+  const [end, far] = q.rank.low ? [m.words[1], m.words[0]] : [m.words[0], m.words[1]];
   const when = during(scope.timeLabel);
   const lead = field.focus ? ranked.find((x) => x.v === field.focus) : ranked[0];
   if (!lead) {
     return (
-      <div className="compare-answer">
+      <div className="compare-answer answer-card">
         <div className="compare-headline">{field.focus ? <>{field.focus} has no {m.label} to rank {when}</> : <>No {many} to rank by {m.label} {when}</>}</div>
       </div>
     );
   }
-  const pos = ranked.indexOf(lead) + 1;
-  const other = pos === 1 ? ranked[1] : ranked[0];
+  const fig = (x: typeof lead) => <span className="num">{m.format(x.value)}</span>;
+  const names = (xs: (typeof lead)[]) => xs.map((x, i) => <Fragment key={x.v}>{i ? (i === xs.length - 1 ? ' and ' : ', ') : ''}<BrandName name={x.v} size={22} /></Fragment>);
+  const has = (xs: unknown[]) => (xs.length > 1 ? 'have' : 'has');
+  // Values that show the same figure share the place: "Verde Grocers and Nova Pharmacy have the highest, 96.8%".
+  const tiedWith = (x: typeof lead) => ranked.filter((y) => m.format(y.value) === m.format(x.value));
   const n = Math.min(q.rank.n ?? 1, ranked.length);
-  const level = !!other && m.format(other.value) === m.format(lead.value);
-  // A success-rate lead is only real when it is larger than chance would give (95 % interval of the difference).
-  const ci = q.rank.by === 'success' && other
-    ? 1.96 * Math.sqrt((lead.s.successRate! * (1 - lead.s.successRate!)) / lead.s.settled + (other.s.successRate! * (1 - other.s.successRate!)) / other.s.settled) * 100
-    : undefined;
+  // Both ends: the first and the last of the ranking, and how far apart they are.
+  const tail = q.rank.ends && ranked.length > 1 ? ranked[ranked.length - 1] : undefined;
+  const pos = ranked.indexOf(lead) + 1;
+  const top = pos === 1 && n === 1 ? tiedWith(lead) : [lead];
+  const bottom = tail ? tiedWith(tail).filter((x) => !top.includes(x)) : [];
+  const other = tail ?? (pos === 1 ? ranked[top.length] : ranked[0]);
+  const ci = q.rank.by === 'success' && other && n === 1 && !(tail && !bottom.length) ? margin(lead.s, other.s) : undefined;
   const pts = other ? Math.abs(lead.value - other.value) * 100 : 0;
+  const headline = tail && bottom.length ? <><div>{names(top)} {has(top)} {end} {m.label} {when}, {fig(lead)}</div><div>{names(bottom)} {has(bottom)} {far}, {fig(tail)}</div></>
+    : n > 1 ? <>{names(ranked.slice(0, n))} have {end} {m.label} {when}</>
+      : pos === 1 ? <>{names(top)} {has(top)} {end} {m.label} {when}, {fig(lead)}</>
+        : <>{names([lead])} is {ORD(pos)} of {ranked.length} {many} for {m.label} {when}, {fig(lead)}</>;
   return (
     <div className="compare-answer answer-card">
-      <div className="compare-headline">
-        {n > 1 ? <>{ranked.slice(0, n).map((x) => x.v).join(', ').replace(/, ([^,]*)$/, ' and $1')}</>
-          : <><span className="nowrap"><BrandName name={lead.v} size={24} />:</span> <span className="num">{m.format(lead.value)}</span> {m.label} {when}</>}
-      </div>
-      <div className="answer-line">
-        {n > 1 ? <>{CAP(end)} {m.label} of {ranked.length} {many} {when}, in that order.</>
-          : pos === 1 && level ? <>Tied with {other!.v}, <span className="num">{m.format(other!.value)}</span>, for {end} of {ranked.length} {many}.</>
-            : pos === 1 ? <>{CAP(end)} of {ranked.length} {many}.{other && <> Next: {other.v}, <span className="num">{m.format(other.value)}</span>.</>}</>
-              : <>{ORD(pos)} of {ranked.length} {many}. {other!.v} has {end}, <span className="num">{m.format(other!.value)}</span>.</>}
-      </div>
-      {ci !== undefined && n === 1 && !level && (
+      <div className="compare-headline">{headline}</div>
+      {ci !== undefined && (
         <div className={`compare-verdict ${pts > ci ? 'real' : 'noise'}`}>
           <Icon name={pts > ci ? 'check' : 'info'} size={13} />
-          {pts > ci ? <>A real gap of {pts.toFixed(1)} pts (±{ci.toFixed(1)} at 95%).</> : <>A {pts.toFixed(1)} pt gap, within normal variation (±{ci.toFixed(1)} at 95%).</>}
+          <span>{tail ? 'A gap of' : pos === 1 ? `Ahead of ${other!.v} by` : `Behind ${other!.v} by`} <span className="num">{pts.toFixed(1)}</span> pts: {pts > ci ? 'a real gap' : 'within normal variation'} (±{ci.toFixed(1)} at 95%).</span>
         </div>
       )}
     </div>

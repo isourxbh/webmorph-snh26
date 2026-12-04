@@ -5,7 +5,7 @@ import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS, startOfDay, todayWindow }
 import { levenshtein, matchRoot, normalise, tokenize } from './text';
 import { AREAS } from './catalog';
 import { repairQuery } from './spell';
-import { pairLabel, pairScope, periodLabel, periodPair, periodsIn, periodWindows, samePeriod, type Period } from '../data/periods';
+import { lower, pairLabel, pairScope, periodLabel, periodPair, periodsIn, periodWindows, samePeriod, type Period } from '../data/periods';
 import { MEASURES, type MeasureKey, type Rank } from '../data/measures';
 
 export type Urgency = 0 | 1 | 2;
@@ -179,7 +179,7 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
   if (both.length === 2 && !samePeriod(both[0], both[1]) && !both.every((x) => x.unit === 'day')) { // today and yesterday: below
     const [a, b] = periodWindows([both[0], both[1]], now);
     const [first, second] = a.from <= b.from ? [a, b] : [b, a];
-    return { from: first.from, to: Math.max(a.to, b.to), label: `${first.label} and ${second.label.replace(/^./, (c) => c.toLowerCase())}` };
+    return { from: first.from, to: Math.max(a.to, b.to), label: `${first.label} and ${lower(second.label)}` };
   }
   // "Since the beginning", "all time", "ever": every payment on record.
   if (ALL_TIME.test(t)) return { from: 0, to: now, label: 'All time' };
@@ -715,7 +715,7 @@ type Sup = typeof SUPER[number][1];
 /** Qualities a ranking can be asked by: "most successful", "most consistent", "most popular". */
 const QUALITY = 'successful|reliable|consistent|stable|dependable|trusted|profitable|lucrative|popular|active|used';
 /** Words that may sit between a superlative and its noun: "top 3 merchants", "best performing card gateway". */
-const BETWEEN = `(?:\\d+|one|two|three|four|five|ten|performing|selling|earning|grossing|failing|rated|${QUALITY}|card|upi|wallet|netbanking|payment|north|south|east|west)`;
+const BETWEEN = `(?:\\d+|one|two|three|four|five|ten|performing|selling|earning|grossing|failing|rated|revenue|sales|volume|success|rate|latency|${QUALITY}|card|upi|wallet|netbanking|payment|north|south|east|west)`;
 const RANK_RES = [
   new RegExp(`\\b(${SUPER_RE})\\b(?:\\s+${BETWEEN}){0,2}\\s+(${NOUN})\\b`),
   new RegExp(`\\b(?:which|what)\\s+(?:payment\\s+)?(${NOUN})\\b.*?\\b(${SUPER_RE})\\b`),
@@ -759,12 +759,19 @@ function rankFor(sup: Sup, t: string): Rank {
   const by: MeasureKey = sup === 'fast' || sup === 'slow' ? 'latency' : sup === 'busy' || sup === 'quiet' ? 'payments'
     : said ?? (sup === 'good' || sup === 'bad' ? 'success' : 'revenue');
   const good = MEASURES[by].good;
-  const low = sup === 'low' || sup === 'fast' || sup === 'quiet' || (sup === 'good' && good === 'low') || (sup === 'bad' && good === 'high');
+  const lowFor = (x: Sup) => x === 'low' || x === 'fast' || x === 'quiet' || (x === 'good' && good === 'low') || (x === 'bad' && good === 'high');
+  const low = lowFor(sup);
   const nHit = t.match(new RegExp(`\\b(?:(?:${SUPER_RE})\\s+(\\d+|${Object.keys(NUMBER).join('|')})|(\\d+|${Object.keys(NUMBER).join('|')})\\s+(?:${SUPER_RE}))\\b`));
   const nWord = nHit?.[1] ?? nHit?.[2];
   const n = nWord ? NUMBER[nWord] ?? Number(nWord) : undefined;
+  // "The best and the worst", "top vs bottom", "highest and lowest": both ends of the ranking, not just the first.
+  // The end said first leads: "the worst and the best" lists the worst first.
+  const ends = new RegExp(`\\b(${SUPER_RE})\\s+(?:(?!(?:${NOUN})\\b)\\w+\\s+)?(?:and|&|vs\\.?|versus|or)\\s+(?:the\\s+)?(${SUPER_RE})\\b`).exec(t);
+  const [first, second] = ends ? [ends[1], ends[2]].map((w) => SUPER.find(([re]) => new RegExp(`^(?:${re})$`).test(w))![1]) : [];
+  if (first && OPPOSITE[first] === second) return { by, ...(lowFor(first) ? { low: true } : {}), ends: true };
   return { by, ...(low ? { low: true } : {}), ...(n && n > 1 ? { n } : {}) };
 }
+const OPPOSITE: Record<Sup, Sup> = { good: 'bad', bad: 'good', fast: 'slow', slow: 'fast', busy: 'quiet', quiet: 'busy', high: 'low', low: 'high' };
 
 /**
  * "Which is more reliable, Kestrel or Aurora?", "is UPI faster than card?", "which earns more, X or Y": two or more

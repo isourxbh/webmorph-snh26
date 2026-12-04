@@ -82,8 +82,9 @@ describe('“top merchant of this month” → “this year”', () => {
     const scope = plan(view).scope;
     const { ranked } = rankRows(compareSegments(db, scope, view.entities.compare!).rows, { by: 'revenue' });
     const answer = text(render('answer', view, scope));
-    expect(answer).toContain(`${ranked[0].v} : ${MEASURES.revenue.format(ranked[0].value)} net revenue this year`);
-    expect(answer).toContain(`The highest of ${MERCHANTS.length} merchants. Next: ${ranked[1].v}`);
+    expect(answer).toBe(`${ranked[0].v} has the highest net revenue this year, ${MEASURES.revenue.format(ranked[0].value)}`);
+    // The runner-up and the field size are the table's to show, not the answer's.
+    expect(answer).not.toContain(ranked[1].v);
     expect(text(render('comparison', view, scope))).toMatch(new RegExp(`^Merchants ranked by net revenue # Merchant Net revenue .*? 1 ${ranked[0].v} ${MEASURES.revenue.format(ranked[0].value).replace(/[.]/g, '\\.')}`));
   });
 
@@ -149,7 +150,8 @@ describe('superlatives rank by a sensible measure', () => {
     const { ranked } = rankRows(compareSegments(db, scope, one.entities.compare!).rows, { by: 'success' });
     const pos = ranked.findIndex((x) => x.v === 'Kestrel') + 1;
     const answer = text(render('answer', { intent: one.intent, entities: one.entities, query: '' }, scope));
-    expect(answer).toContain(pos === 1 ? 'The highest of 3 gateways' : `${['', '1st', '2nd', '3rd'][pos]} of 3 gateways. ${ranked[0].v} has the highest`);
+    expect(answer).toContain(pos === 1 ? 'Kestrel has the highest success rate' : `Kestrel is ${['', '1st', '2nd', '3rd'][pos]} of 3 gateways for success rate`);
+    if (pos > 1) expect(answer).toContain(`Behind ${ranked[0].v} by`);
     const out = applied(converse('best gateway except Kestrel', HOME, undefined, NOW));
     expect(out.confidence).toBeGreaterThanOrEqual(0.62);
     expect(out.entities.compare?.values).toEqual(['Nimbus', 'Aurora']);
@@ -179,7 +181,7 @@ describe('the answer first, the evidence below', () => {
     expect(p.stages[0].widgets.map((w) => w.id).slice(0, 2)).toEqual(['answer', 'comparison']);
     expect(p.stages[0].widgets[0].span).toBe(p.columns);
     const { ranked } = rankRows(compareSegments(db, p.scope, view.entities.compare!).rows, { by: 'failures' });
-    expect(text(render('answer', view, p.scope))).toContain(`${ranked[0].v} : ${ranked[0].value} failed payments today The most of 3 gateways.`);
+    expect(text(render('answer', view, p.scope))).toContain(`${ranked[0].v} has the most failed payments today, ${ranked[0].value}`);
     const table = render('comparison', view, p.scope);
     expect(table).not.toContain('compare-headline');
     expect(text(table)).toContain('Gateways ranked by failed payments, highest first');
@@ -238,5 +240,65 @@ describe('no list twice on one screen', () => {
         expect(new Set(shown).size, `${def.id} · “${q}”: ${shown}`).toBe(shown.length);
       }
     }
+  });
+});
+
+describe('both ends of a ranking, and the answer said once', () => {
+  const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').replace(/ ([,;])/g, '$1').trim();
+  const ask = (q: string) => { const r = applied(converse(q, HOME, undefined, NOW)); const v: View = { intent: r.intent, entities: r.entities, query: q }; return { v, scope: plan(v).scope }; };
+
+  it.each([
+    ['compare the worst and the best merchants', 'merchant', { by: 'success', low: true, ends: true }],
+    ['best and worst gateways', 'gateway', { by: 'success', ends: true }],
+    ['top vs bottom merchants this month', 'merchant', { by: 'revenue', ends: true }],
+    ['highest and lowest revenue merchants', 'merchant', { by: 'revenue', ends: true }],
+    ['fastest and slowest banks', 'bank', { by: 'latency', low: true, ends: true }],
+    ['the busiest and quietest regions', 'region', { by: 'payments', ends: true }],
+  ] as const)('“%s” asks for both ends', (q, dim, rank) => {
+    expect(extractEntities(q, NOW).question).toEqual({ kind: 'rank', dim, rank });
+  });
+
+  it('two superlatives on two different kinds are not both ends of one ranking', () => {
+    expect(extractEntities('worst merchants and best banks', NOW).question?.kind === 'rank' && extractEntities('worst merchants and best banks', NOW).question).not.toMatchObject({ rank: { ends: true } });
+    expect(extractEntities('top 3 merchants', NOW).question).toEqual({ kind: 'rank', dim: 'merchant', rank: { by: 'revenue', n: 3 } });
+  });
+
+  it('the answer names both ends (every value tied at each), with the gap and whether it is real', () => {
+    const { v, scope } = ask('compare the worst and the best banks of all time');
+    const { ranked } = rankRows(compareSegments(db, scope, v.entities.compare!).rows, { by: 'success', low: true });
+    const f = MEASURES.success.format;
+    const at = (x: (typeof ranked)[0]) => ranked.filter((y) => f(y.value) === f(x.value)).map((y) => y.v);
+    const low = at(ranked[0]), high = at(ranked[ranked.length - 1]);
+    const answer = text(render('answer', v, scope));
+    expect(answer).toContain(`${low.join(' and ')} ${low.length > 1 ? 'have' : 'has'} the lowest success rate across all time, ${f(ranked[0].value)}`);
+    expect(answer).toContain(`${high.join(' and ')} ${high.length > 1 ? 'have' : 'has'} the highest, ${f(ranked[ranked.length - 1].value)}`);
+    expect(answer).toMatch(/A gap of \d+\.\d pts: (a real gap|within normal variation) \(±\d+\.\d at 95%\)\./);
+    // The trend draws only the two ends, so the gap between them reads over time.
+    const trend = render('compare_trend', v, scope);
+    expect(ranked.filter((x) => trend.includes(`${x.v}: success rate`)).map((x) => x.v)).toEqual([ranked[0].v, ranked[ranked.length - 1].v]);
+  });
+
+  it('a tie for first names everyone tied; the gap is to the next value outside the tie', () => {
+    const { v, scope } = ask('compare the worst and the best merchants');
+    const { ranked } = rankRows(compareSegments(db, scope, v.entities.compare!).rows, { by: 'success' });
+    const f = MEASURES.success.format;
+    const first = ranked.filter((y) => f(y.value) === f(ranked[0].value)).map((y) => y.v);
+    const best = ask('best merchant');
+    const answer = text(render('answer', best.v, best.scope));
+    if (first.length > 1) expect(answer).toContain(`${first.slice(0, -1).join(', ')} and ${first.at(-1)} have the highest success rate in the last 7 days, ${f(ranked[0].value)} Ahead of ${ranked[first.length].v} by`);
+    else expect(answer).toMatch(new RegExp(`^${ranked[0].v} has the highest success rate in the last 7 days, ${f(ranked[0].value).replace('.', '\\.')} (Ahead of|$)`));
+  });
+
+  it('a top-n answer lists the names; the figures and order are the table’s', () => {
+    const { v, scope } = ask('the 3 slowest banks this week');
+    const { ranked } = rankRows(compareSegments(db, scope, v.entities.compare!).rows, { by: 'latency' });
+    expect(text(render('answer', v, scope))).toBe(`${ranked[0].v}, ${ranked[1].v} and ${ranked[2].v} have the slowest average latency this week`);
+  });
+
+  it('names in a headline are inline text on the sentence’s baseline, never a “Name: value” pair', () => {
+    const { v, scope } = ask('top merchant this month');
+    const html = render('answer', v, scope);
+    expect(html).not.toContain('answer-line');
+    expect(text(html)).not.toMatch(/ : /);
   });
 });

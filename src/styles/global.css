@@ -842,8 +842,11 @@ td .brand-name { gap: 7px; }
 .compare-verdict { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; margin-top: 6px; padding: 3px 10px; border-radius: 999px; font-size: 13px; color: var(--ink-2); background: var(--surface-2); border: 1px solid var(--line-strong); }
 .compare-verdict.real > .icon { color: var(--accent); }
 /* A question's answer, stated first; a figure that already answers it is marked where it stands. */
-.answer-card .brand-name { vertical-align: -0.12em; }
-.nowrap { white-space: nowrap; }
+/* A name inside a sentence sits on the sentence's baseline: its badge is centred on the text, not on the line box. */
+.compare-headline .brand-name, .compare-sub .brand-name { display: inline; white-space: nowrap; }
+.compare-headline .brand-text, .compare-sub .brand-text { overflow: visible; white-space: normal; }
+.compare-headline .brand-badge, .compare-sub .brand-badge { margin-right: 0.3em; vertical-align: -0.2em; }
+.compare-headline .brand-badge { vertical-align: -0.05em; }
 .answer-line { font-size: 15px; color: var(--ink-2); }
 .kpi.is-answer { border-color: color-mix(in srgb, var(--accent-fill) 55%, var(--line)); background: color-mix(in srgb, var(--accent-fill) 8%, var(--surface-2)); }
 .kpi.is-answer .kpi-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
