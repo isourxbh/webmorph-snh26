@@ -1,4 +1,4 @@
-import type { PaymentMethod, Region, Transaction, TxStatus } from './types';
+import type { Attempt, PaymentMethod, Region, Transaction, TxStatus } from './types';
 
 /** A data scope derived from the user's intent (time range, filters…). Widgets render inside it. */
 export interface Scope {
@@ -42,6 +42,18 @@ export function applyScope(txs: Transaction[], s: Scope, opts: { ignoreStatus?: 
  */
 export const hasOutcome = (t: Pick<Transaction, 'status'>) => t.status !== 'pending';
 export const wentThrough = (t: Pick<Transaction, 'status'>) => t.status === 'success' || t.status === 'refunded';
+
+/**
+ * A payment's tries, first to last: the recorded ones, or, for a payment retried before tries were kept, what its
+ * fields still tell. Only failed payments are retried, so a retried payment's first try failed; its error is known
+ * only while it is still failing.
+ */
+export function attemptsOf(t: Transaction): Attempt[] {
+  if (t.attempts?.length) return t.attempts;
+  const outcome = (): Pick<Attempt, 'status' | 'errorCode'> => (t.status === 'failed' ? { status: 'failed', errorCode: t.errorCode } : { status: 'success' });
+  const first: Attempt = { ts: t.ts, gateway: t.gateway, latencyMs: t.latencyMs, ...(t.retried ? { status: 'failed', ...(t.status === 'failed' ? { errorCode: t.errorCode } : {}) } : outcome()) };
+  return t.retried ? [first, { ts: Math.max(t.retriedAt ?? t.ts, t.ts), ...outcome() }] : [first];
+}
 
 export interface Summary {
   count: number;

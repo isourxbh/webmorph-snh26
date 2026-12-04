@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from 'react';
 import { generateDatabase, type Scenario } from './generate';
-import { vsNormal } from './query';
+import { attemptsOf, vsNormal } from './query';
 import { incidentStatus } from './incident';
 import type {
-  Database, Dispute, Incident, IncidentAction, OpsEvent, PaymentMethod, Receipt, Refund, Region, Settlement, Transaction,
+  Attempt, Database, Dispute, Incident, IncidentAction, OpsEvent, PaymentMethod, Receipt, Refund, Region, Settlement, Transaction,
 } from './types';
 
 /**
@@ -80,14 +80,18 @@ function settleIncident(d: Database): Database {
   };
 }
 
-type TxTuple = [string, number, number, PaymentMethod, Transaction['status'], string, string, string, Region, string | null, number, number, string, number];
+/** A live payment, packed; the tries are a later addition, so snapshots saved before them still load. */
+type TxTuple = [string, number, number, PaymentMethod, Transaction['status'], string, string, string, Region, string | null, number, number, string, number, Attempt[]?];
 function packTx(t: Transaction): TxTuple {
-  return [t.id, t.ts, t.amount, t.method, t.status, t.merchant, t.gateway, t.bank, t.region, t.errorCode ?? null, t.latencyMs, t.riskScore, t.customerId, t.retried ? t.retriedAt ?? 1 : 0];
+  const a: TxTuple = [t.id, t.ts, t.amount, t.method, t.status, t.merchant, t.gateway, t.bank, t.region, t.errorCode ?? null, t.latencyMs, t.riskScore, t.customerId, t.retried ? t.retriedAt ?? 1 : 0];
+  if (t.attempts) a.push(t.attempts);
+  return a;
 }
 function unpackTx(a: TxTuple): Transaction {
   return {
     id: a[0], ts: a[1], amount: a[2], method: a[3], status: a[4], merchant: a[5], gateway: a[6], bank: a[7], region: a[8],
     errorCode: a[9] ?? undefined, latencyMs: a[10], riskScore: a[11], customerId: a[12], ...(a[13] ? { retried: true, retriedAt: a[13] } : {}),
+    ...(a[14] ? { attempts: a[14] } : {}),
   };
 }
 
@@ -109,8 +113,8 @@ export interface SimSnapshot {
   incident?: Incident;
   receipts: Receipt[];
   actions: OpsEvent[];
-  /** Base payments changed by retries: id, status, error code, retried at. */
-  patches: [string, Transaction['status'], string | null, number?][];
+  /** Base payments changed by retries: id, status, error code, retried at, every try (missing in older snapshots). */
+  patches: [string, Transaction['status'], string | null, number?, Attempt[]?][];
   live: TxTuple[];
 }
 
@@ -120,17 +124,20 @@ export function toSnapshot(d: Database): SimSnapshot {
     gateways: d.gateways, settlements: d.settlements, disputes: d.disputes, refunds: d.refunds,
     blockedCustomers: d.blockedCustomers, allowedCustomers: d.allowedCustomers, notifiedMerchants: d.notifiedMerchants,
     incident: d.incident, receipts: d.receipts, actions: d.events.filter((e) => e.kind === 'action'),
-    patches: d.transactions.filter((t) => t.retried && !t.id.startsWith('TXL')).map((t) => [t.id, t.status, t.errorCode ?? null, t.retriedAt]),
+    patches: d.transactions.filter((t) => t.retried && !t.id.startsWith('TXL')).map((t) => (t.attempts ? [t.id, t.status, t.errorCode ?? null, t.retriedAt, t.attempts] : [t.id, t.status, t.errorCode ?? null, t.retriedAt])),
     live: d.transactions.filter((t) => t.id.startsWith('TXL')).slice(0, SNAP_LIVE).map(packTx),
   };
 }
 
 export function fromSnapshot(s: SimSnapshot): Database {
   const base = generateDatabase(s.genNow, s.seed, s.scenario ?? 'linked');
-  const patch = new Map(s.patches.map(([id, status, code, at]) => [id, { status, code, at }]));
+  const patch = new Map(s.patches.map(([id, status, code, at, attempts]) => [id, { status, code, at, attempts }]));
   const patched = base.transactions.map((t) => {
     const p = patch.get(t.id);
-    return p ? { ...t, status: p.status, errorCode: p.code ?? undefined, retried: true, retriedAt: p.at } : t;
+    if (!p) return t;
+    // Saved before tries were kept: the seed still has the first try (time, gateway, error); the retry's gateway is unknown.
+    const attempts = p.attempts ?? (t.status === 'failed' ? [attemptsOf(t)[0], { ts: Math.max(p.at ?? t.ts, t.ts), ...(p.status === 'failed' ? { status: 'failed' as const, errorCode: p.code ?? undefined } : { status: 'success' as const }) }] : undefined);
+    return { ...t, status: p.status, errorCode: p.code ?? undefined, retried: true, retriedAt: p.at, ...(attempts ? { attempts } : {}) };
   });
   const live = s.live.map(unpackTx);
   liveSeq = Math.max(liveSeq, ...live.map((t) => parseInt(t.id.slice(3), 36) || 0));
@@ -228,6 +235,13 @@ function onIncident(d: Database, a: IncidentAction, gateway?: string): Incident 
   return { ...inc, actions: [...inc.actions, a], fixedAt: inc.fixedAt ?? (fixes ? a.ts : undefined) };
 }
 
+/** The gateway a retry goes through: card traffic moved off a gateway goes where it was moved. */
+function retryVia(d: Database, t: Transaction): string {
+  if (t.method !== 'Card' || (d.gateways.find((g) => g.name === t.gateway)?.routingShare ?? 1) > 0) return t.gateway;
+  if (d.incident?.gateway === t.gateway) return d.incident.failover;
+  return [...d.gateways].filter((g) => g.routingShare > 0).sort((a, b) => b.routingShare - a.routingShare)[0]?.name ?? t.gateway;
+}
+
 export const api = {
   /**
    * Locks the incident target. Later retries change which segment ranks first; the incident keeps the
@@ -259,8 +273,16 @@ export const api = {
       if (!set.has(t.id) || t.status !== 'failed') return t;
       const transient = ['ISSUER_TIMEOUT', 'TLS_HANDSHAKE_FAILED', 'NETWORK_ERROR'].includes(t.errorCode ?? '');
       const p = transient ? (fixed ? 0.93 : 0.3) : 0.08;
-      if (Math.random() < p) { recovered++; return { ...t, status: 'success' as const, retried: true, retriedAt: at, errorCode: undefined }; }
-      return { ...t, retried: true, retriedAt: at };
+      const ok = Math.random() < p;
+      // The try itself is recorded: when, through which gateway, and how it ended. The payment keeps its first time
+      // and gateway, so it still counts once, where it began.
+      const slow = transient && !fixed;
+      const when = Math.max(at, t.ts);  // never before the payment itself
+      const tried: Attempt = { ts: when, gateway: retryVia(d, t), latencyMs: Math.round(slow ? 2500 + Math.random() * 5000 : 250 + Math.random() * 650),
+        ...(ok ? { status: 'success' as const } : { status: 'failed' as const, errorCode: t.errorCode }) };
+      const attempts = [...attemptsOf(t), tried];
+      if (ok) { recovered++; return { ...t, status: 'success' as const, retried: true, retriedAt: when, errorCode: undefined, attempts }; }
+      return { ...t, retried: true, retriedAt: when, attempts };
     });
     let incident = d.incident;
     if (opts.incident && incident && !incident.resolvedAt) {

@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { api, fromSnapshot, store, toSnapshot } from './data/store';
-import { applyScope, summarize, type Scope } from './data/query';
+import { applyScope, attemptsOf, summarize, type Scope } from './data/query';
 import { compareSegments, refundBatch, scopeKey, scopedRefunds, settlementMismatches, suspiciousCustomers, txById } from './data/scoped';
 import { incidentStatus, OBSERVE_MIN, TRANSIENT } from './data/incident';
 import type { Transaction } from './data/types';
@@ -11,6 +11,7 @@ import { packPinned, planLayout, type PlannedWidget } from './engine/planner';
 import { DEFAULT_CONTEXT } from './engine/context';
 import { emptyLearned, togglePin } from './engine/adaptation';
 import { WIDGETS, rootCauseOf, type WidgetProps } from './widgets/registry';
+import { PaymentView } from './components/RecordPanel';
 import type { IntentId } from './engine/intents';
 
 /**
@@ -379,5 +380,105 @@ describe('pinned widgets pack without freezing', () => {
     const p = planLayout({ intent: 'investigate_failures', entities: r.entities, ctx: { ...DEFAULT_CONTEXT, device: 'mobile', width: 390 }, learned, now: Date.now() });
     expect(p.pinned.map((x) => x.id).sort()).toEqual(['kpi_revenue', 'kpi_volume']);
     expect(p.columns).toBe(1);
+  });
+});
+
+describe('a retried payment keeps every try', () => {
+  const html = (id: string) => renderToStaticMarkup(<PaymentView db={store.get()} t={txById(store.get()).get(id)!} open={noop} goIntent={noop} />);
+  /** Runs a retry with Math.random fixed: 0 recovers, 0.99 fails again. */
+  const retry = (id: string, roll: number) => {
+    const spy = vi.spyOn(Math, 'random').mockReturnValue(roll);
+    try { api.retryFailed([id]); } finally { spy.mockRestore(); }
+  };
+  const reopen = () => fromSnapshot(JSON.parse(JSON.stringify(toSnapshot(store.get()))));
+
+  it('a recovered payment reads failed → retried → authorised, at the real times, and counts once in revenue', () => {
+    store.reset();
+    const db = store.get();
+    const byCustomer = new Map<string, Transaction[]>();
+    for (const t of db.transactions) byCustomer.set(t.customerId, [...(byCustomer.get(t.customerId) ?? []), t]);
+    // A failed card payment on Kestrel by a customer who also made another purchase.
+    const t = db.transactions.find((x) => !x.id.startsWith('TXL') && x.status === 'failed' && x.gateway === 'Kestrel' && x.method === 'Card'
+      && TRANSIENT.includes(x.errorCode ?? '') && byCustomer.get(x.customerId)!.length > 1)!;
+    const other = byCustomer.get(t.customerId)!.find((x) => x.id !== t.id)!;
+    const revenue = summarize(db.transactions).revenue, count = db.transactions.length;
+
+    api.reroute('Kestrel', 'Nimbus');
+    retry(t.id, 0);
+    const after = txById(store.get()).get(t.id)!;
+    expect(after.status).toBe('success');
+    expect(after.attempts).toEqual([
+      { ts: t.ts, status: 'failed', errorCode: t.errorCode, gateway: 'Kestrel', latencyMs: t.latencyMs },
+      { ts: after.retriedAt, status: 'success', gateway: 'Nimbus', latencyMs: expect.any(Number) },
+    ]);
+    expect(after.retriedAt!).toBeGreaterThan(t.ts);
+    // Still one payment, at its first time and gateway: the value counts once, and the same customer's other purchase is untouched.
+    expect(store.get().transactions.length).toBe(count);
+    expect(summarize(store.get().transactions).revenue - revenue).toBe(t.amount);
+    expect(after.ts).toBe(t.ts);
+    expect(after.gateway).toBe('Kestrel');
+    expect(txById(store.get()).get(other.id)).toEqual(other);
+
+    const view = html(t.id);
+    expect(view).not.toContain('Payment authorised');
+    expect(view).toMatch(new RegExp(`Authorisation failed.*Kestrel → ${t.bank}.*${t.errorCode}.*Retried — authorised.*Nimbus → ${t.bank}`, 's'));
+
+    // Save and reopen: the same tries, in the same order.
+    expect(txById(reopen()).get(t.id)!.attempts).toEqual(after.attempts);
+    // It left the failed list, and is one click away under "Recovered", with the error it first failed with.
+    const failed = render('failed_tx', {}, 'investigate_failures');
+    expect(failed).toContain('Recovered 1</button>');
+    expect(failed).not.toContain(t.id);
+    store.reset();
+  });
+
+  it('a live payment retried twice keeps both retries in order, through save and reopen', () => {
+    store.reset();
+    let now = Date.now();
+    let t: Transaction | undefined;
+    for (let i = 0; i < 400 && !t; i++) {
+      store.tick((now += 4000));
+      t = store.get().transactions.find((x) => x.id.startsWith('TXL') && x.status === 'failed');
+    }
+    expect(t).toBeDefined();
+    retry(t!.id, 0.99);
+    retry(t!.id, 0);
+    const after = txById(store.get()).get(t!.id)!;
+    expect(after.attempts!.map((a) => a.status)).toEqual(['failed', 'failed', 'success']);
+    expect(after.attempts![1].errorCode).toBe(t!.errorCode);
+    const ts = after.attempts!.map((a) => a.ts);
+    expect(ts).toEqual([...ts].sort((a, b) => a - b));
+    expect(html(t!.id)).toMatch(/Authorisation failed.*Retry 1 — failed again.*Retry 2 — authorised/s);
+    expect(txById(reopen()).get(t!.id)!.attempts).toEqual(after.attempts);
+    store.reset();
+  });
+
+  it('a snapshot saved before tries were kept shows what is known', () => {
+    store.reset();
+    const base = store.get().transactions.find((x) => !x.id.startsWith('TXL') && x.status === 'failed' && TRANSIENT.includes(x.errorCode ?? ''))!;
+    let now = Date.now();
+    let live: Transaction | undefined;
+    for (let i = 0; i < 400 && !live; i++) {
+      store.tick((now += 4000));
+      live = store.get().transactions.find((x) => x.id.startsWith('TXL') && x.status === 'failed');
+    }
+    retry(base.id, 0);
+    retry(live!.id, 0);
+    // The old format: no tries on patched base payments or on live ones.
+    const snap = toSnapshot(store.get());
+    const old = { ...snap, patches: snap.patches.map((p) => p.slice(0, 4)), live: snap.live.map((a) => a.slice(0, 14)) } as typeof snap;
+    const back = txById(fromSnapshot(JSON.parse(JSON.stringify(old))));
+    // A seeded payment: the seed still has its first try; the retry's gateway was never recorded.
+    expect(back.get(base.id)!.attempts).toEqual([
+      { ts: base.ts, status: 'failed', errorCode: base.errorCode, gateway: base.gateway, latencyMs: base.latencyMs },
+      { ts: txById(store.get()).get(base.id)!.retriedAt, status: 'success' },
+    ]);
+    // A live payment: it failed first (only failed payments are retried), but its error is gone.
+    const l = back.get(live!.id)!;
+    expect(l.attempts).toBeUndefined();
+    expect(attemptsOf(l).map((a) => [a.status, a.errorCode])).toEqual([['failed', undefined], ['success', undefined]]);
+    store.restore(old);
+    expect(html(live!.id)).toMatch(/Authorisation failed.*error not recorded.*Retried — authorised/s);
+    store.reset();
   });
 });

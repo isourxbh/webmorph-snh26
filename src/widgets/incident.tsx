@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { Scope } from '../data/query';
-import { inr, pct, plural, timeOf, vsNormal } from '../data/query';
+import { attemptsOf, inr, pct, plural, timeOf, vsNormal } from '../data/query';
 import { api } from '../data/store';
 import { ERROR_CODES } from '../data/generate';
 import { duration, incidentStatus, OBSERVE_MIN, sinceOnset, type IncidentStatus } from '../data/incident';
@@ -29,12 +29,19 @@ export const impactSummary: W = ({ db, scope }) => {
   );
 };
 
+const RECOVERED = 'RECOVERED';
+
 export const failedTx: W = ({ db, scope, variant, openRecord }) => {
   const [code, setCode] = useState<string | null>(null);
   const [saved, flash] = useFlash<true>();
-  const all = useScoped(db, scope).filter((t) => t.status === 'failed');
+  const scoped = useScoped(db, scope);
+  const all = scoped.filter((t) => t.status === 'failed');
+  // Recovered by retry: they left the failed list, but they are where "did it go through in the end?" is answered.
+  const recovered = scoped.filter((t) => t.retried && t.status === 'success');
   const codes = [...new Set(all.map((t) => t.errorCode ?? 'UNKNOWN'))];
-  const list = code ? all.filter((t) => (t.errorCode ?? 'UNKNOWN') === code) : all;
+  const list = code === RECOVERED ? recovered : code ? all.filter((t) => (t.errorCode ?? 'UNKNOWN') === code) : all;
+  /** The error it failed with: a recovered payment's is its first try's. */
+  const err = (t: Transaction) => t.errorCode ?? attemptsOf(t)[0].errorCode;
   return (
     <div className="stack">
       <div className="toolbar">
@@ -43,15 +50,16 @@ export const failedTx: W = ({ db, scope, variant, openRecord }) => {
           {codes.slice(0, variant === 'compact' ? 2 : 6).map((c) => (
             <button key={c} className={`chip ${code === c ? 'on' : ''}`} aria-pressed={code === c} onClick={() => setCode(c)}>{c} {all.filter((t) => t.errorCode === c).length}</button>
           ))}
+          {recovered.length > 0 && <button className={`chip ${code === RECOVERED ? 'on' : ''}`} aria-pressed={code === RECOVERED} onClick={() => setCode(RECOVERED)}>Recovered {recovered.length}</button>}
         </div>
-        <button className="btn ghost sm" onClick={() => { downloadCsv('failed-transactions.csv', [['id', 'time', 'merchant', 'method', 'gateway', 'bank', 'amount', 'error'], ...list.map((t) => [t.id, new Date(t.ts).toISOString(), t.merchant, t.method, t.gateway, t.bank, t.amount, t.errorCode ?? ''])]); flash(true); }}>
+        <button className="btn ghost sm" onClick={() => { downloadCsv(code === RECOVERED ? 'recovered-transactions.csv' : 'failed-transactions.csv', [['id', 'time', 'merchant', 'method', 'gateway', 'bank', 'amount', 'error'], ...list.map((t) => [t.id, new Date(t.ts).toISOString(), t.merchant, t.method, t.gateway, t.bank, t.amount, err(t) ?? ''])]); flash(true); }}>
           <Icon name={saved ? 'check' : 'download'} size={14} /> {saved ? 'Downloaded' : `Export ${plural(list.length, 'row')}`}
         </button>
       </div>
       <DataTable maxRows={variant === 'compact' ? 5 : 8} onRow={(i) => openRecord({ kind: 'tx', id: list[i].id })} rowLabel={(i) => `Open payment ${list[i].id}`}
         columns={variant === 'compact' ? ['Time', 'Amount', 'Error'] : ['Time', 'ID', 'Merchant', 'Method', 'Gateway', 'Bank', 'Amount', 'Error']}
-        rows={list.map((t) => variant === 'compact' ? [timeOf(t.ts), inr(t.amount), <code>{t.errorCode}</code>]
-          : [timeOf(t.ts), <code>{t.id}</code>, <BrandName name={t.merchant} />, <BrandName name={t.method} />, <BrandName name={t.gateway} />, t.bank, inr(t.amount), <code title={ERROR_CODES[t.errorCode ?? '']}>{t.errorCode}{t.retried ? <Icon name="retry" size={12} className="inline-icon" label="retried" /> : null}</code>])} />
+        rows={list.map((t) => variant === 'compact' ? [timeOf(t.ts), inr(t.amount), <code>{err(t)}</code>]
+          : [timeOf(t.ts), <code>{t.id}</code>, <BrandName name={t.merchant} />, <BrandName name={t.method} />, <BrandName name={t.gateway} />, t.bank, inr(t.amount), <code title={ERROR_CODES[err(t) ?? '']}>{err(t)}{t.retried ? <Icon name="retry" size={12} className="inline-icon" label="retried" /> : null}</code>])} />
     </div>
   );
 };

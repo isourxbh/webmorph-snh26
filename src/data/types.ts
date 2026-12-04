@@ -22,6 +22,22 @@ export interface Transaction {
   retried?: boolean;
   /** When it was last retried (so a retry made before a fix can be repeated once the path works). */
   retriedAt?: number;
+  /**
+   * Every try, first to last, once the payment has been retried. The fields above hold the latest outcome
+   * (status, error); time, gateway and latency stay the first try's, so the payment counts once, where it began.
+   */
+  attempts?: Attempt[];
+}
+
+/** One try at a payment: the first, then each retry. */
+export interface Attempt {
+  ts: number;
+  status: 'success' | 'failed';
+  /** Missing on a failure recorded before tries were kept. */
+  errorCode?: string;
+  /** The gateway it went through: a card retry after a reroute goes through the new gateway. Missing when not recorded. */
+  gateway?: string;
+  latencyMs?: number;
 }
 
 export type EventKind = 'deploy' | 'config' | 'alert' | 'incident' | 'bank_notice' | 'traffic' | 'action';

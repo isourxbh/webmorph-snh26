@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { Database, Transaction } from '../data/types';
-import { dateOf, inr, timeOf } from '../data/query';
+import { attemptsOf, dateOf, inr, timeOf } from '../data/query';
 import { api } from '../data/store';
 import { ERROR_CODES } from '../data/generate';
 import { TRANSIENT } from '../data/incident';
@@ -128,15 +128,22 @@ function renderRecord(db: Database, ref: RecordRef, open: (r: RecordRef) => void
   };
 }
 
-function PaymentView({ db, t, open, goIntent }: { db: Database; t: Transaction; open: (r: RecordRef) => void; goIntent: (i: IntentId, q: string) => void }) {
+export function PaymentView({ db, t, open, goIntent }: { db: Database; t: Transaction; open: (r: RecordRef) => void; goIntent: (i: IntentId, q: string) => void }) {
   const refund = db.refunds.find((r) => r.txId === t.id);
   const dispute = db.disputes.find((d) => d.txId === t.id);
   const batch = db.settlements.find((s) => s.gateway === t.gateway && t.ts >= s.date && t.ts < s.date + DAY);
   const sameCustomer = db.transactions.filter((x) => x.customerId === t.customerId && x.id !== t.id).slice(0, 5);
   const decision = decisionOf(db, t.customerId);
   const retryable = t.status === 'failed' && !t.retried && TRANSIENT.includes(t.errorCode ?? '');
-  const steps: Step[] = [{ ts: t.ts, title: t.status === 'failed' ? 'Authorisation failed' : t.status === 'pending' ? 'Awaiting the bank' : 'Payment authorised', detail: `${t.gateway} → ${t.bank} · ${t.latencyMs} ms${t.errorCode ? ` · ${t.errorCode}` : ''}` }];
-  if (t.retried) steps.push({ ts: t.ts + 1, title: t.status === 'success' ? 'Retried — recovered' : 'Retried — still failed' });
+  // Every try at its own time: a recovered payment reads "failed, then retried and authorised", never as a first-time success.
+  const tries = attemptsOf(t);
+  const steps: Step[] = t.retried
+    ? tries.map((a, i) => ({
+      ts: a.ts,
+      title: i === 0 ? 'Authorisation failed' : `${tries.length > 2 ? `Retry ${i}` : 'Retried'} — ${a.status === 'success' ? 'authorised' : 'failed again'}`,
+      detail: [a.gateway && `${a.gateway} → ${t.bank}`, a.latencyMs && `${a.latencyMs} ms`, a.status === 'failed' && (a.errorCode ?? 'error not recorded')].filter(Boolean).join(' · ') || undefined,
+    }))
+    : [{ ts: t.ts, title: t.status === 'failed' ? 'Authorisation failed' : t.status === 'pending' ? 'Awaiting the bank' : 'Payment authorised', detail: `${t.gateway} → ${t.bank} · ${t.latencyMs} ms${t.errorCode ? ` · ${t.errorCode}` : ''}` }];
   if (refund) steps.push({ ts: refund.requestedTs, title: `Refund ${refund.id} requested`, detail: refund.status });
   if (dispute) steps.push({ ts: dispute.openedTs, title: `Dispute ${dispute.id} opened`, detail: dispute.status });
   return (
