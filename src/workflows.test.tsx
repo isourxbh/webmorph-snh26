@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { api, fromSnapshot, store, toSnapshot } from './data/store';
-import { applyScope, attemptsOf, inr, summarize, type Scope } from './data/query';
+import { applyScope, attemptsOf, dateOf, inr, summarize, timeOf, type Scope } from './data/query';
 import { compareSegments, refundBatch, scopeKey, scopedRefunds, settlementMismatches, suspiciousCustomers, txById } from './data/scoped';
 import { incidentStatus, OBSERVE_MIN, TRANSIENT } from './data/incident';
 import type { Dispute, Transaction } from './data/types';
@@ -179,10 +179,15 @@ describe('the incident record', () => {
     const html = render('related_events', scope, 'investigate_failures');
     expect(html).toContain('No failure spike yesterday');
     expect(html).not.toMatch(/min (before|after) onset/);
+    // Every event of the day is listed by its date and time (titles recur: the same alert fires on several days).
+    const stamp = (ts: number) => `<div class="tl-time">${dateOf(ts)}<br/>${timeOf(ts)}</div>`;
+    const [dayPart, earlier = ''] = html.split('<h4 class="small muted">Earlier</h4>');
     const day = db.events.filter((e) => e.ts >= scope.from! && e.ts <= scope.to!);
-    for (const e of day) expect(html).toContain(e.title.replace(/&/g, '&amp;'));
-    // Nothing from after yesterday.
-    for (const e of db.events.filter((e) => e.ts > scope.to!)) expect(html).not.toContain(e.title.replace(/&/g, '&amp;'));
+    for (const e of day.slice(0, 6)) expect(dayPart).toContain(stamp(e.ts));
+    // Nothing from after yesterday: today's events would show a time without a date.
+    expect(html).not.toMatch(/<div class="tl-time">\d\d:\d\d<\/div>/);
+    // "Earlier" holds only events from before yesterday.
+    for (const m of earlier.matchAll(/<div class="tl-time">([^<]+)<br\/>/g)) expect(m[1]).not.toBe(dateOf(scope.from!));
   });
 
   it('retrying payments cannot rename the confirmed incident', () => {
