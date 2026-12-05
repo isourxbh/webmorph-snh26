@@ -16,7 +16,8 @@ export type CompareDim = 'method' | 'merchant' | 'gateway' | 'region' | 'bank';
  * "how many refunds today" (a count).
  */
 export type Question =
-  | { kind: 'rank'; dim: CompareDim; rank: Rank }
+  /** `yesNo`: asked as "is X …er than Y?", answered yes or no about X, the first one named. */
+  | { kind: 'rank'; dim: CompareDim; rank: Rank; yesNo?: boolean }
   | { kind: 'count'; what: 'payments' | 'refunds' | 'disputes'; open?: boolean };
 
 export interface Entities {
@@ -788,7 +789,8 @@ function comparativeOf(t: string, named: Record<FilterKey, string[]>): Question 
   const dim = noun ?? (dims.length === 1 ? dims[0] : undefined);
   if (!dim) return undefined;
   const sup = COMPARATIVE.find(([w]) => new RegExp(`^(?:${w})$`).test(hit[1]))![1];
-  return { kind: 'rank', dim, rank: rankFor(sup, t) };
+  const yesNo = /^(is|are|does|do|did|has|have|was|were)\b/.test(t) && !/\b(which|who|whose)\b/.test(t);
+  return { kind: 'rank', dim, rank: rankFor(sup, t), ...(yesNo ? { yesNo: true } : {}) };
 }
 
 function questionOf(t: string): Question | undefined {

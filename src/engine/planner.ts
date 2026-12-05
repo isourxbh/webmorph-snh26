@@ -1,7 +1,7 @@
 import type { Scope } from '../data/query';
 import { startOfDay, todayWindow } from '../data/generate';
 import { AREA_BY_ID, CATALOG, DASHBOARD_WIDGETS, META, SUBSUMES, SUMMARY_WIDGETS, type WidgetKind } from './catalog';
-import { INTENTS, PERIOD_STAGES, type IntentId } from './intents';
+import { INTENTS, PAIR_STAGES, PERIOD_STAGES, type IntentId } from './intents';
 import type { Entities, Urgency } from './entities';
 import type { Density, UIContext } from './context';
 import type { Learned } from './adaptation';
@@ -240,7 +240,12 @@ function answerCard(entities: Entities, scope: Scope, first: string[]): boolean 
 export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): LayoutPlan {
   // Two periods side by side have their own steps; the hour-by-hour chart needs two periods of the same kind.
   const pair = intent === 'compare' ? entities.periods : undefined;
-  const def = pair ? { ...INTENTS[intent], verb: 'Comparing periods', stages: PERIOD_STAGES.map((st) => ({ ...st, widgets: st.widgets.filter((w) => w !== 'period_trend' || pair[0].unit === pair[1].unit) })) } : INTENTS[intent];
+  // One pair of segments ("is Kestrel healthier than Aurora?", the worst and the best) is explained by their gap,
+  // not by both together.
+  const cmp = intent === 'compare' && !entities.compareIssue ? entities.compare : undefined;
+  const onePair = !!cmp && (cmp.rank?.ends || (cmp.values.length === 2 && !cmp.focus));
+  const def = pair ? { ...INTENTS[intent], verb: 'Comparing periods', stages: PERIOD_STAGES.map((st) => ({ ...st, widgets: st.widgets.filter((w) => w !== 'period_trend' || pair[0].unit === pair[1].unit) })) }
+    : onePair ? { ...INTENTS[intent], stages: PAIR_STAGES } : INTENTS[intent];
   const mode: LayoutPlan['mode'] = intent === 'custom_view' ? 'custom' : def.stages.length ? 'workflow' : 'dashboard';
   const stepView = mode === 'workflow' && (ctx.device === 'mobile' || (ctx.stepView ?? 'step') === 'step');
   const urgency: Urgency = ctx.urgencyOverride ?? entities.urgency;

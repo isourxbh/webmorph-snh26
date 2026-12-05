@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { CLOCK, LOCALE, filterWords, hasOutcome, inr, maxLabel, minLabel, pct, rateText, series, timeOf, type FilterKey, type Scope } from '../data/query';
-import { comparePeriods, periodDrivers, type Period, type PeriodComparison, type PeriodSide, type PeriodUnit } from '../data/periods';
-import type { CompareDim } from '../data/scoped';
+import { comparePeriods, periodDrivers, type Period, type PeriodComparison, type PeriodSide, type PeriodUnit, type Sides, type Driver } from '../data/periods';
+import { segmentPair, segmentSides, type CompareDim } from '../data/scoped';
 import type { Transaction } from '../data/types';
 import { BrandName, Icon } from '../components/Icons';
 import { DataTable, Empty, HatchBar, TrendRows } from './primitives';
@@ -189,45 +189,78 @@ const DIMS: [CompareDim, string, keyof Scope][] = [['gateway', 'gateway', 'gatew
  */
 export const periodDriversW: W = ({ db, scope, entities, variant }) => {
   const c = useComparison(db, scope, entities.periods);
-  const grow = useGrow();
   // A filter pinned to one value explains everything and nothing: it is not offered as a split. Values already set
   // side by side in the comparison ("UPI vs card") are not split again here.
   const dims = DIMS.filter(([d, , k]) => (scope[k] as string[] | undefined)?.length !== 1 && d !== entities.split?.dim);
-  const splits = useMemo(() => (c && c.diff !== null ? dims.map(([d, word]) => ({ d, word, rows: periodDrivers(c, d) })).filter((x) => x.rows.length) : []), [c, dims.map(([d]) => d).join()]);
   if (!c) return <Empty>Name two periods to compare.</Empty>;
   if (c.diff === null) {
     const none = [c.a, c.b].filter((x) => x.s.successRate === null).map((x) => lower(x.label));
     return <Empty>No change to explain: {none.join(' and ')} {none.length > 1 ? 'have' : 'has'} no settled payments.</Empty>;
   }
+  return <DriverSplits c={c} diff={c.diff} dims={dims.map(([d, word]) => [d, word])} labels={[c.a.label, lower(c.b.label)]} gap="change" variant={variant} />;
+};
+
+/**
+ * What explains the gap between two segments ("is Kestrel healthier than Aurora?", the worst and the best
+ * merchants): the same splits as between two periods, plus error codes, each adding up to the gap. The values
+ * compared are not split again, nor is a filter pinned to one value.
+ */
+export const segmentDriversW: W = ({ db, scope, entities, variant }) => {
+  const cmp = entities.compare;
+  const c = useMemo(() => { const pair = segmentPair(db, scope, cmp); return pair && cmp ? segmentSides(db, scope, cmp.dim, pair) : undefined; }, [db, scope, cmp]);
+  if (!c || !cmp) return <Empty>Shows once two values are compared.</Empty>;
+  if (c.diff === null) {
+    const none = [c.a, c.b].filter((x) => x.s.successRate === null).map((x) => x.label);
+    return <Empty>No gap to explain: {none.join(' and ')} {none.length > 1 ? 'have' : 'has'} no settled payments.</Empty>;
+  }
+  const dims: [CompareDim | 'errorCode', string][] = [['errorCode', 'error code'],
+    ...DIMS.filter(([d, , k]) => d !== cmp.dim && (scope[k] as string[] | undefined)?.length !== 1).map(([d, word]): [CompareDim, string] => [d, word])];
+  return <DriverSplits c={c} diff={c.diff} dims={dims} labels={[c.a.label, c.b.label]} gap="gap" variant={variant} />;
+};
+
+function DriverSplits({ c, diff, dims, labels, gap, variant }: {
+  c: Sides; diff: number; dims: [CompareDim | 'errorCode', string][]; labels: [string, string]; gap: 'change' | 'gap'; variant: Parameters<W>[0]['variant'];
+}) {
+  const grow = useGrow();
+  const splits = useMemo(() => dims.map(([d, word]) => ({ d, word, rows: periodDrivers(c, d) })).filter((x) => x.rows.length), [c, dims.map(([d]) => d).join()]);
   if (!splits.length) return <Empty>No settled payments to split.</Empty>;
-  // The split whose largest row carries the most of the change leads.
-  const ranked = [...splits].sort((x, y) => Math.abs(y.rows[0].effect) - Math.abs(x.rows[0].effect));
-  const top = ranked[0].rows[0];
-  const diff = c.diff;
+  // The split whose largest row in the difference's own direction leads (a row that offsets it explains nothing);
+  // with no difference, the largest shift either way.
+  const dir = Math.abs(diff) < 0.05 ? 0 : Math.sign(diff);
+  const lead = (rows: Driver[]) => rows.reduce((a, r) => ((dir ? r.effect * dir : Math.abs(r.effect)) > (dir ? a.effect * dir : Math.abs(a.effect)) ? r : a));
+  const ranked = [...splits].sort((x, y) => (dir ? lead(y.rows).effect * dir - lead(x.rows).effect * dir : Math.abs(lead(y.rows).effect) - Math.abs(lead(x.rows).effect)));
+  const top = lead(ranked[0].rows);
+  const rest = diff - top.effect;
   const per = Math.max(3, Math.min(8, (variant === 'compact' ? 3 : 4) + extraRows(grow / Math.ceil(ranked.length / 2), 34)));
   const rate = (x: { failed: number; settled: number }) => (x.settled ? `${pct(1 - x.failed / x.settled)} · ${n(x.settled)}` : '—');
+  const name = (d: string, v: string) => (d === 'errorCode' ? <code>{v}</code> : <BrandName name={v} />);
+  const between = gap === 'gap' ? ` between ${labels[0]} and ${labels[1]}` : '';
   return (
     <div className="stack">
       <div className="compare-sub">
         {Math.abs(diff) < 0.05
-          ? <>The rate is level; the largest shift is <strong><BrandName name={top.value} /></strong> at <span className="num">{pts(top.effect)}</span>.</>
-          : <><strong><BrandName name={top.value} /></strong> accounts for <span className="num">{pts(top.effect)}</span> of the <span className="num">{pts(diff)}</span> change.</>}
+          ? <>The rate is level; the largest {gap === 'gap' ? 'difference' : 'shift'} is <strong>{name(ranked[0].d, top.value)}</strong> at <span className="num">{pts(top.effect)}</span>.</>
+          : Math.abs(top.effect) > Math.abs(diff) && Math.abs(rest) >= Math.max(0.5, Math.abs(diff) / 10)
+            // More than all of it, and the rest pull back by a real amount: say so.
+            ? <><strong>{name(ranked[0].d, top.value)}</strong> accounts for <span className="num">{pts(top.effect)}</span> and the rest offset <span className="num">{pts(rest)}</span>, leaving a {gap} of <span className="num">{pts(diff)}</span> in success rate{between}.</>
+            : <><strong>{name(ranked[0].d, top.value)}</strong> accounts for <span className="num">{pts(top.effect)}</span> of the <span className="num">{pts(diff)}</span> {gap} in success rate{between}.</>}
       </div>
       <div className="period-splits" data-grow>
         {ranked.map(({ d, word, rows }) => {
           const shown = rows.slice(0, per), rest = rows.slice(per);
+          const cell = d === 'errorCode' ? (x: { failed: number }) => (x.failed ? `${n(x.failed)} failed` : '—') : rate;
           return (
-            <section key={d} className="period-split" aria-label={`The change by ${word}`}>
+            <section key={d} className="period-split" aria-label={`The ${gap} by ${word}`}>
               <h4>By {word}</h4>
-              <DataTable columns={['', c.a.label, c.b.label, 'Share']} rowClass={(i) => (d === ranked[0].d && i === 0 ? 'row-mark' : undefined)}
-                caption={`${c.a.label} and ${lower(c.b.label)} by ${word}: success rate, settled payments, and each one's share of the change`}
-                rows={[...shown.map((r) => [<BrandName name={r.value} />, rate(r.a), rate(r.b), <span className="num">{pts(r.effect)}</span>]),
+              <DataTable columns={['', labels[0][0].toUpperCase() + labels[0].slice(1), labels[1][0].toUpperCase() + labels[1].slice(1), 'Share']} rowClass={(i) => (shown[i] === top ? 'row-mark' : undefined)}
+                caption={`${labels[0]} and ${labels[1]} by ${word}: ${d === 'errorCode' ? 'failed payments' : 'success rate, settled payments'}, and each one's share of the ${gap}`}
+                rows={[...shown.map((r) => [name(d, r.value), cell(r.a), cell(r.b), <span className="num">{pts(r.effect)}</span>]),
                   ...(rest.length ? [[<span className="muted">{rest.length} more</span>, '', '', <span className="num muted">{pts(rest.reduce((s, r) => s + r.effect, 0))}</span>]] : [])]} />
             </section>
           );
         })}
       </div>
-      <p className="small muted">Each cell: success rate · settled payments. Share: a row's failures as a share of all settled payments in each period, so each split adds up to the {pts(diff)} change.</p>
+      <p className="small muted">Each cell: success rate · settled payments{dims.some(([d]) => d === 'errorCode') ? ' (by error code: failed payments)' : ''}. Share: a row's failures as a share of all settled payments {gap === 'gap' ? 'on each side' : 'in each period'}, so each split adds up to the {pts(diff)} {gap}.</p>
     </div>
   );
-};
+}

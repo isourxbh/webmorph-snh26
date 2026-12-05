@@ -358,6 +358,7 @@ function RankAnswer({ db, scope, q, cmp }: { db: Parameters<W>[0]['db']; scope: 
       </div>
     );
   }
+  if (field.values.length === 2 && !field.focus && !q.rank.ends && (q.rank.n ?? 1) === 1) return <PairAnswer rows={r.rows} q={q} when={when} />;
   const fig = (x: typeof lead) => <span className="num">{m.format(x.value)}</span>;
   const names = (xs: (typeof lead)[]) => xs.map((x, i) => <Fragment key={x.v}>{i ? (i === xs.length - 1 ? ' and ' : ', ') : ''}<BrandName name={x.v} size={22} /></Fragment>);
   const has = (xs: unknown[]) => (xs.length > 1 ? 'have' : 'has');
@@ -383,6 +384,54 @@ function RankAnswer({ db, scope, q, cmp }: { db: Parameters<W>[0]['db']; scope: 
         <div className={`compare-verdict ${pts > ci ? 'real' : 'noise'}`}>
           <Icon name={pts > ci ? 'check' : 'info'} size={13} />
           <span>{tail ? 'A gap of' : pos === 1 ? `Ahead of ${other!.v} by` : `Behind ${other!.v} by`} <span className="num">{pts.toFixed(1)}</span> pts: {pts > ci ? 'a real gap' : 'within normal variation'} (±{ci.toFixed(1)} at 95%).</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One value against another, as a verb phrase: "has a higher success rate than", "is faster on average than". */
+const MORE: Record<MeasureKey, [higher: string, lower: string]> = {
+  revenue: ['has more net revenue than', 'has less net revenue than'], payments: ['has more payments than', 'has fewer payments than'],
+  success: ['has a higher success rate than', 'has a lower success rate than'], failures: ['has more failed payments than', 'has fewer failed payments than'],
+  latency: ['is slower on average than', 'is faster on average than'],
+};
+
+/**
+ * Two values set against each other. "Is Kestrel healthier than Aurora?" is answered yes or no about Kestrel, the
+ * first one named; "which is more reliable, Kestrel or Aurora?" names the one that is. A success-rate gap within
+ * normal variation is no clear yes: the answer says so.
+ */
+function PairAnswer({ rows, q, when }: { rows: { v: string; s: Summary }[]; q: Extract<Question, { kind: 'rank' }>; when: string }) {
+  const m = MEASURES[q.rank.by];
+  const { ranked } = rankRows(rows, q.rank);
+  const x = q.yesNo ? rows[0] : ranked[0] ?? rows[0], y = rows.find((r) => r !== x)!;
+  const xv = m.value(x.s), yv = m.value(y.s);
+  if (xv === null || yv === null) {
+    const none = [x, y].filter((r) => m.value(r.s) === null).map((r) => r.v);
+    return <div className="compare-answer answer-card"><div className="compare-headline">{none.join(' and ')} {none.length > 1 ? 'have' : 'has'} no {m.label} to compare {when}</div></div>;
+  }
+  const level = m.format(xv) === m.format(yv);
+  const xHigh = xv > yv;
+  const ci = q.rank.by === 'success' ? margin(x.s, y.s) : undefined;
+  const pts = Math.abs(xv - yv) * 100;
+  const real = ci !== undefined && !level && pts > ci;
+  const asked = !level && xHigh === !q.rank.low;
+  const verdict = !q.yesNo ? '' : ci !== undefined && !real ? 'Not clearly. ' : asked ? 'Yes. ' : 'No. ';
+  const name = (r: typeof x) => <BrandName name={r.v} size={22} />;
+  const fig = (v: number) => <span className="num">{m.format(v)}</span>;
+  return (
+    <div className="compare-answer answer-card">
+      <div className="compare-headline">
+        {verdict}{level ? <>{name(x)} and {name(y)} are level on {m.label} {when}, {fig(xv)} each</>
+          : <>{name(x)} {MORE[q.rank.by][xHigh ? 0 : 1]} {name(y)} {when}, {fig(xv)} vs {fig(yv)}</>}
+      </div>
+      {ci !== undefined && (
+        <div className={`compare-verdict ${real ? 'real' : 'noise'}`}>
+          <Icon name={real ? 'check' : 'info'} size={13} />
+          <span>{real ? <>A real gap of <span className="num">{pts.toFixed(1)}</span> pts (±{ci.toFixed(1)} at 95%).</>
+            : pts < 0.05 ? <>Within normal variation (±{ci.toFixed(1)} at 95%).</>
+              : <><span className="num">{pts.toFixed(1)}</span> pts apart: within normal variation (±{ci.toFixed(1)} at 95%).</>}</span>
         </div>
       )}
     </div>

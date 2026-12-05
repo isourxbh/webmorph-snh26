@@ -83,6 +83,7 @@ export const CATALOG: WidgetMeta[] = [
   W('compare_trend', 'Success rate over time', 'chart', ['compare'], 0.4, { sub: 'Each segment on one scale', timed: true }),
   W('period_compare', 'Two periods side by side', 'chart', ['compare', 'analysis'], 0.4, { sub: 'Success rate over settled payments, like for like' }),
   W('period_trend', 'Over time, side by side', 'chart', ['compare'], 0.4, { sub: 'Both periods on one scale, from the start of each' }),
+  W('segment_drivers', 'What explains the gap', 'analysis', ['compare', 'analysis'], 0.4, { sub: 'Each value’s share of the gap; they add up to it', timed: true }),
   W('period_drivers', 'Where the change comes from', 'analysis', ['compare', 'analysis'], 0.4, { sub: 'Each value’s share of the difference; they add up to it' }),
   W('latency_trend', 'Auth latency by gateway', 'chart', ['gateway', 'latency'], 0.4, { sub: 'Average authorisation time, one scale', timed: true }),
   W('recovery_trend', 'Recovery check', 'chart', ['failures', 'action'], 0.4, { sub: 'The affected segment against everything else', timed: true }),
@@ -113,6 +114,8 @@ export const SUBSUMES: Record<string, string[]> = {
   revenue_breakdown: ['method_mix'],
   // The failed-payments table's filters already count each error code.
   failed_tx: ['error_codes'],
+  // The gap's drivers split both sides by method, region and error code: the mix of both together says less.
+  segment_drivers: ['method_mix', 'region_breakdown', 'error_codes'],
 };
 
 /**

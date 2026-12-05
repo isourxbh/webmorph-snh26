@@ -119,15 +119,16 @@ describe('rankings asked with a quality or a comparative', () => {
     ['which payment gateway is the most successful', 'gateway', ['Kestrel', 'Nimbus', 'Aurora'], { by: 'success' }],
     ['which is most consistent merchant, saffron kitchen or lumen books?', 'merchant', ['Saffron Kitchen', 'Lumen Books'], { by: 'success' }],
     ['which is more reliable gateway , kestrel or aurora?', 'gateway', ['Kestrel', 'Aurora'], { by: 'success' }],
-    ['is upi faster than card', 'method', ['UPI', 'Card'], { by: 'latency', low: true }],
+    ['is upi faster than card', 'method', ['UPI', 'Card'], { by: 'latency', low: true }, true],
     ['which earns more, saffron kitchen or lumen books', 'merchant', ['Saffron Kitchen', 'Lumen Books'], { by: 'revenue' }],
     ['kestrel or aurora, which fails more', 'gateway', ['Kestrel', 'Aurora'], { by: 'failures' }],
-  ])('“%s” → %s %o', (q, dim, values, rank) => {
+  ] as [string, string, string[], object, boolean?][])('“%s” → %s %o', (q, dim, values, rank, yesNo) => {
     const r = applied(converse(q, HOME, undefined, NOW));
     expect(r.intent).toBe('compare');
     expect(r.confidence).toBeGreaterThanOrEqual(0.62);
     expect(r.entities.compare).toEqual({ dim, values, rank });
-    expect(r.entities.question).toEqual({ kind: 'rank', dim, rank });
+    // Asked as "is X …er than Y?": answered yes or no about X.
+    expect(r.entities.question).toEqual({ kind: 'rank', dim, rank, ...(yesNo ? { yesNo } : {}) });
   });
 
   it('the outcome a ranking is by is its measure, not a filter', () => {

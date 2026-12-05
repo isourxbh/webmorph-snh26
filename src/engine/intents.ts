@@ -177,5 +177,11 @@ export const PERIOD_STAGES: IntentDef['stages'] = [
   { id: 'drivers', label: 'What changed', hint: 'Where the difference comes from', widgets: ['period_drivers'] },
 ];
 
+/** Compare, when it sets one pair against each other (two named values, or the best and the worst): what explains their gap. */
+export const PAIR_STAGES: IntentDef['stages'] = [
+  { id: 'compare', label: 'Comparison', hint: 'Head-to-head metrics', widgets: ['comparison', 'compare_trend'] },
+  { id: 'drivers', label: 'Drivers', hint: 'What explains the gap', widgets: ['segment_drivers'] },
+];
+
 /** The ten predefined tasks (the custom workspace is assembled on demand, never offered as a choice). */
 export const INTENT_LIST = Object.values(INTENTS).filter((d) => d.id !== 'custom_view');

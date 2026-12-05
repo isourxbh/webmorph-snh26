@@ -178,17 +178,21 @@ export interface Driver {
   effect: number;
 }
 
+/** Two sets of payments side by side: two periods, or two segments of one period ("Kestrel vs Aurora"). */
+export interface Sides { a: { tx: Transaction[]; s: Summary }; b: { tx: Transaction[]; s: Summary } }
+
 /**
  * Where the change comes from, split by one dimension. A value's effect is its failures' share of all settled
- * payments in one period minus the same in the other (sign flipped, so it reads as success-rate points); summed
- * over the values, that is exactly the change in the success rate.
+ * payments in one side minus the same in the other (sign flipped, so it reads as success-rate points); summed
+ * over the values, that is exactly the difference in the success rate. Split by error code, only failures carry a
+ * code, so a row's `settled` is its failed payments.
  */
-export function periodDrivers(c: PeriodComparison, dim: CompareDim): Driver[] {
+export function periodDrivers(c: Sides, dim: CompareDim | 'errorCode'): Driver[] {
   const count = (tx: Transaction[]) => {
     const m = new Map<string, { failed: number; settled: number }>();
     for (const t of tx) {
-      if (!hasOutcome(t)) continue;
-      const k = String(t[dim]);
+      if (!hasOutcome(t) || (dim === 'errorCode' && t.status !== 'failed')) continue;
+      const k = dim === 'errorCode' ? t.errorCode ?? 'Unknown' : String(t[dim]);
       const v = m.get(k) ?? { failed: 0, settled: 0 };
       v.settled++;
       if (t.status === 'failed') v.failed++;

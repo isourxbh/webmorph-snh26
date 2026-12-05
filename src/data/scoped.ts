@@ -1,4 +1,5 @@
 import type { Database, Dispute, Refund, Settlement, Transaction } from './types';
+import { rankRows, type Rank } from './measures';
 import { applyScope, filterWords, groupBy, inAmount, maxLabel, minLabel, summarize, type Scope, type Summary } from './query';
 
 /**
@@ -147,4 +148,25 @@ export function compareSegments(db: Database, scope: Scope, cmp: { dim: CompareD
   }
   const kept = scopeLabel({ ...scope, [lifted]: undefined }, { empty: '' });
   return { rows, ranked, leader, runner, gap, kept, lifted };
+}
+
+/**
+ * The two values a comparison sets against each other, when it is one pair: two named values ("is Kestrel healthier
+ * than Aurora?", the first named first), or both ends of a ranking ("the worst and the best merchants").
+ */
+export function segmentPair(db: Database, scope: Scope, cmp?: { dim: CompareDim; values: string[]; focus?: string; rank?: Rank }): [string, string] | undefined {
+  if (!cmp) return undefined;
+  if (cmp.rank?.ends) {
+    const { ranked } = rankRows(compareSegments(db, scope, cmp).rows, cmp.rank);
+    return ranked.length >= 2 ? [ranked[0].v, ranked[ranked.length - 1].v] : undefined;
+  }
+  return cmp.values.length === 2 && !cmp.focus ? [cmp.values[0], cmp.values[1]] : undefined;
+}
+
+/** Each value's own payments in the comparison's scope (its dimension's filter lifted, every other kept). */
+export function segmentSides(db: Database, scope: Scope, dim: CompareDim, pair: [string, string]) {
+  const base = applyScope(db.transactions, { ...scope, [DIM_SCOPE[dim]]: undefined }, { ignoreStatus: true });
+  const [a, b] = pair.map((v) => { const tx = base.filter((t) => String(t[dim]) === v); return { label: v, tx, s: summarize(tx) }; });
+  const diff = a.s.successRate === null || b.s.successRate === null ? null : (a.s.successRate - b.s.successRate) * 100;
+  return { a, b, diff };
 }

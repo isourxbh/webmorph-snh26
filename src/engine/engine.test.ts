@@ -290,7 +290,7 @@ describe('layout planner', () => {
   });
 
   it('pairs compact charts side by side instead of stacking full-width rows', () => {
-    const drivers = plan('compare UPI vs card success rate').stages.find((s) => s.id === 'drivers')!;
+    const drivers = plan('compare UPI vs card vs wallet success rate').stages.find((s) => s.id === 'drivers')!;
     expect(drivers.widgets.map((w) => [w.id, !!w.half])).toEqual([['region_breakdown', true], ['error_codes', true]]);
     const breakdown = plan('show revenue trends for last week').stages.find((s) => s.id === 'breakdown')!;
     expect(breakdown.widgets.filter((w) => w.half).map((w) => w.id)).toEqual(['revenue_breakdown', 'region_breakdown']);
@@ -300,7 +300,7 @@ describe('layout planner', () => {
   it('leaves out widgets that would only repeat the view', () => {
     const where = (p: ReturnType<typeof plan>, id: string) => [...p.stages.flatMap((s) => s.widgets), ...p.supporting].some((w) => w.id === id);
     // Comparing methods: the comparison already shows every method, so no method mix in Drivers.
-    const methods = plan('compare UPI vs card success rate');
+    const methods = plan('compare UPI vs card vs wallet success rate');
     expect(where(methods, 'method_mix')).toBe(false);
     expect(methods.tray.find((w) => w.id === 'method_mix')?.hiddenWhy).toMatch(/already shows every method/);
     // One merchant ranked against all: its table is the ranking, so no Top merchants beside it.

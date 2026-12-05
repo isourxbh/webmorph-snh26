@@ -10,7 +10,8 @@ import { INTENT_LIST, type IntentId } from './engine/intents';
 import { MERCHANTS, generateDatabase } from './data/generate';
 import { applyScope, type Scope } from './data/query';
 import { MEASURES, rankRows } from './data/measures';
-import { compareSegments, isOpenDispute, scopedDisputes, scopedRefunds } from './data/scoped';
+import { compareSegments, isOpenDispute, scopedDisputes, scopedRefunds, segmentPair, segmentSides } from './data/scoped';
+import { periodDrivers } from './data/periods';
 import { WIDGETS, type WidgetProps } from './widgets/registry';
 
 /**
@@ -300,5 +301,64 @@ describe('both ends of a ranking, and the answer said once', () => {
     const html = render('answer', v, scope);
     expect(html).not.toContain('answer-line');
     expect(text(html)).not.toMatch(/ : /);
+  });
+});
+
+describe('one value against another: “is Kestrel healthier than Aurora?”', () => {
+  const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').replace(/ ([,;.])/g, '$1').trim();
+  const ask = (q: string) => { const r = applied(converse(q, HOME, undefined, NOW)); const v: View = { intent: r.intent, entities: r.entities, query: q }; return { v, p: plan(v) }; };
+  const margin = (a: { successRate: number | null; settled: number }, b: typeof a) =>
+    1.96 * Math.sqrt((a.successRate! * (1 - a.successRate!)) / a.settled + (b.successRate! * (1 - b.successRate!)) / b.settled) * 100;
+
+  it.each(['Is the Kestrel gateway healthier than aurora?', 'Is the Kestrel gateway healthier than nimbus?', 'is aurora worse than kestrel', 'is nimbus more reliable than aurora'])(
+    '“%s” is answered yes, no or not clearly about the first one named', (q) => {
+      const { v, p } = ask(q);
+      expect(v.entities.question).toMatchObject({ kind: 'rank', yesNo: true });
+      const [x, y] = compareSegments(db, p.scope, v.entities.compare!).rows;
+      const f = MEASURES.success.format;
+      const level = f(x.s.successRate!) === f(y.s.successRate!);
+      const pts = Math.abs(x.s.successRate! - y.s.successRate!) * 100;
+      const real = !level && pts > margin(x.s, y.s);
+      const asked = !level && (x.s.successRate! > y.s.successRate!) === !(v.entities.question as { rank: { low?: boolean } }).rank.low;
+      const answer = text(render('answer', v, p.scope));
+      expect(answer.startsWith(!real ? 'Not clearly.' : asked ? 'Yes.' : 'No.'), answer).toBe(true);
+      expect(answer).toContain(level ? `${x.v} and ${y.v} are level on success rate` : `${x.v} has a ${x.s.successRate! > y.s.successRate! ? 'higher' : 'lower'} success rate than ${y.v} in the last 7 days, ${f(x.s.successRate!)} vs ${f(y.s.successRate!)}`);
+      expect(answer).toMatch(real ? /A real gap of \d+\.\d pts/ : /within normal variation|Within normal variation/i);
+      // Never "X and Y have the highest" for two values.
+      expect(answer).not.toMatch(/the highest|the lowest/);
+    });
+
+  it('“which is more reliable, X or Y?” names the one that is, with no yes or no', () => {
+    const { v, p } = ask('which is more reliable, kestrel or aurora?');
+    const rows = compareSegments(db, p.scope, v.entities.compare!).rows;
+    const [hi, lo] = [...rows].sort((a, b) => b.s.successRate! - a.s.successRate!);
+    const answer = text(render('answer', v, p.scope));
+    expect(answer).toMatch(new RegExp(`^${hi.v} has a higher success rate than ${lo.v}`));
+  });
+
+  it('other measures read as a comparison too: faster, more revenue', () => {
+    const fast = ask('is UPI faster than card?');
+    const [u, c] = compareSegments(db, fast.p.scope, fast.v.entities.compare!).rows;
+    expect(text(render('answer', fast.v, fast.p.scope))).toBe(`${u.s.avgLatency < c.s.avgLatency ? 'Yes' : 'No'}. UPI is ${u.s.avgLatency < c.s.avgLatency ? 'faster' : 'slower'} on average than Card in the last 7 days, ${Math.round(u.s.avgLatency)} ms vs ${Math.round(c.s.avgLatency)} ms`);
+  });
+
+  it('one pair is explained by its own gap: every split of the two sides adds up to it', () => {
+    for (const q of ['Is the Kestrel gateway healthier than aurora?', 'compare the worst and the best merchants', 'compare UPI vs card']) {
+      const { v, p } = ask(q);
+      const drivers = p.stages.find((s) => s.id === 'drivers')!;
+      expect(drivers.widgets.map((w) => w.id), q).toEqual(['segment_drivers']);
+      // The mix of both sides together explains nothing about the gap between them.
+      expect([...p.stages.flatMap((s) => s.widgets), ...p.supporting].map((w) => w.id).filter((id) => ['method_mix', 'region_breakdown', 'error_codes'].includes(id)), q).toEqual([]);
+      const pair = segmentPair(db, p.scope, v.entities.compare)!;
+      const c = segmentSides(db, p.scope, v.entities.compare!.dim, pair);
+      for (const d of ['method', 'bank', 'region', 'errorCode'] as const) {
+        if (d === v.entities.compare!.dim) continue;
+        expect(periodDrivers(c, d).reduce((a, r) => a + r.effect, 0), `${q} by ${d}`).toBeCloseTo(c.diff!, 6);
+      }
+      const html = text(render('segment_drivers', v, p.scope));
+      expect(html).toMatch(new RegExp(`(of the|leaving a gap of) [+−]\\d+\\.\\d pts( gap)? in success rate between ${pair[0]} and ${pair[1]}`));
+    }
+    // Three or more values keep the usual drivers.
+    expect(ask('compare UPI vs card vs wallet').p.stages.find((s) => s.id === 'drivers')!.widgets.map((w) => w.id)).not.toContain('segment_drivers');
   });
 });

@@ -1,9 +1,8 @@
 import { useMemo } from 'react';
 import { applyScope, dateOf, inr, plural, rateText, series, summarize, timeOf, type Scope } from '../data/query';
-import { compareSegments, isOpenDispute, refundScopeLabel, scopedDisputes, scopedRefunds, scopedSettlements, suspiciousCustomers, type CompareDim } from '../data/scoped';
+import { isOpenDispute, segmentPair, refundScopeLabel, scopedDisputes, scopedRefunds, scopedSettlements, suspiciousCustomers, type CompareDim } from '../data/scoped';
 import { incidentStatus, inSegment } from '../data/incident';
 import { METHODS } from '../data/generate';
-import { rankRows } from '../data/measures';
 import { inPeriod } from '../data/periods';
 import type { Database, Transaction } from '../data/types';
 import { BrandName } from '../components/Icons';
@@ -43,11 +42,7 @@ export const compareTrend: W = ({ db, scope, entities }) => {
   const field = entities.compare ?? { dim: 'method' as CompareDim, values: METHODS as string[] };
   const base = useMemo<Scope>(() => ({ ...scope, [KEY[field.dim]]: undefined }), [scope, field.dim]);
   // "The best and the worst": just those two, so the gap between them reads over time.
-  const ends = useMemo(() => {
-    if (!field.rank?.ends) return undefined;
-    const { ranked } = rankRows(compareSegments(db, scope, field).rows, field.rank);
-    return ranked.length > 2 ? [ranked[0].v, ranked[ranked.length - 1].v] : undefined;
-  }, [db, scope, field]);
+  const ends = useMemo(() => (field.rank?.ends ? segmentPair(db, scope, field) : undefined), [db, scope, field]);
   const cmp = ends ? { ...field, values: ends } : field;
   if (entities.compareIssue) return <Empty>Shows once two segments are picked.</Empty>;
   const rows = cmp.values.map((v) => {
