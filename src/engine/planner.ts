@@ -247,7 +247,8 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
   const cmp = intent === 'compare' && !entities.compareIssue ? entities.compare : undefined;
   const onePair = !!cmp && (cmp.rank?.ends || (cmp.values.length === 2 && !cmp.focus));
   const def = pair ? { ...INTENTS[intent], verb: 'Comparing periods', stages: PERIOD_STAGES.map((st) => ({ ...st, widgets: st.widgets.filter((w) => w !== 'period_trend' || pair[0].unit === pair[1].unit) })) }
-    : onePair ? { ...INTENTS[intent], stages: PAIR_STAGES } : INTENTS[intent];
+    // Its drivers split a success-rate gap: a pair set against each other on volume or latency has no such step.
+    : onePair ? { ...INTENTS[intent], stages: (cmp!.rank?.by ?? 'success') === 'success' ? PAIR_STAGES : PAIR_STAGES.slice(0, 1) } : INTENTS[intent];
   const mode: LayoutPlan['mode'] = intent === 'custom_view' ? 'custom' : def.stages.length ? 'workflow' : 'dashboard';
   const stepView = mode === 'workflow' && (ctx.device === 'mobile' || (ctx.stepView ?? 'step') === 'step');
   const urgency: Urgency = ctx.urgencyOverride ?? entities.urgency;
@@ -259,10 +260,12 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
   // A comparison that ranks by a measure is named by it: "Merchants by net revenue · Highest first".
   const rank = intent === 'compare' && !entities.compareIssue && !entities.periods ? entities.compare?.rank : undefined;
   const ranking = rank && { title: `${entities.compare!.dim[0].toUpperCase()}${entities.compare!.dim.slice(1)}s by ${MEASURES[rank.by].label}`, sub: rank.low ? 'Lowest first' : 'Highest first' };
+  // Its trend follows the same measure ("Payment volume over time").
+  const trendTitle = rank && rank.by !== 'success' && { title: `${MEASURES[rank.by].label[0].toUpperCase()}${MEASURES[rank.by].label.slice(1)} over time` };
   const make = (id: string, primary: boolean, alone: boolean): PlannedWidget => {
     const m = META[id];
     const s = scoreWidget(id, intent, entities, ctx, learned, urgency);
-    return { id, title: m.title, kind: m.kind, span: spanFor(m.kind, id, primary, cols, alone), variant: variantFor(m.kind, ctx), primary, ...s, ...(id === 'comparison' && ranking ? ranking : {}) };
+    return { id, title: m.title, kind: m.kind, span: spanFor(m.kind, id, primary, cols, alone), variant: variantFor(m.kind, ctx), primary, ...s, ...(id === 'comparison' && ranking ? ranking : {}), ...(id === 'compare_trend' && trendTitle ? trendTitle : {}) };
   };
 
   const early = scope.timeLabel === 'Last 24h' && now - startOfDay(now) < 6 * 3_600_000 ? ' (before 6 AM “today” includes last night)' : '';

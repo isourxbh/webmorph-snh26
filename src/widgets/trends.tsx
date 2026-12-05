@@ -7,6 +7,7 @@ import { inPeriod } from '../data/periods';
 import type { Database, Transaction } from '../data/types';
 import { BrandName } from '../components/Icons';
 import { DataTable, Empty, LineChart, TrendRows, VerticalBarChart, type ColumnItem } from './primitives';
+import { MEASURES, type MeasureKey } from '../data/measures';
 import { BEST } from './operations';
 import { DAY, LATENCY_SLO, seriesOf, smoothRate, useRootCause, type W } from './shared';
 
@@ -37,7 +38,15 @@ const timeOnly = (s: Scope): Scope => ({ from: s.from, to: s.to, timeLabel: s.ti
 const FIELD: Record<CompareDim, keyof Transaction> = { method: 'method', merchant: 'merchant', gateway: 'gateway', region: 'region', bank: 'bank' };
 const KEY: Record<CompareDim, keyof Scope> = { method: 'methods', merchant: 'merchants', gateway: 'gateways', region: 'regions', bank: 'banks' };
 
-/** Comparison: is the gap steady, or one bad hour? Success per segment over time, one scale. */
+type Bucket = ReturnType<typeof series>[number];
+/** Each measure per time bucket. Rates and averages carry over empty buckets; sums are zero there. */
+const PER_BUCKET: Record<MeasureKey, (s: Bucket[]) => number[]> = {
+  success: (s) => carry(smoothRate(s), s.map((x) => x.settled > 0)),
+  latency: (s) => carry(s.map((x) => x.avgLatency), s.map((x) => x.count > 0)),
+  volume: (s) => s.map((x) => x.volume), revenue: (s) => s.map((x) => x.revenue), payments: (s) => s.map((x) => x.count), failures: (s) => s.map((x) => x.failed),
+};
+
+/** Comparison: is the gap steady, or one bad hour? The measure asked about (success rate unless another was) per segment over time, one scale. */
 export const compareTrend: W = ({ db, scope, entities }) => {
   const field = entities.compare ?? { dim: 'method' as CompareDim, values: METHODS as string[] };
   const base = useMemo<Scope>(() => ({ ...scope, [KEY[field.dim]]: undefined }), [scope, field.dim]);
@@ -45,28 +54,36 @@ export const compareTrend: W = ({ db, scope, entities }) => {
   const ends = useMemo(() => (field.rank?.ends ? segmentPair(db, scope, field) : undefined), [db, scope, field]);
   const cmp = ends ? { ...field, values: ends } : field;
   if (entities.compareIssue) return <Empty>Shows once two segments are picked.</Empty>;
+  const by: MeasureKey = cmp.rank?.by ?? 'success';
+  const m = MEASURES[by];
   const rows = cmp.values.map((v) => {
     const b = bucketsWhere(db, base, (t) => t[FIELD[cmp.dim]] === v);
-    return { v, b, rate: carry(smoothRate(b.s), b.s.map((x) => x.settled > 0)) };
+    return { v, b, rate: PER_BUCKET[by](b.s) };
   }).filter((r) => r.b.s.some((x) => x.count));
   if (!rows.length) return <Empty>No payments to compare in this window.</Empty>;
   const { labels, hourly, tips } = rows[0].b;
-  const lo = Math.min(0.8, ...rows.flatMap((r) => r.rate)) - 0.02;
-  // Buckets where every segment had payments: who was ahead in each.
-  const both = labels.map((_, i) => rows.every((r) => r.b.s[i].settled > 0));
-  const ahead = (k: number) => both.filter((ok, i) => ok && rows.every((r, j) => j === k || r.rate[i] < rows[k].rate[i])).length;
+  const rate = by === 'success';
+  const lo = rate ? Math.min(0.8, ...rows.flatMap((r) => r.rate)) - 0.02 : 0;
+  const hi = rate ? 1 : Math.max(...rows.flatMap((r) => r.rate)) * 1.1 || 1;
+  // Buckets where every segment has a reading (a rate needs settled payments, an average any payment; a sum is
+  // read even at zero): who was ahead in each, by the measure's own good direction.
+  const both = labels.map((_, i) => rows.every((r) => (rate || by === 'failures' ? r.b.s[i].settled > 0 : by === 'latency' ? r.b.s[i].count > 0 : true)));
+  const better = (a: number, b: number) => (m.good === 'high' ? a > b : a < b);
+  const ahead = (k: number) => both.filter((ok, i) => ok && rows.every((r, j) => j === k || better(rows[k].rate[i], r.rate[i]))).length;
   const n = both.filter(Boolean).length, unit = hourly ? 'hours' : 'days';
   // A whole field (ten merchants) would be ten lines: yours and the four busiest, still ranked against all of them.
   const vol = (r: (typeof rows)[0]) => r.b.s.reduce((a, x) => a + x.count, 0);
   const shown = rows.length <= 5 ? rows : [...rows.filter((r) => r.v === cmp.focus), ...rows.filter((r) => r.v !== cmp.focus).sort((a, b) => vol(b) - vol(a))].slice(0, 5);
   return (
-    <TrendRows domain={[lo, 1]} ticks={tips} format={(v) => rateText(v)} axis={[labels[0], `${Math.round(lo * 100)}–100 %`, labels[labels.length - 1]]} rows={shown.map((r) => {
+    <TrendRows domain={[lo, hi]} ticks={tips} format={m.format} axis={[labels[0], rate ? `${Math.round(lo * 100)}–100 %` : `0–${m.format(hi)}`, labels[labels.length - 1]]} rows={shown.map((r) => {
       const k = rows.indexOf(r);
-      const low = argMin(r.rate);
+      // A rate is read at its low; anything else at its peak (the busiest hour, the slowest one).
+      const at = rate ? argMin(r.rate) : argMax(r.rate);
+      const word = rate ? 'low' : 'peak';
       return {
         key: r.v, name: <strong><BrandName name={r.v} size={18} /></strong>, values: r.rate,
-        label: `${r.v}: success rate ${inPeriod(scope.timeLabel) || 'over the period'}, lowest ${rateText(r.rate[low])} at ${labels[low]}`,
-        value: `low ${rateText(r.rate[low])}`, sub: `ahead in ${ahead(k)} of ${n} ${unit}`,
+        label: `${r.v}: ${m.label} ${inPeriod(scope.timeLabel) || 'over the period'}, ${rate ? 'lowest' : 'highest'} ${m.format(r.rate[at])} at ${labels[at]}`,
+        value: `${word} ${m.format(r.rate[at])}`, sub: `ahead in ${ahead(k)} of ${n} ${unit}`,
       };
     })} />
   );

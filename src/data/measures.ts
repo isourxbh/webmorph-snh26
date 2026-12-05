@@ -6,7 +6,7 @@ import type { Question } from '../engine/entities';
  * failed payments, "fastest" by average latency, "busiest" by payments. Every value comes from the same summary
  * (`summarize`) the rest of the console shows.
  */
-export type MeasureKey = 'revenue' | 'payments' | 'success' | 'failures' | 'latency';
+export type MeasureKey = 'revenue' | 'volume' | 'payments' | 'success' | 'failures' | 'latency';
 
 /**
  * A ranking: by what, which end first (`low`: the lowest value leads), how many were asked for, and whether both
@@ -28,10 +28,12 @@ interface Measure {
 
 export const MEASURES: Record<MeasureKey, Measure> = {
   revenue: { label: 'net revenue', value: (s) => (s.count ? s.revenue : null), format: inr, good: 'high', words: ['the highest', 'the lowest'] },
+  // Payment volume: the value of every payment, whatever its outcome (the console's "Payment volume").
+  volume: { label: 'payment volume', value: (s) => (s.count ? s.volume : null), format: inr, good: 'high', words: ['the highest', 'the lowest'] },
   payments: { label: 'payments', value: (s) => (s.count ? s.count : null), format: (n) => n.toLocaleString('en-IN'), good: 'high', words: ['the most', 'the fewest'] },
   success: { label: 'success rate', value: (s) => s.successRate, format: (n) => rateText(n), good: 'high', words: ['the highest', 'the lowest'] },
   failures: { label: 'failed payments', value: (s) => (s.settled ? s.failed : null), format: (n) => n.toLocaleString('en-IN'), good: 'low', words: ['the most', 'the fewest'] },
-  latency: { label: 'average latency', value: (s) => (s.count ? s.avgLatency : null), format: (n) => `${Math.round(n)} ms`, good: 'low', words: ['the slowest', 'the fastest'] },
+  latency: { label: 'average latency', value: (s) => (s.count ? s.avgLatency : null), format: (n) => `${Math.round(n).toLocaleString('en-IN')} ms`, good: 'low', words: ['the slowest', 'the fastest'] },
 };
 
 /** Rows in the order the ranking asks for; rows with nothing to rank on come last, unranked. */

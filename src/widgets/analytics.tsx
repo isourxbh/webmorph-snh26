@@ -392,7 +392,7 @@ function RankAnswer({ db, scope, q, cmp }: { db: Parameters<W>[0]['db']; scope: 
 
 /** One value against another, as a verb phrase: "has a higher success rate than", "is faster on average than". */
 const MORE: Record<MeasureKey, [higher: string, lower: string]> = {
-  revenue: ['has more net revenue than', 'has less net revenue than'], payments: ['has more payments than', 'has fewer payments than'],
+  revenue: ['has more net revenue than', 'has less net revenue than'], volume: ['has more payment volume than', 'has less payment volume than'], payments: ['has more payments than', 'has fewer payments than'],
   success: ['has a higher success rate than', 'has a lower success rate than'], failures: ['has more failed payments than', 'has fewer failed payments than'],
   latency: ['is slower on average than', 'is faster on average than'],
 };
@@ -405,7 +405,8 @@ const MORE: Record<MeasureKey, [higher: string, lower: string]> = {
 function PairAnswer({ rows, q, when }: { rows: { v: string; s: Summary }[]; q: Extract<Question, { kind: 'rank' }>; when: string }) {
   const m = MEASURES[q.rank.by];
   const { ranked } = rankRows(rows, q.rank);
-  const x = q.yesNo ? rows[0] : ranked[0] ?? rows[0], y = rows.find((r) => r !== x)!;
+  // Ranked rows are copies: the other one is found by its name.
+  const x = q.yesNo ? rows[0] : ranked[0] ?? rows[0], y = rows.find((r) => r.v !== x.v)!;
   const xv = m.value(x.s), yv = m.value(y.s);
   if (xv === null || yv === null) {
     const none = [x, y].filter((r) => m.value(r.s) === null).map((r) => r.v);

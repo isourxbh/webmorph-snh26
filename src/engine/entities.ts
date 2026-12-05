@@ -736,6 +736,7 @@ const MEASURE_WORDS: [RegExp, MeasureKey][] = [
   [/\b(fail(?!over)\w*|declin\w*|errors?|unsuccessful)\b/, 'failures'],
   [/\b(success(?:ful)?(?: rates?)?|approval(?: rates?)?|conversion|reliab\w*|consisten\w*|stab(?:le|ility)|dependab\w*|trust\w*|uptime|perform\w*|health\w*)\b/, 'success'],
   [/\b(latency|speed|response times?|fast\w*|slow\w*|quick\w*)\b/, 'latency'],
+  [/\b(volumes?|gtv|tpv)\b/, 'volume'],
   [/\b(revenue|sales|sell\w*|gmv|earn\w*|income|money|turnover|profit\w*|lucrative)\b/, 'revenue'],
   [/\b(?:(?:most|fewest|least|more|less|number of|count of|by)\s+(?:payments?|transactions?|txns?|orders?)|busiest|busier|quietest|quieter|traffic|popular\w*|active|used)\b/, 'payments'],
 ];

@@ -8,7 +8,7 @@ import { DEFAULT_CONTEXT } from './engine/context';
 import { emptyLearned, learnCorrection, type Learned } from './engine/adaptation';
 import { INTENT_LIST, type IntentId } from './engine/intents';
 import { MERCHANTS, generateDatabase } from './data/generate';
-import { applyScope, type Scope } from './data/query';
+import { applyScope, inr, type Scope } from './data/query';
 import { MEASURES, rankRows } from './data/measures';
 import { compareSegments, isOpenDispute, scopedDisputes, scopedRefunds, segmentPair, segmentSides } from './data/scoped';
 import { periodDrivers } from './data/periods';
@@ -340,6 +340,29 @@ describe('one value against another: “is Kestrel healthier than Aurora?”', (
     const fast = ask('is UPI faster than card?');
     const [u, c] = compareSegments(db, fast.p.scope, fast.v.entities.compare!).rows;
     expect(text(render('answer', fast.v, fast.p.scope))).toBe(`${u.s.avgLatency < c.s.avgLatency ? 'Yes' : 'No'}. UPI is ${u.s.avgLatency < c.s.avgLatency ? 'faster' : 'slower'} on average than Card in the last 7 days, ${Math.round(u.s.avgLatency)} ms vs ${Math.round(c.s.avgLatency)} ms`);
+  });
+
+  it('“…in terms of volume?” answers on payment volume, with its own trend and no success-rate drivers', () => {
+    for (const [q, other] of [['is kestrel better than nimbus in terms of volume?', 'Nimbus'], ['is kestrel better than aurora in terms of volume?', 'Aurora']] as const) {
+      const { v, p } = ask(q);
+      expect(v.entities.question).toMatchObject({ kind: 'rank', yesNo: true, rank: { by: 'volume' } });
+      const [k, o] = compareSegments(db, p.scope, v.entities.compare!).rows;
+      const more = k.s.volume > o.s.volume;
+      expect(text(render('answer', v, p.scope))).toBe(`${more ? 'Yes' : 'No'}. Kestrel has ${more ? 'more' : 'less'} payment volume than ${other} in the last 7 days, ${inr(k.s.volume)} vs ${inr(o.s.volume)}`);
+      const ws = p.stages.map((st) => st.widgets.map((w) => [w.id, w.title]));
+      expect(ws).toEqual([[['answer', 'Answer'], ['comparison', 'Gateways by payment volume'], ['compare_trend', 'Payment volume over time']]]);
+      const trend = text(render('compare_trend', v, p.scope));
+      expect(trend).toMatch(/Kestrel peak ₹[\d.]+ L ahead in \d of 7 days/);
+      expect(trend).not.toMatch(/%/);
+    }
+  });
+
+  it('“which has more X, A or B?” names the leader and the other one, also when the first named leads', () => {
+    const { v, p } = ask('which has more volume, upi or card?');
+    const rows = compareSegments(db, p.scope, v.entities.compare!).rows;
+    const [hi, lo] = [...rows].sort((a, b) => b.s.volume - a.s.volume);
+    expect(hi.v).toBe('UPI');
+    expect(text(render('answer', v, p.scope))).toBe(`UPI has more payment volume than Card in the last 7 days, ${inr(hi.s.volume)} vs ${inr(lo.s.volume)}`);
   });
 
   it('one pair is explained by its own gap: every split of the two sides adds up to it', () => {
