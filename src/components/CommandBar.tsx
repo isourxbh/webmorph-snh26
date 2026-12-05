@@ -25,7 +25,7 @@ interface SpeechRecognitionLike { lang: string; interimResults: boolean; onresul
 /**
  * The command bar, inline in the header. Its helper panel (live preview while typing, recent commands and
  * examples when empty) opens on focus and collapses once a task is applied. Fully keyboard operable as a
- * combobox: ↑ / ↓ pick an option, Enter runs it, Escape closes the panel.
+ * combobox: ↑ / ↓ pick an option, Enter runs it, Tab puts it in the box to edit, Escape closes the panel.
  */
 /** What Enter does with the text as typed: ask, show the options, let you pick the task, or morph the page. */
 export function enterHint(turn: Turn | null | undefined, dropped: string[], liveMorph: boolean): string {
@@ -158,6 +158,13 @@ export function CommandBar({ learned, view, currentKey, sync, onSubmit, onLiveAp
       e.preventDefault();
       setOpen(false);
       setActive(-1);
+    } else if (e.key === 'Tab' && !e.shiftKey && open && active >= 0 && options[active]) {
+      // Tab copies the picked command into the box to edit, without running it (live morph waits for an edit too).
+      e.preventDefault();
+      const t = options[active].t;
+      applied.current = t.trim();
+      setText(t);
+      setActive(-1);
     } else if (e.key === 'Tab') setOpen(false);
   };
   const expanded = open && (!!text.trim() || options.length > 0);
@@ -238,7 +245,7 @@ export function CommandBar({ learned, view, currentKey, sync, onSubmit, onLiveAp
                   </div>
                 ) : null;
               })}
-              <div className="suggest-foot muted small"><span>↑ ↓ to pick · Enter to run · Esc to close</span><span>{INTENT_LIST.length} tasks + custom workspaces from any mix of topics · typo-tolerant</span></div>
+              <div className="suggest-foot muted small"><span>↑ ↓ to pick · Tab to edit · Enter to run · Esc to close</span><span>{INTENT_LIST.length} tasks + custom workspaces from any mix of topics · typo-tolerant</span></div>
             </>
           )}
         </div>
