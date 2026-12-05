@@ -143,7 +143,7 @@ code, .mono { font-family: var(--mono); font-size: 0.86em; }
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .self-start { align-self: flex-start; }
 .icon { flex: none; display: inline-block; vertical-align: -3px; }
-.inline-icon { margin-left: 5px; vertical-align: -2px; }
+.inline-icon { margin-left: 7px; vertical-align: -2px; }
 * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 
 .tone-good { color: var(--good); } .tone-bad { color: var(--bad); } .tone-warn { color: var(--warn); }
@@ -911,6 +911,7 @@ tr.clickable:hover .row-open { text-decoration: underline; text-decoration-color
 .linkish.strong { font-weight: 600; color: var(--ink); text-decoration-color: transparent; }
 .linkish.strong:hover { text-decoration-color: var(--ink); }
 .record-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.record-facts > .wide { grid-column: 1 / -1; }
 .record-amount { font-size: 22px; font-weight: 650; letter-spacing: -0.02em; color: var(--ink); }
 .rel-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .rel-item { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid transparent; background: none; color: var(--ink-2); cursor: pointer; text-align: left; }

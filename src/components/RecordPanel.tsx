@@ -15,8 +15,9 @@ import { Drawer } from './Panels';
 const DAY = 86_400_000;
 const when = (ts: number) => `${dateOf(ts)}, ${timeOf(ts)}`;
 
-function Facts({ items }: { items: [string, ReactNode][] }) {
-  return <dl className="facts record-facts">{items.filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>;
+/** Label / value pairs, two to a row; a `wide` one (a code with its description) takes the whole row so it reads on one line. */
+function Facts({ items }: { items: [string, ReactNode, 'wide'?][] }) {
+  return <dl className="facts record-facts">{items.filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v, wide]) => <div key={k} className={wide}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>;
 }
 
 interface Step { ts: number; title: string; detail?: string }
@@ -159,7 +160,7 @@ export function PaymentView({ db, t, open, goIntent }: { db: Database; t: Transa
       </div>
       <Facts items={[['Time', when(t.ts)], ['Merchant', <BrandName name={t.merchant} />], ['Method', <BrandName name={t.method} />], ['Gateway', <BrandName name={t.gateway} />],
         ['Bank', t.bank], ['Region', t.region], ['Customer', <>{t.customerId}{decision ? <> · <StatusPill s={decision} /></> : null}</>], ['Risk score', <span className="num">{t.riskScore}</span>],
-        ['Error', t.errorCode ? <><code>{t.errorCode}</code> <span className="muted small">{ERROR_CODES[t.errorCode]}</span></> : undefined]]} />
+        ['Error', t.errorCode ? <><code>{t.errorCode}</code> <span className="muted small">{ERROR_CODES[t.errorCode]}</span></> : undefined, 'wide']]} />
       <h3>Timeline</h3>
       <Timeline steps={steps} />
       <h3>Related</h3>

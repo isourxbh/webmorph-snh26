@@ -252,3 +252,13 @@ describe('a refund window says how far back, and the queue follows it', () => {
     expect([next.result.intent, next.result.entities.mentions.map((m) => m.label)]).toEqual(['process_refunds', ['Older than 5 days', 'Pending']]);
   });
 });
+
+describe('a failed payment’s error reads on one line', () => {
+  it('the error code and its description take the whole row of the facts', () => {
+    const t = db.transactions.find((x) => x.status === 'failed' && x.errorCode === 'INVALID_CVV')!;
+    const html = renderToStaticMarkup(<>{renderRecord(db, { kind: 'tx', id: t.id }, noop, noop)?.content}</>);
+    expect(html).toMatch(/<div class="wide"><dt>Error<\/dt><dd><code>INVALID_CVV<\/code> <span class="muted small">Card security code mismatch<\/span><\/dd><\/div>/);
+    // The other facts keep two to a row.
+    expect(html).toMatch(/<div><dt>Time<\/dt>/);
+  });
+});
