@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { CLOCK, LOCALE, filterWords, hasOutcome, inr, maxLabel, minLabel, pct, rateText, series, timeOf, type FilterKey, type Scope } from '../data/query';
-import { comparePeriods, periodDrivers, type Period, type PeriodComparison, type PeriodSide, type PeriodUnit, type Sides, type Driver } from '../data/periods';
+import { comparePeriods, lower, periodDrivers, type Period, type PeriodComparison, type PeriodSide, type PeriodUnit, type Sides, type Driver } from '../data/periods';
 import { segmentPair, segmentSides, type CompareDim } from '../data/scoped';
 import type { Transaction } from '../data/types';
 import { BrandName, Icon } from '../components/Icons';
@@ -15,7 +15,6 @@ import { extraRows, useGrow } from './space';
  */
 
 const HOUR = 3_600_000;
-const lower = (s: string) => (/^(Today|Yesterday|This|Last|Week of)/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
 /** "+1.2 pts", "−0.4 pts", and "0.0 pts" when it rounds to nothing (never "−0.0"). */
 const pts = (v: number) => (Math.abs(v) < 0.05 ? '0.0 pts' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)} pts`);
 const n = (v: number) => v.toLocaleString('en-IN');
@@ -36,7 +35,14 @@ function filtersOf(s: Scope): string {
 function cutNote(c: PeriodComparison): string | undefined {
   const cut = [c.a, c.b].find((x) => x.cut), run = [c.a, c.b].find((x) => x.current);
   if (!cut || !run) return undefined;
-  const at = cut.period.unit === 'day' ? timeOf(cut.to) : new Date(cut.to).toLocaleString(LOCALE, { weekday: cut.period.unit === 'week' ? 'short' : undefined, day: cut.period.unit === 'week' ? undefined : 'numeric', month: cut.period.unit === 'week' ? undefined : 'short', ...CLOCK });
+  // The point reached, in the period's own terms: 15:30 in a day, Sat 15:30 in a week, 5 Dec 15:30 in a month.
+  const reached = (ts: number) => (cut.period.unit === 'day' ? timeOf(ts) : new Date(ts).toLocaleString(LOCALE, { weekday: cut.period.unit === 'week' ? 'short' : undefined, day: cut.period.unit === 'week' ? undefined : 'numeric', month: cut.period.unit === 'week' ? undefined : 'short', ...CLOCK }));
+  if (cut.parts) {
+    const runOf = lower(cut.label).replace(/^the (previous )?/, '');
+    return cut.period.unit === 'day' ? `Each of the ${runOf} is counted up to ${reached(run.to)}, the point ${lower(run.label)} has reached, so both cover the same hours.`
+      : `Each of the ${runOf} is counted up to the point ${lower(run.label)} has reached (${reached(run.to)}), so both cover the same span.`;
+  }
+  const at = reached(cut.to);
   return `${cut.label} is counted up to ${at}, the point ${lower(run.label)} has reached, so both cover the same ${cut.period.unit === 'day' ? 'hours' : 'span'}.`;
 }
 
@@ -99,16 +105,20 @@ export const periodCompare: W = ({ db, scope, entities, variant, openRecord }) =
           ])} />
       )}
       {side ? <Behind side={side} compact={variant === 'compact'} openRecord={openRecord} onClose={() => setOpen(null)} />
-        : <DataTable columns={['', a.label, b.label, ...(variant === 'compact' ? [] : ['Change'])]} rows={([
-          ['Payments', n(a.s.count), n(b.s.count), change(a.s.count, b.s.count)],
-          ['Failed', n(a.s.failed), n(b.s.failed), change(a.s.failed, b.s.failed)],
-          ['Pending (not counted)', n(a.s.count - a.s.settled), n(b.s.count - b.s.settled), change(a.s.count - a.s.settled, b.s.count - b.s.settled)],
-          ['Revenue', inr(a.s.revenue), inr(b.s.revenue), change(a.s.revenue, b.s.revenue)],
+        : <DataTable columns={['', per(a), per(b), ...(variant === 'compact' ? [] : ['Change'])]} rows={([
+          ['Payments', n(avg(a, a.s.count)), n(avg(b, b.s.count)), change(avg(a, a.s.count), avg(b, b.s.count))],
+          ['Failed', n(avg(a, a.s.failed)), n(avg(b, b.s.failed)), change(avg(a, a.s.failed), avg(b, b.s.failed))],
+          ['Pending (not counted)', n(avg(a, a.s.count - a.s.settled)), n(avg(b, b.s.count - b.s.settled)), change(avg(a, a.s.count - a.s.settled), avg(b, b.s.count - b.s.settled))],
+          ['Revenue', inr(avg(a, a.s.revenue)), inr(avg(b, b.s.revenue)), change(avg(a, a.s.revenue), avg(b, b.s.revenue))],
           ['Avg latency', a.s.count ? `${Math.round(a.s.avgLatency)} ms` : '—', b.s.count ? `${Math.round(b.s.avgLatency)} ms` : '—', a.s.count && b.s.count ? signed(Math.round(a.s.avgLatency - b.s.avgLatency), ' ms') : '—'],
         ] as React.ReactNode[][]).map((r) => (variant === 'compact' ? r.slice(0, 3) : r))} />}
     </div>
   );
 };
+
+/** A run of several days (weeks…) is set against one by its average: "Previous 5 days, a day". */
+const avg = (x: PeriodSide, v: number) => Math.round(v / (x.starts?.length ?? 1));
+const per = (x: PeriodSide) => (x.starts ? `${x.label}, a ${x.period.unit}` : x.label);
 
 /** "+12%", "−3%", or "—" when there is nothing to change from. */
 const change = (x: number, y: number) => (y ? signed(Math.round(((x - y) / y) * 100), '%') : '—');
@@ -135,7 +145,7 @@ function Behind({ side, compact, openRecord, onClose }: { side: PeriodSide; comp
     </div>
   );
 }
-const stamp = (ts: number, side: PeriodSide) => (side.period.unit === 'day' ? timeOf(ts) : `${new Date(ts).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' })}, ${timeOf(ts)}`);
+const stamp = (ts: number, side: PeriodSide) => (side.period.unit === 'day' && !side.starts ? timeOf(ts) : `${new Date(ts).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' })}, ${timeOf(ts)}`);
 
 /** Bucket size for each kind of period: hours of a day, quarter-days of a week, days of a month… */
 const STEP: Record<PeriodUnit, number> = { day: HOUR, week: 6 * HOUR, month: 24 * HOUR, quarter: 7 * 24 * HOUR, year: 30 * 24 * HOUR };
@@ -148,10 +158,16 @@ export const periodTrend: W = ({ db, scope, entities }) => {
   const unit = c.a.period.unit;
   if (c.b.period.unit !== unit) return <Empty>Drawn for two periods of the same kind, such as two days or two weeks.</Empty>;
   const size = STEP[unit];
-  const span = Math.max(c.a.to - c.a.from, c.b.to - c.b.from);
+  // A run ("the previous 5 days") is laid over one of its units: hour by hour, all five days together.
+  const unitSpan = (x: PeriodSide) => (x.parts ? x.parts[0][1] - x.parts[0][0] : x.starts ? (x.starts[1] ?? x.to + 1) - x.starts[0] : x.to - x.from);
+  const span = Math.max(unitSpan(c.a), unitSpan(c.b));
   const count = Math.max(2, Math.ceil(span / size));
+  const fold = (x: PeriodSide): Transaction[] => (x.starts ? x.tx.map((t) => {
+    const st = x.starts!.reduce((a, b) => (b <= t.ts ? b : a), x.starts![0]);
+    return { ...t, ts: x.from + (t.ts - st) };
+  }) : x.tx);
   const rows = [c.a, c.b].map((x) => {
-    const s = series(x.tx, x.from, x.from + count * size, count);
+    const s = series(fold(x), x.from, x.from + count * size, count);
     const has = s.map((b) => b.settled > 0);
     const raw = smoothRate(s);
     let last = raw.find((_, i) => has[i]) ?? 1;
@@ -173,7 +189,7 @@ export const periodTrend: W = ({ db, scope, entities }) => {
     <TrendRows domain={[lo, 1]} ticks={ticks} format={(v) => rateText(v)} axis={[ticks[0].split('–')[0], `${Math.round(lo * 100)}–100 %`, ticks[count - 1].split('–').pop()!]} rows={rows.map((r, k) => {
       const low = r.rate.reduce((mi, v, i) => (v < r.rate[mi] ? i : mi), 0);
       return {
-        key: r.x.label, name: <strong>{r.x.label}</strong>, values: r.rate,
+        key: r.x.label, name: <strong>{r.x.label}{r.x.starts ? <span className="muted small"> · each {unit} overlaid</span> : null}</strong>, values: r.rate,
         label: `${r.x.label}: success rate from the start of the period, lowest ${rateText(r.rate[low])} at ${ticks[low]}`,
         value: `low ${rateText(r.rate[low])}`, sub: rows.length === 2 ? `ahead in ${ahead(k)} of ${m} ${STEP_WORD[unit]}` : `at ${ticks[low]}`,
       };
@@ -242,7 +258,7 @@ function DriverSplits({ c, diff, dims, labels, gap, variant }: {
       <div className="compare-sub">
         {Math.abs(diff) < 0.05
           ? <>The rate is level; the largest {gap === 'gap' ? 'difference' : 'shift'} is <strong>{name(ranked[0].d, top.value)}</strong> at <span className="num">{pts(top.effect)}</span>.</>
-          : Math.abs(top.effect) > Math.abs(diff) && Math.abs(rest) >= Math.max(0.5, Math.abs(diff) / 10)
+          : Math.abs(top.effect) > Math.abs(diff) && Math.abs(rest) >= Math.max(0.1, Math.abs(diff) / 10)
             // More than all of it, and the rest pull back by a real amount: say so.
             ? <><strong>{name(ranked[0].d, top.value)}</strong> accounts for <span className="num">{pts(top.effect)}</span> and the rest offset <span className="num">{pts(rest)}</span>, leaving a {gap} of <span className="num">{pts(diff)}</span> in success rate{between}.</>
             : <><strong>{name(ranked[0].d, top.value)}</strong> accounts for <span className="num">{pts(top.effect)}</span> of the <span className="num">{pts(diff)}</span> {gap} in success rate{between}.</>}

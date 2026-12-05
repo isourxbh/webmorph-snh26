@@ -13,8 +13,11 @@ import type { Database, Transaction } from './types';
  */
 
 export type PeriodUnit = 'day' | 'week' | 'month' | 'quarter' | 'year';
-/** The calendar day / week / month / quarter / year that contains now (offset 0), the one before (-1), and so on. */
-export interface Period { unit: PeriodUnit; offset: number }
+/**
+ * The calendar day / week / month / quarter / year that contains now (offset 0), the one before (-1), and so on.
+ * `count`: several in a row ending at `offset` ("the last 5 days" before today: day, -1, 5).
+ */
+export interface Period { unit: PeriodUnit; offset: number; count?: number }
 
 /** Start of the period: local midnight; weeks start on Monday. */
 export function periodStart({ unit, offset }: Period, now: number): number {
@@ -33,6 +36,8 @@ const NAMES: Record<PeriodUnit, [string, string]> = {
 };
 
 export function periodLabel(p: Period, now: number): string {
+  // A run of several: "Previous 5 days" (just before the current one), or "5 days before yesterday".
+  if ((p.count ?? 1) > 1) return p.offset === -1 ? `Previous ${p.count} ${p.unit}s` : `${p.count} ${p.unit}s before ${lower(periodLabel({ unit: p.unit, offset: p.offset + 1 }, now))}`;
   if (p.offset === 0 || p.offset === -1) return NAMES[p.unit][-p.offset];
   const s = new Date(periodStart(p, now));
   switch (p.unit) {
@@ -46,7 +51,8 @@ export function periodLabel(p: Period, now: number): string {
 
 /** "Today vs yesterday", "This week vs last week". */
 export const pairLabel = (pair: [Period, Period], now: number) => `${periodLabel(pair[0], now)} vs ${lower(periodLabel(pair[1], now))}`;
-export const lower = (s: string) => (/^(Today|Yesterday|This|Last|Week of)/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
+export const lower = (s: string) => (/^(Previous \d|\d+ \w+ before )/.test(s) ? `the ${s[0].toLowerCase()}${s.slice(1)}` // "the previous 5 days"
+  : /^(Today|Yesterday|This|Last|Week of)/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
 
 /**
  * A period label inside a sentence: "this month", "in the last 7 days", "on Wed 3 Dec", "since yesterday", "in 2025",
@@ -80,10 +86,17 @@ const OVER: [RegExp, PeriodUnit][] = [
   [/\b(?:quarter over quarter|qoq)\b/, 'quarter'], [/\b(?:year over year|yoy)\b/, 'year'],
 ];
 const COMPARING = /\b(?:vs|versus|v|against|compar\w*|than)\b/;
+const COUNT: Record<string, number> = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, fourteen: 14, thirty: 30 };
+/** "The last 5 days", "past two weeks", "previous 3 months": several in a row, placed just before the current one. */
+const RUN = /\b(?:the\s+)?(?:last|past|previous|prior|preceding)\s+(\d+|two|three|four|five|six|seven|eight|nine|ten|twelve|fourteen|thirty)\s+(day|week|month|quarter|year)s?\b/g;
 
 /** Every calendar period a (normalised) request names, in the order typed. */
 export function periodsIn(t: string): Period[] {
   const hits: { at: number; end: number; p: Period }[] = [];
+  for (const m of t.matchAll(RUN)) {
+    const count = COUNT[m[1]] ?? Number(m[1]);
+    if (count >= 2 && count <= 366) hits.push({ at: m.index ?? 0, end: (m.index ?? 0) + m[0].length, p: { unit: m[2] as PeriodUnit, offset: -1, count } });
+  }
   for (const [re, p] of WORDS) {
     for (const m of t.matchAll(new RegExp(re.source, 'g'))) {
       const at = m.index ?? 0, end = at + m[0].length;
@@ -101,16 +114,24 @@ export function periodPair(t: string): [Period, Period] | undefined {
   const over = OVER.find(([re]) => re.test(t));
   if (over) return [{ unit: over[1], offset: 0 }, { unit: over[1], offset: -1 }];
   if (!COMPARING.test(t)) return undefined;
-  const ps = periodsIn(t).filter((p, i, all) => all.findIndex((q) => q.unit === p.unit && q.offset === p.offset) === i);
-  return ps.length >= 2 ? [ps[0], ps[1]] : undefined;
+  const ps = periodsIn(t).filter((p, i, all) => all.findIndex((q) => samePeriod(p, q)) === i);
+  if (ps.length < 2) return undefined;
+  // A run is the stretch just before the other period: "yesterday vs the last 5 days" is the 5 days before yesterday.
+  const [a, b] = ps;
+  const place = (run: Period, other: Period): Period => (run.count && !other.count && run.unit === other.unit && other.offset < 0 ? { ...run, offset: other.offset - 1 } : run);
+  return [place(a, b), place(b, a)];
 }
 
 /** The period before this one ("this week" → "last week"): what one named period is compared with. */
 export const before = (p: Period): Period => ({ unit: p.unit, offset: p.offset - 1 });
-export const samePeriod = (a: Period, b: Period) => a.unit === b.unit && a.offset === b.offset;
+export const samePeriod = (a: Period, b: Period) => a.unit === b.unit && a.offset === b.offset && (a.count ?? 1) === (b.count ?? 1);
 
 export interface PeriodWindow {
   period: Period; label: string; from: number; to: number;
+  /** A run cut like for like: each of its days (weeks…) up to the point the running period has reached. */
+  parts?: [number, number][];
+  /** A run's units, by where each starts ("the last 5 days": five midnights). */
+  starts?: number[];
   /** Still running: ends now. */
   current: boolean;
   /** Counted only up to the point the running period has reached. */
@@ -120,13 +141,23 @@ export interface PeriodWindow {
 /** Both windows, the finished one cut to the point the running one has reached when they are the same kind of period. */
 export function periodWindows(pair: [Period, Period], now: number): [PeriodWindow, PeriodWindow] {
   const raw = pair.map((p) => {
-    const from = periodStart(p, now), end = periodStart({ ...p, offset: p.offset + 1 }, now) - 1;
-    return { period: p, label: periodLabel(p, now), from, to: Math.min(end, now), current: end >= now && from <= now, cut: false };
+    const n = p.count ?? 1;
+    const from = periodStart({ ...p, offset: p.offset - n + 1 }, now), end = periodStart({ ...p, offset: p.offset + 1 }, now) - 1;
+    const starts = n > 1 ? Array.from({ length: n }, (_, i) => periodStart({ ...p, offset: p.offset - n + 1 + i }, now)) : undefined;
+    return { period: p, label: periodLabel(p, now), from, to: Math.min(end, now), current: end >= now && from <= now, cut: false, ...(starts ? { starts } : {}) };
   }) as [PeriodWindow, PeriodWindow];
   const run = raw.find((w) => w.current);
   if (run && pair[0].unit === pair[1].unit) {
     const elapsed = now - run.from;
-    for (const w of raw) if (w !== run && w.from + elapsed < w.to) { w.to = w.from + elapsed; w.cut = true; }
+    for (const w of raw) {
+      if (w === run) continue;
+      if (w.starts) {
+        // Each unit of the run up to the same point: today at 15:30 against each of the 5 days to 15:30.
+        const starts = w.starts;
+        const parts = starts.map((st, i): [number, number] => [st, Math.min(st + elapsed, (starts[i + 1] ?? w.to + 1) - 1)]);
+        if (parts.some(([, e], i) => e < (starts[i + 1] ?? w.to + 1) - 1)) { w.parts = parts; w.cut = true; }
+      } else if (w.from + elapsed < w.to) { w.to = w.from + elapsed; w.cut = true; }
+    }
   }
   return raw;
 }
@@ -161,8 +192,13 @@ export const filtersOnly = (s: Scope): Scope => ({ ...s, from: undefined, to: un
 export function comparePeriods(db: Database, scope: Scope, pair: [Period, Period]): PeriodComparison {
   const base = filtersOnly(scope);
   const [a, b] = periodWindows(pair, db.now).map((w): PeriodSide => {
-    const tx = applyScope(db.transactions, { ...base, from: w.from, to: w.to }, { ignoreStatus: true });
-    return { ...w, tx, s: summarize(tx), range: rangeText(w.from, w.to) };
+    const all = applyScope(db.transactions, { ...base, from: w.from, to: w.to }, { ignoreStatus: true });
+    const tx = w.parts ? all.filter((t) => w.parts!.some(([a, b]) => t.ts >= a && t.ts <= b)) : all;
+    // A run of days reads "30 Nov – 4 Dec, 00:00–15:30 each"; of weeks, "weeks of 2 Nov – 23 Nov".
+    const range = !w.starts ? rangeText(w.from, w.to)
+      : w.period.unit === 'day' ? `${dateOf(w.starts[0])} – ${dateOf(w.starts[w.starts.length - 1])}${w.parts ? `, ${timeOf(w.parts[0][0])}–${timeOf(w.parts[0][1])} each` : ''}`
+        : `${w.period.unit}s of ${dateOf(w.starts[0])} – ${dateOf(w.starts[w.starts.length - 1])}`;
+    return { ...w, tx, s: summarize(tx), range };
   });
   const p1 = a.s.successRate, p2 = b.s.successRate;
   const diff = p1 === null || p2 === null ? null : (p1 - p2) * 100;

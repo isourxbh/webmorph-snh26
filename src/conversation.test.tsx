@@ -314,6 +314,38 @@ describe('two periods side by side', () => {
     expect(html).toContain('Yesterday is counted up to');
   });
 
+  it('“compare today’s failures with last 5 days’ failures”: today against each of the 5 days before it, like for like', () => {
+    const [{ turn, view: v }] = talk(["compare today's failures with last 5 days' failures"]);
+    expect(applied(turn).intent).toBe('compare');
+    expect(v.entities.periods).toEqual([{ unit: 'day', offset: 0 }, { unit: 'day', offset: -1, count: 5 }]);
+    expect(v.entities.ignored ?? []).toEqual([]);
+    const c = comparePeriods({ ...db, now: NOW }, scopeOf(v), v.entities.periods!);
+    expect(c.b.label).toBe('Previous 5 days');
+    expect(c.b.starts).toEqual([5, 4, 3, 2, 1].map((n) => SOD - n * DAY));
+    // Each of the 5 days counted only up to 15:30, the point today has reached.
+    expect(c.b.parts).toEqual(c.b.starts!.map((st) => [st, st + (NOW - SOD)]));
+    expect(c.b.cut).toBe(true);
+    expect(c.b.tx.length).toBeGreaterThan(0);
+    for (const t of c.b.tx) expect(t.ts - startOfDay(t.ts)).toBeLessThanOrEqual(NOW - SOD);
+    const html = text(render('period_compare', v));
+    expect(html).toMatch(new RegExp(`Today is ${Math.abs(c.diff!).toFixed(1)} percentage points (below|above) the previous 5 days`));
+    expect(html).toContain('Each of the 5 days is counted up to 15:30');
+    expect(html).toContain(c.b.range);
+    expect(html).toMatch(/Previous 5 days, a day/);
+    expect(text(render('period_trend', v))).toContain('each day overlaid');
+  });
+
+  it('a run of days or weeks sits before the other period, never over it', () => {
+    const [y] = talk(['yesterday vs the last 5 days']);
+    expect(y.view.entities.periods).toEqual([{ unit: 'day', offset: -1 }, { unit: 'day', offset: -2, count: 5 }]);
+    expect(chips(y.view)[0]).toBe('Yesterday vs the 5 days before yesterday');
+    expect(y.view.entities.ignored ?? []).toEqual([]);
+    const c = comparePeriods({ ...db, now: NOW }, scopeOf(y.view), y.view.entities.periods!);
+    expect(c.b).toMatchObject({ from: SOD - 6 * DAY, to: SOD - DAY - 1, cut: false });
+    const [w] = talk(['success rate this week vs the previous four weeks']);
+    expect(w.view.entities.periods).toEqual([{ unit: 'week', offset: 0 }, { unit: 'week', offset: -1, count: 4 }]);
+  });
+
   it('with nothing settled on one side, there is no difference to report', () => {
     const [v] = talk(['card success rate this month vs last month']).map((x) => x.view);
     const c = comparePeriods({ ...db, now: NOW }, scopeOf(v), v.entities.periods!);

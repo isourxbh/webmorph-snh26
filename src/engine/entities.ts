@@ -972,7 +972,9 @@ export function extractEntities(typed: string, now: number): Entities {
     if (compare && !compare.focus && compare.values.length >= 2 && compare.values.length <= 5 && best) split = { dim: compare.dim, values: compare.values };
     compare = undefined; compareIssue = undefined;
     // Only two periods sit side by side: a third one typed is said to be left out, never dropped silently.
-    const extra = periodsIn(timeWords(text)).filter((p, i, all) => all.findIndex((q) => samePeriod(p, q)) === i && !periods.some((q) => samePeriod(p, q)));
+    const extra = periodsIn(timeWords(text)).filter((p, i, all) => all.findIndex((q) => samePeriod(p, q)) === i
+      // A run is placed next to the other period ("the 5 days before yesterday"): the same run, moved, is not a third.
+      && !periods.some((q) => samePeriod(p, q) || (!!p.count && p.count === q.count && p.unit === q.unit)));
     if (extra.length) {
       const left = extra.map((p) => periodLabel(p, now)).join(', ');
       ignored.push({ term: left, chip: `${left} left out`, note: `Two periods compare at a time — showing ${pairLabel(periods, now).replace(/^./, (c) => c.toLowerCase())}; ${left} is left out` });
