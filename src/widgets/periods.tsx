@@ -222,6 +222,8 @@ function DriverSplits({ c, diff, dims, labels, gap, variant }: {
   c: Sides; diff: number; dims: [CompareDim | 'errorCode', string][]; labels: [string, string]; gap: 'change' | 'gap'; variant: Parameters<W>[0]['variant'];
 }) {
   const grow = useGrow();
+  // Splits opened to every row ("Show 4 more").
+  const [open, setOpen] = useState<string[]>([]);
   const splits = useMemo(() => dims.map(([d, word]) => ({ d, word, rows: periodDrivers(c, d) })).filter((x) => x.rows.length), [c, dims.map(([d]) => d).join()]);
   if (!splits.length) return <Empty>No settled payments to split.</Empty>;
   // The split whose largest row in the difference's own direction leads (a row that offsets it explains nothing);
@@ -247,7 +249,10 @@ function DriverSplits({ c, diff, dims, labels, gap, variant }: {
       </div>
       <div className="period-splits" data-grow>
         {ranked.map(({ d, word, rows }) => {
-          const shown = rows.slice(0, per), rest = rows.slice(per);
+          // One row left over is shown, never folded; more are folded into one line with their total share, and open.
+          const all = open.includes(d) || rows.length <= per + 1;
+          const shown = all ? rows : rows.slice(0, per), rest = rows.slice(shown.length);
+          const toggle = () => setOpen(open.includes(d) ? open.filter((x) => x !== d) : [...open, d]);
           const cell = d === 'errorCode' ? (x: { failed: number }) => (x.failed ? `${n(x.failed)} failed` : '—') : rate;
           return (
             <section key={d} className="period-split" aria-label={`The ${gap} by ${word}`}>
@@ -255,7 +260,8 @@ function DriverSplits({ c, diff, dims, labels, gap, variant }: {
               <DataTable columns={['', labels[0][0].toUpperCase() + labels[0].slice(1), labels[1][0].toUpperCase() + labels[1].slice(1), 'Share']} rowClass={(i) => (shown[i] === top ? 'row-mark' : undefined)}
                 caption={`${labels[0]} and ${labels[1]} by ${word}: ${d === 'errorCode' ? 'failed payments' : 'success rate, settled payments'}, and each one's share of the ${gap}`}
                 rows={[...shown.map((r) => [name(d, r.value), cell(r.a), cell(r.b), <span className="num">{pts(r.effect)}</span>]),
-                  ...(rest.length ? [[<span className="muted">{rest.length} more</span>, '', '', <span className="num muted">{pts(rest.reduce((s, r) => s + r.effect, 0))}</span>]] : [])]} />
+                  ...(rest.length ? [[<button type="button" className="table-more" aria-expanded={false} onClick={toggle}>Show {rest.length} more <Icon name="caretDown" size={12} /></button>, '', '', <span className="num muted" title={`The ${rest.length} rows not shown, together`}>{pts(rest.reduce((s, r) => s + r.effect, 0))}</span>]] : [])]} />
+              {open.includes(d) && <button type="button" className="table-more" aria-expanded onClick={toggle}>Show fewer <Icon name="caretUp" size={12} /></button>}
             </section>
           );
         })}

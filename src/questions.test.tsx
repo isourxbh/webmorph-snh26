@@ -358,6 +358,15 @@ describe('one value against another: “is Kestrel healthier than Aurora?”', (
       const html = text(render('segment_drivers', v, p.scope));
       expect(html).toMatch(new RegExp(`(of the|leaving a gap of) [+−]\\d+\\.\\d pts( gap)? in success rate between ${pair[0]} and ${pair[1]}`));
     }
+    // Rows left over are folded behind a real button, never a bare "1 more" line; a single row is just shown.
+    for (const q of ['compare UPI vs card', 'Is the Kestrel gateway healthier than aurora?']) {
+      const { v, p } = ask(q);
+      const html = render('segment_drivers', v, p.scope);
+      expect(html, q).not.toMatch(/<span class="muted">\d+ more<\/span>/);
+      expect(html, q).not.toMatch(/Show 1 more/);
+      for (const m of html.matchAll(/Show (\d+) more/g)) expect(Number(m[1])).toBeGreaterThan(1);
+      expect(html.match(/Show \d+ more/g)?.length ?? 0, q).toBe(html.match(/<button type="button" class="table-more" aria-expanded="false">Show \d+ more/g)?.length ?? 0);
+    }
     // Three or more values keep the usual drivers.
     expect(ask('compare UPI vs card vs wallet').p.stages.find((s) => s.id === 'drivers')!.widgets.map((w) => w.id)).not.toContain('segment_drivers');
   });
