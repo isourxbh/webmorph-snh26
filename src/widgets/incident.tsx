@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from 'react';
 import type { Scope } from '../data/query';
-import { attemptsOf, inr, pct, plural, timeOf, vsNormal } from '../data/query';
+import { attemptsOf, dateOf, inr, pct, plural, timeOf, vsNormal } from '../data/query';
+import { inPeriod } from '../data/periods';
 import { api } from '../data/store';
-import { ERROR_CODES } from '../data/generate';
+import { ERROR_CODES, startOfDay, todayWindow } from '../data/generate';
 import { countFigure } from '../data/measures';
 import { duration, incidentStatus, OBSERVE_MIN, sinceOnset, type IncidentStatus } from '../data/incident';
-import type { Incident, Transaction } from '../data/types';
+import type { Incident, OpsEvent, Transaction } from '../data/types';
 import { baselineText, describeCluster, rateCounts, type Cluster } from '../engine/analysis';
 import { BrandName, Icon } from '../components/Icons';
 import { useFlash } from '../components/clipboard';
@@ -121,12 +122,15 @@ export const rootCause: W = ({ db, scope, refine, completeStage, variant }) => {
   );
 };
 
+const EVENT_ROLE: Partial<Record<OpsEvent['kind'], string>> = { deploy: 'change', config: 'change', alert: 'alert', incident: 'incident', bank_notice: 'bank notice', traffic: 'traffic', action: 'your action' };
+
 export const relatedEvents: W = ({ db, scope }) => {
-  const { events } = useRootCause(db, scope);
+  const { events, onset } = useRootCause(db, scope);
   // (The step bar's Next moves on to the resolution.) A short step shows more of the correlated events; once all
   // are shown, the spare height spaces them out, so the card beside it is not left with a gap under its list.
   const grow = useGrow();
   const cap = 6 + extraRows(grow, 96);
+  if (!events.length) return <WindowEvents db={db} scope={scope} onset={onset} cap={cap} grow={grow} />;
   const shown = events.slice(0, cap);
   const spread = shown.length > 1 ? Math.min(60, Math.max(0, Math.floor((grow - Math.max(0, shown.length - 6) * 96) / (shown.length - 1)))) : 0;
   return (
@@ -142,11 +146,54 @@ export const relatedEvents: W = ({ db, scope }) => {
             </div>
           </li>
         ))}
-        {!events.length && <Empty>No changes or alerts near the failure onset.</Empty>}
       </ol>
     </div>
   );
 };
+
+/**
+ * Nothing to line up with a failure onset (no spike in the window, or a spike with no changes or alerts near it):
+ * the window's own changes, alerts and your actions, newest first, so the step still says what happened. With none
+ * in the window, the latest before it.
+ */
+function WindowEvents({ db, scope, onset, cap, grow }: { db: Parameters<W>[0]['db']; scope: Scope; onset?: number; cap: number; grow: number }) {
+  const from = scope.from ?? todayWindow(db.now).from, to = scope.to ?? db.now;
+  const newest = [...db.events].sort((a, b) => b.ts - a.ts);
+  const inside = newest.filter((e) => e.ts >= from && e.ts <= to).slice(0, cap);
+  // Room to spare under a short list: the latest events before the window, under their own heading.
+  const before = newest.filter((e) => e.ts < from).slice(0, inside.length ? Math.max(0, Math.min(3, cap - inside.length)) : cap);
+  const when = inPeriod(scope.timeLabel) || 'in this window';
+  const resolved = db.incident?.resolvedAt && db.incident.resolvedAt >= from ? db.incident : undefined;
+  const why = onset !== undefined ? <>No changes or alerts near the failure onset at {timeOf(onset)}.</>
+    : resolved ? <>No failure spike now: incident {resolved.id} was resolved at {timeOf(resolved.resolvedAt!)}.</>
+      : <>No failure spike {when}, so there is no onset to line events up with.</>;
+  const sod = startOfDay(db.now);
+  const n = inside.length + before.length;
+  // Spare height spaces the events out, as in the lined-up list, so the card beside it leaves no gap under them.
+  // (The "Earlier" heading takes one gap's worth of the spare height.)
+  const spread = n > 1 ? Math.min(60, Math.max(0, Math.floor((grow - Math.max(0, n - 6) * 96 - (before.length && inside.length ? 40 : 0)) / (n - 1)))) : 0;
+  const list = (items: OpsEvent[]) => (
+    <ol className="timeline" style={spread ? { gap: 12 + spread } : undefined}>
+      {items.map((e) => (
+        <li key={e.id} className={`sev-${e.severity}`}>
+          <div className="tl-time">{e.ts >= sod ? timeOf(e.ts) : <>{dateOf(e.ts)}<br />{timeOf(e.ts)}</>}</div>
+          <div>
+            <div className="row gap"><strong>{e.title}</strong><Pill tone="neutral">{EVENT_ROLE[e.kind] ?? e.kind}</Pill></div>
+            <div className="muted small">{e.detail}</div>
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+  return (
+    <div className="stack">
+      <p className="small muted clear-tools">{why} {inside.length ? <>What happened {when}, newest first:</> : before.length ? <>Nothing happened {when}; the latest before it:</> : <>No changes or alerts on record.</>}</p>
+      {inside.length > 0 && list(inside)}
+      {inside.length > 0 && before.length > 0 && <h4 className="small muted">Earlier</h4>}
+      {before.length > 0 && list(before)}
+    </div>
+  );
+}
 
 const routeText = (r: Record<string, number>) => Object.entries(r).map(([g, v]) => `${g} ${Math.round(v * 100)}%`).join(' · ');
 const pathNoun = (inc: Incident) => (inc.dims.method ? `${inc.dims.method.toLowerCase()} payments` : `${inc.gateway} payments`);

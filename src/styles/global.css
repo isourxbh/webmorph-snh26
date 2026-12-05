@@ -981,6 +981,9 @@ tr.clickable:hover .row-open { text-decoration: underline; text-decoration-color
 .widget.no-title .widget-head { position: absolute; top: 0; right: 0; min-height: 0; padding: 8px 8px 0 0; z-index: 3; }
 .widget.no-title { position: relative; }
 .widget.no-title .widget-body { padding-top: var(--pad); }
+/* A first line under a hidden title keeps clear of the card's tools in the corner. */
+.widget.no-title .clear-tools { padding-right: 150px; }
+.device-mobile .widget.no-title .clear-tools { padding-right: 0; }
 
 /* Task header: title and scope chips share a line when they fit. */
 .ctx-text { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 14px; }

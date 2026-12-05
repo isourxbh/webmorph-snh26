@@ -139,7 +139,16 @@ function computeRootCause(db: Database, scope: Scope) {
   const lead = top && !top.dims.gateway && gw && k! >= 0.6 * failed.length ? gw : undefined;
   const timed = (t: Transaction) => inTop(t) && (!lead || t.gateway === lead);
   const onset = detectOnset(windowTx.filter(timed), from, scope.to ?? db.now, baseline.filter(timed));
-  return { windowTx, segTx, clusters, top, onset, events: correlateEvents(db.events, onset, top, db.now, lead ? [lead] : []) };
+  // Events line up with the onset, inside the window: with no onset there is nothing to line them up with (the
+  // widget then lists the window's own events), and a change after the window ends never explains it.
+  // A confirmed incident inside the window is the target, as in Root Cause: events line up with its onset and its
+  // names, also once its failures are retried away and something else ranks first.
+  const end = scope.to ?? db.now;
+  const byInc = db.incident && db.incident.onset !== undefined && db.incident.onset >= from && db.incident.onset <= end ? db.incident : undefined;
+  const at = byInc?.onset ?? onset;
+  const events = at === undefined ? [] : correlateEvents(db.events.filter((e) => e.ts <= end), at, byInc ? undefined : top, db.now,
+    byInc ? [...Object.values(byInc.dims).map(String), byInc.gateway] : lead ? [lead] : []);
+  return { windowTx, segTx, clusters, top, onset, events };
 }
 
 export function rootCauseOf(db: Database, scope: Scope) {

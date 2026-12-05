@@ -149,6 +149,42 @@ describe('the incident record', () => {
     return { scope, inc };
   };
 
+  it('Related events stay lined up with the incident after its failures are retried and it is resolved', () => {
+    store.reset();
+    const { scope, inc } = confirm();
+    api.reroute(inc.gateway, inc.failover);
+    api.rollback(inc.gateway);
+    api.retryFailed(incidentStatus(store.get())!.recoverable.map((t) => t.id), { incident: true });
+    api.notifyMerchants(incidentStatus(store.get())!.merchants, { incident: true });
+    api.restoreRouting();
+    let t = Date.now();
+    for (let i = 0; i < 600 && !store.get().incident!.resolvedAt; i++) store.tick((t += 4000));
+    const { scope: now } = request("Investigate today's failed transactions");
+    const { events } = rootCauseOf(store.get(), now);
+    // The deploy that preceded it is still the likely cause, matched on the incident's own names.
+    expect(events.find((e) => e.role === 'likely cause')?.event.title).toMatch(/Kestrel/);
+    const html = render('related_events', now, 'investigate_failures');
+    expect(html).toContain('likely cause');
+    expect(html).not.toContain('No changes or alerts near the failure onset');
+    void scope;
+  });
+
+  it('a day with no failure spike lists that day’s own events, never later ones as “before onset”', () => {
+    store.reset();
+    const { scope } = request("Investigate yesterday's failed transactions");
+    const db = store.get();
+    const rc = rootCauseOf(db, scope);
+    if (rc.onset !== undefined) return; // the data put a spike in yesterday: lined up as usual
+    expect(rc.events).toEqual([]);
+    const html = render('related_events', scope, 'investigate_failures');
+    expect(html).toContain('No failure spike yesterday');
+    expect(html).not.toMatch(/min (before|after) onset/);
+    const day = db.events.filter((e) => e.ts >= scope.from! && e.ts <= scope.to!);
+    for (const e of day) expect(html).toContain(e.title.replace(/&/g, '&amp;'));
+    // Nothing from after yesterday.
+    for (const e of db.events.filter((e) => e.ts > scope.to!)) expect(html).not.toContain(e.title.replace(/&/g, '&amp;'));
+  });
+
   it('retrying payments cannot rename the confirmed incident', () => {
     store.reset();
     const { scope, inc } = confirm();

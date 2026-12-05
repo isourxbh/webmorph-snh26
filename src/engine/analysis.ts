@@ -189,7 +189,7 @@ export interface CorrelatedEvent { event: OpsEvent; relevance: number; raw: numb
 export function correlateEvents(events: OpsEvent[], onset: number | undefined, cluster: Cluster | undefined, now: number, also: string[] = []): CorrelatedEvent[] {
   const ref = onset ?? now - 2 * 3_600_000;
   // `also`: names the failures point to without being part of the segment (the gateway carrying most of them).
-  const terms = [...(cluster ? Object.values(cluster.dims).map((v) => v!.toLowerCase()) : []), ...also.map((v) => v.toLowerCase())];
+  const terms = [...new Set([...(cluster ? Object.values(cluster.dims).map((v) => v!.toLowerCase()) : []), ...also.map((v) => v.toLowerCase())])];
   return events
     .filter((e) => e.ts >= ref - 6 * 3_600_000 && e.kind !== 'action')
     .map((e) => {
