@@ -8,7 +8,7 @@ import type { IntentId } from '../engine/intents';
 import { BrandName } from '../components/Icons';
 import { DataTable, DonutChart, Empty, Kpi, LineChart, Pill, RadialGauge, ReadableSpark, RowFills, TableWrap, VerticalBarChart, type TipRow } from './primitives';
 import { OTHER, seriesColor, severityColor } from './palette';
-import { extraRows, useGrow } from './space';
+import { extraRows, useGrow, useScale } from './space';
 import {
   DAY, FilteredEmpty, LATENCY_SLO, SUCCESS_TARGET, StatusPill, TIME_KEYS, activeFilters, change, filterText, previousWindow, segRows, seriesOf, smoothRate, statusTone, useRootCause, useScoped, useSeries, type W,
 } from './shared';
@@ -149,15 +149,17 @@ export const gatewayStatus: W = ({ db, scope, variant }) => {
 
 /** Gateway health, full size: one label per row and one column per gateway, so numbers line up and gauges get the room. */
 function GatewayTable({ rows, tips }: { rows: { g: GatewayState; s: Summary; rate: number[] }[]; tips: string[] }) {
-  const grow = useGrow();
+  const grow = useGrow(), scale = useScale();
   const [at, setAt] = useState<number | null>(null);
-  // Spare height first enlarges the gauges, never past their column (CSS caps them; `col` is that width); the
-  // success-over-time row takes the rest, plus whatever the card still has free below the table (measured), so
-  // neither a short step nor a tall neighbour leaves a hole.
-  const gauge = Math.min(150, 96 + Math.floor(grow / 3));
+  // Spare height is the step's (`grow`) plus whatever the card still has free below the table (`fill`, measured:
+  // a taller neighbour), so neither a short step nor a tall neighbour leaves a hole.
   const ref = useRef<HTMLTableElement>(null);
   const [col, setCol] = useState(0);
   const [fill, setFill] = useState(0);
+  // A third of it enlarges the gauges, never past their column (CSS caps them; `col` is that width); the
+  // success-over-time row takes the rest, so the table's height is the same whichever share the gauges take.
+  // Large text draws the gauges larger too (base and cap), so their figures grow with the type.
+  const base = Math.round(96 * scale), gauge = Math.min(Math.round(150 * scale), base + Math.floor((grow + fill) / 3));
   useEffect(() => {
     setFill(0);
     const t = ref.current, wrap = t?.parentElement, box = t?.querySelector<HTMLElement>('.gw-gauge-box');
@@ -177,8 +179,8 @@ function GatewayTable({ rows, tips }: { rows: { g: GatewayState; s: Summary; rat
     ro.observe(t);
     return () => ro.disconnect();
   }, [grow]);
-  const used = (col ? Math.min(gauge, col) : gauge) - 96;
-  const spark = Math.min(220, Math.max(0, grow - Math.max(0, used) - 8) + fill);
+  const used = (col ? Math.min(gauge, col) : gauge) - base;
+  const spark = Math.min(220, Math.max(0, grow + fill - Math.max(0, used) - 8));
   const lo = Math.min(0.8, ...rows.flatMap((r) => r.rate)) - 0.02;
   const n = Math.max(0, ...rows.map((r) => r.rate.length));
   const onKey = (e: KeyboardEvent<HTMLTableRowElement>) => {

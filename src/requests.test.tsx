@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { detectIntent } from './engine/detect';
 import { droppedMentions, extractEntities, parseTime } from './engine/entities';
 import { planLayout, resolveScope } from './engine/planner';
-import { DEFAULT_CONTEXT } from './engine/context';
+import { DEFAULT_CONTEXT, LARGE_TEXT_SCALE } from './engine/context';
 import { emptyLearned } from './engine/adaptation';
 import { generateDatabase, startOfDay } from './data/generate';
 import { applyScope, plural } from './data/query';
@@ -11,6 +11,7 @@ import { compareSegments, scopedSettlements, settlementMismatches, suspiciousCus
 import { api, store } from './data/store';
 import { WIDGETS, type WidgetProps } from './widgets/registry';
 import { TIME_KEYS, csvText } from './widgets/shared';
+import { ScaleContext } from './widgets/space';
 import { ClarifyCard, layoutSummary } from './components/Panels';
 import type { IntentId } from './engine/intents';
 
@@ -438,5 +439,47 @@ describe('a reconciled batch keeps its shortfall in the history', () => {
     const after = store.get().settlements.find((s) => s.id === short.id)!;
     expect(after).toMatchObject({ status: 'matched', settled: short.expected, recovered: gap });
     expect(render('mismatch_trend', "Reconcile yesterday's settlements")).toContain('short day');
+  });
+});
+
+/**
+ * Large text makes type bigger and nothing else smaller: on a desktop, charts that sit side by side stay side by
+ * side (so they keep their height), and charts and gauges are drawn larger than their base size, never smaller.
+ */
+describe('large text never shrinks charts or gauges', () => {
+  const LARGE = { ...DEFAULT_CONTEXT, a11y: { ...DEFAULT_CONTEXT.a11y, largeText: true } };
+  const planFor = (q: string, ctx = DEFAULT_CONTEXT) => {
+    const r = detectIntent(q, undefined, NOW);
+    return planLayout({ intent: r.intent!, entities: r.entities, ctx, learned: emptyLearned(), now: NOW });
+  };
+  const halves = (p: ReturnType<typeof planFor>) => p.stages.map((s) => s.widgets.filter((w) => w.half).map((w) => w.id));
+
+  it('a desktop keeps its chart pairs with one column fewer', () => {
+    const normal = planFor('Is the Kestrel gateway healthy?'), large = planFor('Is the Kestrel gateway healthy?', LARGE);
+    expect(large.columns).toBe(normal.columns - 1);
+    expect(halves(normal).flat().length).toBeGreaterThan(0);
+    expect(halves(large)).toEqual(halves(normal));
+    expect([normal.scale, large.scale]).toEqual([1, LARGE_TEXT_SCALE]);
+    expect(large.decisions).toContain('Large text: 2 columns, charts and gauges 15% larger');
+  });
+
+  it('phones and tablets still stack', () => {
+    for (const device of ['mobile', 'tablet'] as const) {
+      expect(halves(planFor('Is the Kestrel gateway healthy?', { ...LARGE, device })).flat()).toEqual([]);
+    }
+  });
+
+  it('charts, gauges and trend lines draw their base size larger', () => {
+    const db = store.get();
+    const p = planFor('Is the Kestrel gateway healthy?');
+    const props: WidgetProps = { db, scope: p.scope, variant: 'full', intent: 'gateway_health', entities: detectIntent('Is the Kestrel gateway healthy?', undefined, NOW).entities, refine: noop, completeStage: noop, goIntent: noop, widen: noop, openRecord: noop };
+    const sizes = (scale: number) => ['gateway_status', 'failure_trend', 'error_codes', 'latency_trend'].map((id) => {
+      const W = WIDGETS[id];
+      const html = renderToStaticMarkup(<ScaleContext.Provider value={scale}><W {...props} /></ScaleContext.Provider>);
+      return [...html.matchAll(/--(?:gs|plot-h|spark-h):\s*(\d+)px/g)].map((m) => +m[1]);
+    });
+    const [base, large] = [sizes(1), sizes(LARGE_TEXT_SCALE)];
+    expect(base.flat().length).toBeGreaterThan(3);
+    base.forEach((b, i) => b.forEach((v, j) => expect(large[i][j]).toBe(Math.round(v * LARGE_TEXT_SCALE))));
   });
 });

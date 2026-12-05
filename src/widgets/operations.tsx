@@ -8,7 +8,7 @@ import {
 } from '../data/scoped';
 import { BrandName, Icon } from '../components/Icons';
 import { BarList, DataTable, Empty, Gone, Kpi, KpiRow, Pill, Sparkline, TableWrap, TrendRows } from './primitives';
-import { extraRows, useGrow } from './space';
+import { extraRows, useGrow, useScale } from './space';
 import {
   ActionPreview, DAY, FilteredEmpty, NARROWING, ReceiptCard, StatusPill, TIME_KEYS, actionScope, activeFilters, disputeBench, downloadCsv, latestReceipt,
   seriesOf, smoothRate, statusTone, useDisputePick, useScoped, type W, type WidgetProps,
@@ -111,7 +111,7 @@ export const closeout: W = ({ db, scope }) => {
  */
 export const settlementRecap: W = ({ db, scope, openRecord }) => {
   const m = settlementMismatches(db, scope);
-  const grow = useGrow();
+  const grow = useGrow(), scale = useScale();
   if (!m.batches.length) return <Empty>No settlement batches {inPeriod(scope.timeLabel) || 'in this period'}.</Empty>;
   const days = [...new Set(m.batches.map((s) => s.date))].sort((a, b) => a - b);
   const gateways = [...new Set(m.batches.map((s) => s.gateway))].sort((a, b) => GATEWAYS.indexOf(a as never) - GATEWAYS.indexOf(b as never));
@@ -126,7 +126,7 @@ export const settlementRecap: W = ({ db, scope, openRecord }) => {
   const line = (g: string) => history.map((d) => db.settlements.find((s) => s.gateway === g && s.date === d)?.settled ?? 0);
   const top = Math.max(1, ...gateways.flatMap(line)) * 1.05;
   // Spare height in a short step makes the rows (and their cells) larger rather than leaving a gap below.
-  const rowH = Math.min(132, 46 + Math.floor(grow / gateways.length));
+  const rowH = Math.min(Math.round(132 * scale), Math.round(46 * scale) + Math.floor(grow / gateways.length));
   return (
     <div className="stack">
       <TableWrap data-grow="" style={{ '--recap-row': `${rowH}px` } as React.CSSProperties}>

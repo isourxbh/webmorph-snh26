@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { BrandMark, BrandName, Icon } from '../components/Icons';
 import { healthColor } from './palette';
-import { extraRows, useGrow } from './space';
+import { extraRows, useGrow, useScale } from './space';
 
 export type Tone = 'neutral' | 'good' | 'bad' | 'warn' | 'accent';
 
@@ -211,11 +211,11 @@ export function LineChart({ values, labels, tips, format = (v) => v.toFixed(0), 
   const gid = useId().replace(/:/g, '');
   const [hover, setHover] = useState<number | null>(null);
   const ref = useRef<HTMLDivElement>(null);
-  const grow = useGrow();
+  const grow = useGrow(), scale = useScale();
   if (text || values.length < 2) {
     return <DataTable caption={title} columns={['Time', 'Value']} rows={values.map((v, i) => [tips?.[i] ?? labels[i], format(v)])} maxRows={12} />;
   }
-  const W = 600, H = height + grow, PX = 2, PT = 10, PB = 4;
+  const W = 600, H = Math.round(height * scale) + grow, PX = 2, PT = 10, PB = 4;
   const peak = Math.max(...values);
   const max = peak > 0 ? peak * 1.15 : 1;
   const n = values.length;
@@ -315,7 +315,7 @@ export function DonutChart({ slices, title, centerValue, centerLabel, format = (
   const [locked, setLocked] = useState<string | null>(null);
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
   const figRef = useRef<HTMLElement>(null);
-  const grow = useGrow();
+  const grow = useGrow(), scale = useScale();
   const sum = slices.reduce((s, x) => s + x.value, 0) || 1;
   if (text || !slices.length) {
     return <DataTable caption={title} columns={['Segment', valueHeader, 'Share']} rows={slices.map((s) => [s.label, format(s.value), pctText(s.value / sum)])} />;
@@ -325,7 +325,7 @@ export function DonutChart({ slices, title, centerValue, centerLabel, format = (
   // squeezing it beside a bigger ring; the legend's height comes out of the spare room first.
   const tall = grow >= 220;
   const room = tall ? grow - 220 : grow;
-  size = Math.round(size + Math.min(room, 150) * 0.6);
+  size = Math.round(size * scale + Math.min(room, 150) * 0.6);
   let acc = 0;
   const arcs = slices.map((s) => {
     const a0 = (acc / sum) * Math.PI * 2;
@@ -406,7 +406,7 @@ export function VerticalBarChart({ items, title, valueHeader = 'Value', text, he
 }) {
   const [hover, setHover] = useState<{ key: string; x: number; y: number; w: number } | null>(null);
   const plotRef = useRef<HTMLDivElement>(null);
-  height += useGrow();
+  height = Math.round(height * useScale()) + useGrow();
   if (text || !items.length) return <DataTable caption={title} columns={['Segment', valueHeader]} rows={items.map((i) => [i.label, i.display])} />;
   const max = Math.max(...items.map((i) => i.value)) || 1;
   const show = (key: string, el: HTMLElement) => {
@@ -579,7 +579,8 @@ export function TrendRows({ rows, domain, axis, ticks, format }: {
 }) {
   const grow = useGrow();
   const [at, setAt] = useState<number | null>(null);
-  const h = Math.min(180, 44 + Math.floor(grow / Math.max(1, rows.length)));
+  const scale = useScale();
+  const h = Math.min(Math.round(180 * scale), Math.round(44 * scale) + Math.floor(grow / Math.max(1, rows.length)));
   const n = Math.max(0, ...rows.map((r) => r.values.length));
   const live = !!(ticks && format && n > 1);
   const pick = (e: PointerEvent<HTMLElement>) => {

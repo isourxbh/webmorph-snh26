@@ -326,7 +326,7 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
 
   // ---- fit to the screen (workflows): trim the rail to the main column, then let a short step grow to fill ----
   const fitKey = [plan.intent, plan.stages.map((s) => s.widgets.map((w) => w.id).join('+')).join('/'), plan.supporting.map((w) => w.id).join(','),
-    plan.pinned.map((w) => w.id).join(','), activeStage, plan.oneStageAtATime, plan.density, plan.columns, viewport.w, viewport.h, pinsOpen,
+    plan.pinned.map((w) => w.id).join(','), activeStage, plan.oneStageAtATime, plan.density, plan.columns, viewport.w, viewport.h, pinsOpen, plan.scale,
     // Your actions change a step's own height (a receipt appears, the playbook unlocks): measure again after each one,
     // but not on every live tick.
     widgetProps.db.receipts.length, widgetProps.db.incident?.confirmedAt ?? 0, widgetProps.db.incident?.actions.length ?? 0].join('|');
@@ -373,7 +373,9 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
     }
     const stageEl = main.querySelector<HTMLElement>('.stage.active') ?? main;
     const mainTop = main.getBoundingClientRect().top + window.scrollY;
-    const avail = window.innerHeight - mainTop - 20;
+    // With Large text everything is drawn larger, so the step and the rail may run past the screen by as much
+    // (the screen counts as that much taller), and charts and gauges never shrink to make room for the type.
+    const avail = (window.innerHeight - mainTop - 20) * plan.scale;
     // The step itself (pins below the step controls are extra and never count as content to stretch).
     const mainH = plan.oneStageAtATime ? stageEl.offsetHeight : main.offsetHeight;
     // Rows that can use free height (charts, long tables, timelines).

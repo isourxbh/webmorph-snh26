@@ -16,6 +16,7 @@ import {
 } from './engine/adaptation';
 import { CommandBar, IntentStrip } from './components/CommandBar';
 import { Canvas, WorkflowNav, anchorStage, anchorTo, type StepView } from './components/Canvas';
+import { ScaleContext } from './widgets/space';
 import {
   ClarifyCard, ContextBar, ExplainPanel, IncidentBanner, SimulatorPanel, TrayPanel, WorkspacesPanel, type Accent, type SimState, type Theme,
 } from './components/Panels';
@@ -534,9 +535,11 @@ export default function App() {
       {plan.navigation === 'stepper-top' && <WorkflowNav plan={plan} activeStage={activeStage} completed={completed} setStage={plan.oneStageAtATime ? goStage : jumpTo}
         position="top" stepView={stepView} setStepView={setStepView} completeStage={completeStage} onSave={openWorkspaces} />}
 
-      <Canvas plan={plan} widgetProps={widgetProps} handlers={handlers} ratings={learned.widgetWeights[session.intent] ?? {}}
-        activeStage={activeStage} completed={completed}
-        setStage={setStageQuiet} completeStage={completeStage} reducedMotion={!!ctx.a11y.reducedMotion} />
+      <ScaleContext.Provider value={plan.scale}>
+        <Canvas plan={plan} widgetProps={widgetProps} handlers={handlers} ratings={learned.widgetWeights[session.intent] ?? {}}
+          activeStage={activeStage} completed={completed}
+          setStage={setStageQuiet} completeStage={completeStage} reducedMotion={!!ctx.a11y.reducedMotion} />
+      </ScaleContext.Provider>
 
       {plan.navigation === 'stepper-bottom' && <WorkflowNav plan={plan} activeStage={activeStage} completed={completed} setStage={goStage} position="bottom" />}
 

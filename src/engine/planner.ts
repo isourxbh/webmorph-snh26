@@ -3,7 +3,7 @@ import { startOfDay, todayWindow } from '../data/generate';
 import { AREA_BY_ID, CATALOG, DASHBOARD_WIDGETS, META, SUBSUMES, SUMMARY_WIDGETS, type WidgetKind } from './catalog';
 import { INTENTS, PAIR_STAGES, PERIOD_STAGES, type IntentId } from './intents';
 import type { Entities, Urgency } from './entities';
-import type { Density, UIContext } from './context';
+import { LARGE_TEXT_SCALE, type Density, type UIContext } from './context';
 import type { Learned } from './adaptation';
 import { FIGURE_WIDGETS, MEASURES, countFigure } from '../data/measures';
 
@@ -50,6 +50,8 @@ export interface LayoutPlan {
   pinned: PlannedWidget[];
   tray: PlannedWidget[];
   columns: number;
+  /** Visual scale: charts and gauges are drawn this much larger than their base size (Large text). */
+  scale: number;
   density: Density;
   urgency: Urgency;
   navigation: 'none' | 'stepper-top' | 'stepper-bottom';
@@ -163,8 +165,8 @@ const PAIRABLE = new Set(['method_mix', 'region_breakdown', 'error_codes', 'top_
  * Bento pairing: consecutive full-width charts in a stage sit side by side instead of stacking
  * into wide, mostly empty rows. In an odd run the lead chart keeps the full row.
  */
-export function pairCharts(ws: PlannedWidget[], cols: number): { widgets: PlannedWidget[]; pairs: number } {
-  if (cols < 3) return { widgets: ws, pairs: 0 };
+export function pairCharts(ws: PlannedWidget[], cols: number, wide = cols >= 3): { widgets: PlannedWidget[]; pairs: number } {
+  if (!wide) return { widgets: ws, pairs: 0 };
   const out = ws.map((w) => ({ ...w }));
   let pairs = 0;
   for (let i = 0; i < out.length;) {
@@ -392,7 +394,10 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
   // Bento pairing for workflow stages on wide layouts.
   if (mode === 'workflow') {
     let pairs = 0;
-    stages = stages.map((st) => { const r = pairCharts(st.widgets, cols); pairs += r.pairs; return { ...st, widgets: r.widgets }; });
+    // Whether the screen is wide enough to pair comes from the device, not from Large text's column count: with
+    // Large text a desktop still pairs charts, so they keep their height instead of stacking.
+    const wide = columnsFor({ ...ctx, a11y: { ...ctx.a11y, largeText: false } }, mode) >= 3;
+    stages = stages.map((st) => { const r = pairCharts(st.widgets, cols, wide); pairs += r.pairs; return { ...st, widgets: r.widgets }; });
     if (pairs) decisions.push(`${pairs === 1 ? 'One pair' : `${pairs} pairs`} of widgets side by side`);
   }
 
@@ -406,7 +411,7 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
   const oneStageAtATime = stepView;
   if (oneStageAtATime) decisions.push(ctx.device === 'mobile' ? 'Phone: one step at a time, navigation at the bottom' : 'One step at a time (All steps shows everything)');
   if (ctx.a11y.screenReader) decisions.push('Screen reader: charts shown as tables');
-  if (ctx.a11y.largeText) decisions.push(`Large text: ${cols} column${cols > 1 ? 's' : ''}`);
+  if (ctx.a11y.largeText) decisions.push(`Large text: ${cols} column${cols > 1 ? 's' : ''}, charts and gauges ${Math.round((LARGE_TEXT_SCALE - 1) * 100)}% larger`);
   const pinnedCount = (learned.pinned[intent] ?? []).length;
   if (pinnedCount || hidden.size) decisions.push(`Your preferences: ${pinnedCount} pinned, ${hidden.size} hidden`);
 
@@ -415,7 +420,7 @@ export function planLayout({ intent, entities, ctx, learned, now }: PlanInput): 
 
   return {
     intent, label: def.label, verb: def.verb, icon: def.icon, mode, stages, supporting, pinned, tray,
-    columns: cols, density, urgency, navigation, oneStageAtATime, scope, headline, decisions,
+    columns: cols, scale: ctx.a11y.largeText ? LARGE_TEXT_SCALE : 1, density, urgency, navigation, oneStageAtATime, scope, headline, decisions,
   };
 }
 

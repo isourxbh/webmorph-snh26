@@ -33,3 +33,6 @@ export const DEFAULT_CONTEXT: UIContext = {
   device: 'desktop', width: 1440, height: 900, pointer: 'fine',
   a11y: { largeText: false, highContrast: false, reducedMotion: false, screenReader: false },
 };
+
+/** With Large text, charts and gauges are drawn this much larger than their base size, in step with the type. */
+export const LARGE_TEXT_SCALE = 1.15;
