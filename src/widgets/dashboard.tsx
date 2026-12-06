@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } f
 import { ALL_VALUES, ago, dateOf, groupBy, inr, inrExact, pct, plural, rateText, summarize, timeOf, type FilterKey, type Scope, type Summary } from '../data/query';
 import type { GatewayState } from '../data/types';
 import { ERROR_CODES } from '../data/generate';
-import { isOpenDispute, refundBatch, refundScopeLabel, scopedDisputes, scopedRefunds, scopedSettlements, shortOf } from '../data/scoped';
+import { isOpenDispute, refundBatch, refundScopeLabel, refundStatesOf, scopedDisputes, scopedRefunds, scopedSettlements, shortOf } from '../data/scoped';
 import { countFigure } from '../data/measures';
 import type { IntentId } from '../engine/intents';
 import { BrandName } from '../components/Icons';
@@ -356,10 +356,13 @@ export const refundsQueue: W = ({ db, scope, variant, openRecord, widen }) => {
   const rows = scopedRefunds(db, scope).sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending') || a.requestedTs - b.requestedTs);
   // Nothing matches: say so, with what lies outside, rather than an empty table.
   if (!rows.length) {
-    const pending = db.refunds.filter((r) => r.status === 'pending').length;
-    const keys = [...activeFilters(scope), ...(scope.timeDefault ? [] : TIME_KEYS)];
-    return <FilteredEmpty what={scope.statuses?.includes('pending') ? 'pending refunds' : 'refund requests'} label={refundScopeLabel(scope)} scope={scope} widen={widen} keys={keys}
-      outside={pending ? `${plural(pending, 'pending refund')} outside this scope.` : 'No refunds are pending anywhere.'} />;
+    // Records in the states asked for that lie outside the other filters ("2 rejected refunds outside this scope").
+    const states = refundStatesOf(scope);
+    const word = states.length ? states.join(' or ') : 'pending';
+    const elsewhere = db.refunds.filter((r) => (states.length ? states : ['pending']).includes(r.status)).length;
+    const keys = [...activeFilters(scope).filter((k) => k !== 'refundStates'), ...(scope.timeDefault ? [] : TIME_KEYS)];
+    return <FilteredEmpty what={states.length ? `${word} refunds` : 'refund requests'} label={refundScopeLabel({ ...scope, refundStates: undefined })} scope={scope} widen={widen} keys={keys}
+      outside={elsewhere ? `${plural(elsewhere, `${word} refund`)} outside this scope.` : `No refunds are ${word} anywhere.`} />;
   }
   return <DataTable maxRows={variant === 'compact' ? 5 : 8} columns={variant === 'compact' ? ['Refund', 'Amount', 'Status'] : ['Refund', 'Merchant', 'Amount', 'Reason', 'Requested', 'Status']}
     onRow={(i) => openRecord({ kind: 'refund', id: rows[i].id })} rowLabel={(i) => `Open refund ${rows[i].id}`}

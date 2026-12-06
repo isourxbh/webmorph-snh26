@@ -39,16 +39,16 @@ export type Turn =
   /** The data can't answer this as asked: what's missing, and what can be shown instead. */
   | { kind: 'unsupported'; message: string; note?: string; choices: Choice[]; result: IntentResult };
 
-type ListKey = 'methods' | 'regions' | 'statuses' | 'gateways' | 'banks' | 'merchants';
-const LIST_KEYS: ListKey[] = ['methods', 'regions', 'statuses', 'gateways', 'banks', 'merchants'];
+type ListKey = 'methods' | 'regions' | 'statuses' | 'refundStates' | 'gateways' | 'banks' | 'merchants';
+const LIST_KEYS: ListKey[] = ['methods', 'regions', 'statuses', 'refundStates', 'gateways', 'banks', 'merchants'];
 const KEY_OF: Record<CompareDim, ListKey> = { method: 'methods', merchant: 'merchants', gateway: 'gateways', region: 'regions', bank: 'banks' };
 const DIM_OF: Partial<Record<ListKey, CompareDim>> = { methods: 'method', merchants: 'merchant', gateways: 'gateway', regions: 'region', banks: 'bank' };
-const ALL: Record<ListKey, readonly string[]> = { methods: METHODS, regions: REGIONS, statuses: ['success', 'failed', 'pending', 'refunded'], gateways: GATEWAYS, banks: BANKS, merchants: MERCHANTS };
+const ALL: Record<ListKey, readonly string[]> = { methods: METHODS, regions: REGIONS, statuses: ['success', 'failed', 'pending', 'refunded'], refundStates: ['processed', 'rejected'], gateways: GATEWAYS, banks: BANKS, merchants: MERCHANTS };
 const KIND_LABEL: Record<CompareDim, [string, string]> = { method: ['payment method', 'payment methods'], merchant: ['merchant', 'merchants'], gateway: ['gateway', 'gateways'], region: ['region', 'regions'], bank: ['bank', 'banks'] };
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 /** A value as its chip reads ("Nimbus gateway", "North region", "Failed"). */
-const labelOf = (k: ListKey, v: string) => (k === 'gateways' ? `${v} gateway` : k === 'regions' ? `${v} region` : k === 'statuses' ? cap(v) : v);
+const labelOf = (k: ListKey, v: string) => (k === 'gateways' ? `${v} gateway` : k === 'regions' ? `${v} region` : k === 'statuses' || k === 'refundStates' ? cap(v) : v);
 
 /** Chips for a scope, in the order a request's own chips come: period, methods, regions, statuses, gateways, banks, merchants, amounts, urgency. */
 export function mentionsFor(e: Entities): Entities['mentions'] {
@@ -62,6 +62,7 @@ export function mentionsFor(e: Entities): Entities['mentions'] {
   list('methods');
   list('regions');
   s.statuses?.forEach((x) => out.push({ key: 'statuses', label: cap(x), value: x }));
+  s.refundStates?.forEach((x) => out.push({ key: 'refundStates', label: cap(x), value: x }));
   list('gateways');
   list('banks');
   list('merchants');
@@ -190,8 +191,8 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
   let compare = p.compare;
   let timeExplicit = p.timeExplicit;
   // An exclusion in the follow-up ("except Kestrel") takes values away; it names none to filter to.
-  const outOf = (k: ListKey) => [...new Set([...(d.removed[k] ?? []), ...(k !== 'statuses' ? n.scope.exclude?.[k] ?? [] : [])])];
-  const named = (k: ListKey) => (k !== 'statuses' && n.scope.exclude?.[k] ? [] : (n.scope[k] as string[] | undefined) ?? []).filter((v) => !outOf(k).includes(v));
+  const outOf = (k: ListKey) => [...new Set([...(d.removed[k] ?? []), ...(DIM_OF[k] ? n.scope.exclude?.[k as FilterKey] ?? [] : [])])];
+  const named = (k: ListKey) => (DIM_OF[k] && n.scope.exclude?.[k as FilterKey] ? [] : (n.scope[k] as string[] | undefined) ?? []).filter((v) => !outOf(k).includes(v));
   const exclude: Partial<Record<FilterKey, string[]>> = { ...p.scope.exclude };
 
   // Lists: replaced by what is named, added to ("too", "also"), or taken away from ("without").
@@ -226,18 +227,19 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
       const L = (vs: string[]) => vs.map((v) => labelOf(k, v)).join(', ');
       if (rem.length && !said.length) changed.push(`without ${L(rem)}`);
       else if (!before.length) changed.push(L(after));
-      else if (!after.length) changed.push(`every ${k === 'statuses' ? 'status' : KIND_LABEL[DIM_OF[k]!][0]}`);
+      else if (!after.length) changed.push(`every ${k === 'statuses' ? 'status' : k === 'refundStates' ? 'refund status' : KIND_LABEL[DIM_OF[k]!][0]}`);
       else if (after.length > before.length && before.every((v) => after.includes(v))) changed.push(`${L(after.filter((v) => !before.includes(v)))} added`);
       else changed.push(`${L(after)} instead of ${L(before)}`);
       (scope as Record<string, unknown>)[k] = after.length ? after : undefined;
-      if (k !== 'statuses') {
-        if (fromAll && !said.length && after.length && !(compare && dim === compare.dim)) exclude[k] = ALL[k].filter((v) => !after.includes(v));
+      if (DIM_OF[k]) {
+        if (fromAll && !said.length && after.length && !(compare && dim === compare.dim)) exclude[k as FilterKey] = ALL[k].filter((v) => !after.includes(v));
         else delete exclude[k as FilterKey];
       }
     } else if (before.length) keptKeys.add(k);
   }
   // A new task does not inherit the old one's status filter ("failed" belongs to the investigation, not to refunds).
   if (kind === 'switch' && !n.scope.statuses?.length && scope.statuses?.length) { delete scope.statuses; keptKeys.delete('statuses'); }
+  if (kind === 'switch' && !n.scope.refundStates?.length && scope.refundStates?.length) { delete scope.refundStates; keptKeys.delete('refundStates'); }
 
   // The period: replaced when one is named, moved by "the day before", dropped by "any time".
   // Two periods side by side ("today vs yesterday") stay side by side: one period named on its own during the
@@ -601,7 +603,9 @@ export function converse(text: string, prev: View | null, learned?: Learned, now
   // The answer to the question on screen, typed: the same as picking it.
   const answer = asked && answerOf(text, asked);
   if (answer) return { kind: 'apply', answer, result: { ...asked.result, intent: answer.intent, entities: answer.entities, needsClarification: false, clarifyReason: undefined } };
-  let r = detectIntent(text, learned, now);
+  // On a refund view a state said alone ("only rejected", "what about processed?") is the refunds' state.
+  const refundState = prev?.intent === 'process_refunds' && !/\brefund/i.test(text) && /\b(processed|approved|completed|rejected|denied|declined|refused)\b/i.test(text);
+  let r = detectIntent(refundState ? `${text} refunds` : text, learned, now);
   const n = normalise(repairQuery(text).text);
   // "Compare with yesterday" on a view of today: the view's period and the one named, side by side.
   if (prev && !r.entities.periods && !r.entities.compare && /\b(?:compar\w*|vs|versus|against|than)\b/.test(n)) {

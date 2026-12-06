@@ -17,13 +17,14 @@ const LIST_KEYS = ['merchants', 'methods', 'gateways', 'banks', 'regions'] as co
 /** Stable identity of a scope (no timestamps): receipts and derived progress are keyed by it. */
 export function scopeKey(scope: Scope): string {
   return JSON.stringify([scope.timeLabel ?? '', ...LIST_KEYS.map((k) => [...(scope[k] ?? [])].sort().join('+')), scope.minAmount ?? '', scope.maxAmount ?? '',
-    ...(scope.minExclusive || scope.maxExclusive ? [!!scope.minExclusive, !!scope.maxExclusive] : [])]);
+    ...(scope.minExclusive || scope.maxExclusive ? [!!scope.minExclusive, !!scope.maxExclusive] : []), ...(scope.refundStates?.length ? [[...scope.refundStates].sort().join('+')] : [])]);
 }
 
 /** Readable scope for previews and receipts: "Saffron Kitchen · Card", or "All merchants". */
 export function scopeLabel(scope: Scope, opts: { time?: boolean; empty?: string } = {}): string {
   const parts: string[] = [];
   if (opts.time && scope.timeLabel) parts.push(scope.timeLabel);
+  if (scope.refundStates?.length) parts.push(scope.refundStates.map((x) => x[0].toUpperCase() + x.slice(1)).join(' / '));
   for (const k of LIST_KEYS) { const w = filterWords(scope, k); if (w) parts.push(w); }
   if (scope.minAmount !== undefined) parts.push(minLabel(scope));
   if (scope.maxAmount !== undefined) parts.push(maxLabel(scope));
@@ -54,12 +55,17 @@ function linkedInScope(db: Database, scope: Scope, rec: { txId: string; merchant
   return !!t && applyScope([t], { methods: scope.methods, gateways: scope.gateways, banks: scope.banks, regions: scope.regions }).length > 0;
 }
 
+/** The refund states a scope asks for ("pending", "processed", "rejected"); none named is every state. */
+export const refundStatesOf = (scope: Scope): Refund['status'][] => [...(scope.statuses?.includes('pending') ? ['pending' as const] : []), ...(scope.refundStates ?? [])];
 /**
- * Refunds in scope; a period the request named applies to when the refund was requested. "Pending" in the request
- * is the refund's own state: the queue under a Pending chip lists pending refunds only, never processed ones.
+ * Refunds in scope; a period the request named applies to when the refund was requested. "Pending", "processed"
+ * and "rejected" in the request are the refund's own state, never its payment's: the queue under a Processed chip
+ * lists processed refunds only.
  */
-export const scopedRefunds = (db: Database, scope: Scope): Refund[] =>
-  db.refunds.filter((r) => (!scope.statuses?.includes('pending') || r.status === 'pending') && linkedInScope(db, scope, r, r.requestedTs));
+export const scopedRefunds = (db: Database, scope: Scope): Refund[] => {
+  const states = refundStatesOf(scope);
+  return db.refunds.filter((r) => (!states.length || states.includes(r.status)) && linkedInScope(db, scope, r, r.requestedTs));
+};
 /** What the refund queue covers, in words: "Yesterday · Card · Saffron Kitchen" (a period only when one was named). */
 export const refundScopeLabel = (scope: Scope) => scopeLabel(scope, { time: !scope.timeDefault, empty: 'all merchants' });
 /** Disputes in scope; a period the request named applies to when the dispute was opened ("open" is its state now). */

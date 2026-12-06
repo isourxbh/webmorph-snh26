@@ -5,7 +5,7 @@ import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS } from '../data/generate';
 import { MEASURES, countFigure, rankRows, type MeasureKey, type Rank } from '../data/measures';
 import type { Question } from '../engine/entities';
 import { copyText, useFlash } from '../components/clipboard';
-import { compareSegments, isOpenDispute, scopeLabel, scopedDisputes, scopedRefunds, type CompareDim } from '../data/scoped';
+import { compareSegments, isOpenDispute, refundStatesOf, scopeLabel, scopedDisputes, scopedRefunds, type CompareDim } from '../data/scoped';
 import { inPeriod } from '../data/periods';
 import { BrandMark, BrandName, Icon } from '../components/Icons';
 import { DataTable, DonutChart, HatchBar, Kpi, KpiRow, LineChart, RowFills, type DonutSlice } from './primitives';
@@ -490,6 +490,23 @@ export const disputeSummary: W = ({ db, scope, entities }) => {
 };
 
 export const refundSummary: W = ({ db, scope, entities }) => {
+  // A history ("processed refunds", "rejected refunds"): the counts and amounts of the states asked, as the queue
+  // lists them; pending figures would describe records the page does not show.
+  const states = refundStatesOf(scope);
+  if (states.length && !states.includes('pending')) {
+    const shown = scopedRefunds(db, scope);
+    const latest = shown.reduce((a, r) => Math.max(a, r.requestedTs), 0);
+    return (
+      <KpiRow>
+        {states.flatMap((st) => {
+          const xs = shown.filter((r) => r.status === st);
+          return [<Kpi key={`${st}-n`} label={`${st[0].toUpperCase()}${st.slice(1)} refunds`} value={String(xs.length)} />,
+            <Kpi key={`${st}-a`} label={`Amount ${st}`} value={inr(xs.reduce((a, r) => a + r.amount, 0))} />];
+        })}
+        <Kpi label="Latest request" value={shown.length ? ago(latest, db.now) : '—'} />
+      </KpiRow>
+    );
+  }
   const pending = scopedRefunds(db, scope).filter((r) => r.status === 'pending');
   const oldest = pending.reduce((a, r) => Math.min(a, r.requestedTs), db.now);
   return (

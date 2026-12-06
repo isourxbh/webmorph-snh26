@@ -1,4 +1,6 @@
-import type { Attempt, PaymentMethod, Region, Transaction, TxStatus } from './types';
+import type { Attempt, PaymentMethod, Refund, Region, Transaction, TxStatus } from './types';
+/** A refund's own decided state, kept apart from its payment's status ("processed refunds", "rejected refunds"). */
+export type RefundState = Exclude<Refund['status'], 'pending'>;
 import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS } from './generate';
 
 /** A data scope derived from the user's intent (time range, filters…). Widgets render inside it. */
@@ -13,6 +15,8 @@ export interface Scope {
   /** "today" / "yesterday": the calendar day (start of day), for data that comes in daily batches. */
   day?: number;
   statuses?: TxStatus[];
+  /** Refunds in these decided states only. "Pending" stays in `statuses`, which refund views read as the refund's state. */
+  refundStates?: RefundState[];
   methods?: PaymentMethod[];
   gateways?: string[];
   banks?: string[];

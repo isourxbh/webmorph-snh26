@@ -64,6 +64,12 @@ const STATUS_WORDS: [RegExp, TxStatus][] = [
   [/\brefunded\b/, 'refunded'],
   [/\b(successful|succeeded|completed)\b/, 'success'],
 ];
+/** A refund's decided state next to the word refund: "processed refunds", "refunds that were rejected", "refunds I approved". */
+const STATE_NEAR = (w: string) => new RegExp(`\\b(?:${w})\\s+(?:\\w+\\s+){0,2}refunds?\\b|\\brefunds?\\s+(?:(?:that|which|i|we|you|were|was|have|has|been|got|already|just)\\s+){0,3}(?:${w})\\b`);
+const REFUND_STATES: ['processed' | 'rejected', RegExp][] = [
+  ['processed', STATE_NEAR('processed|approved|completed|issued|paid out|done')],
+  ['rejected', STATE_NEAR('rejected|denied|declined|refused')],
+];
 /** Payment methods this console does not track: mentioned → explained, not silently ignored. */
 const UNSUPPORTED_METHODS: RegExp[] = [
   /\bcash[- ]on[- ]delivery\b|\bcod\b/, /\bcash\b/, /\bcheques?\b/, /\b(crypto\w*|bitcoin|btc|ethereum)\b/,
@@ -914,9 +920,17 @@ export function extractEntities(typed: string, now: number): Entities {
 
   // Words like "refund" or "settle" must not become a status filter; only explicit status adjectives do.
   // An outcome left out ("not failed") keeps every other outcome, each named.
+  // A refund's own state ("processed refunds", "refunds I approved", "rejected refunds"): its own filter, never the
+  // payment's status ("declined" there is the refund's, not a failed payment). "Pending refunds" stays a status.
+  const refundStates = REFUND_STATES.filter(([, re]) => re.test(t)).map(([s]) => s);
+  if (refundStates.length) {
+    scope.refundStates = refundStates;
+    refundStates.forEach((s) => mentions.push({ key: 'refundStates', label: s[0].toUpperCase() + s.slice(1), value: s }));
+  }
+  const tStatus = refundStates.length ? REFUND_STATES.reduce((x, [, re]) => x.replace(new RegExp(re.source, 'g'), ' refunds '), t) : t;
   const statusesIn = (x: string) => STATUS_WORDS.filter(([re]) => re.test(x)).map(([, s]) => s);
   const outStatuses = tOut ? statusesIn(tOut) : [];
-  const said = statusesIn(t);
+  const said = statusesIn(tStatus);
   const statuses = said.length ? said : outStatuses.length ? (['success', 'failed', 'pending', 'refunded'] as TxStatus[]).filter((x) => !outStatuses.includes(x)) : [];
   if (statuses.length) { scope.statuses = statuses; statuses.forEach((s) => mentions.push({ key: 'statuses', label: s[0].toUpperCase() + s.slice(1), value: s })); }
 

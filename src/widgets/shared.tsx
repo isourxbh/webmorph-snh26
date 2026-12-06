@@ -203,7 +203,7 @@ export const actionScope = (scope: Scope, opts: { time?: boolean; empty?: string
 export const latestReceipt = (db: Database, kind: ReceiptKind, key: string) => db.receipts.find((r) => r.kind === kind && r.scopeKey === key);
 
 /** Filters that can hide results, with a readable description of what is active. */
-export const NARROWING: (keyof Scope)[] = ['methods', 'regions', 'gateways', 'banks', 'merchants', 'minAmount', 'maxAmount'];
+export const NARROWING: (keyof Scope)[] = ['methods', 'regions', 'gateways', 'banks', 'merchants', 'refundStates', 'minAmount', 'maxAmount'];
 export const activeFilters = (scope: Scope) => NARROWING.filter((k) => scope[k] !== undefined && (!Array.isArray(scope[k]) || (scope[k] as unknown[]).length));
 export const filterText = (scope: Scope) => activeFilters(scope).map((k) => Array.isArray(scope[k]) ? filterWords(scope, k as FilterKey)! : k === 'minAmount' ? minLabel(scope) : maxLabel(scope)).join(', ');
 /** Everything that sets the time window (`day` is a settlement day, e.g. "yesterday's settlements"). */

@@ -7,6 +7,7 @@ import { incidentStatus, OBSERVE_MIN, TRANSIENT } from './data/incident';
 import type { Dispute, Transaction } from './data/types';
 import { derivedCompletion } from './data/progress';
 import { detectIntent } from './engine/detect';
+import { converse, type View } from './engine/converse';
 import { packPinned, planLayout, type PlannedWidget } from './engine/planner';
 import { DEFAULT_CONTEXT } from './engine/context';
 import { emptyLearned, togglePin } from './engine/adaptation';
@@ -25,11 +26,94 @@ const request = (q: string) => {
   return { r, plan, scope: plan.scope };
 };
 const noop = () => undefined;
+const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 const render = (id: string, scope: Scope, intent: IntentId = 'overview', entities = detectIntent('', undefined, store.get().now).entities) => {
   const props: WidgetProps = { db: store.get(), scope, variant: 'full', intent, entities, refine: noop, completeStage: noop, goIntent: noop, widen: noop, openRecord: noop };
   const W = WIDGETS[id];
   return renderToStaticMarkup(<W {...props} />);
 };
+
+describe('a refund\'s own state is searched as asked (round 2)', () => {
+  it('“processed”, “approved” and “rejected” refunds list only that state, from the raw rows, and never offer a batch', () => {
+    store.reset();
+    const db0 = store.get();
+    // The operator's journey: approve one pending refund in its drawer, reject another (the drawer's own actions).
+    const pend = db0.refunds.filter((r) => r.status === 'pending');
+    const approved = pend.find((r) => !r.flagged)!;
+    const rejected = pend.find((r) => r.id !== approved.id && r.merchant !== approved.merchant)!;
+    api.processRefunds([approved.id]);
+    api.rejectRefund(rejected.id);
+    const db = store.get();
+    const ids = (q: string) => { const { scope } = request(q); return scopedRefunds(db, scope).map((r) => r.id).sort(); };
+    const raw = (status: string, m?: string) => db.refunds.filter((r) => r.status === status && (!m || r.merchant === m)).map((r) => r.id).sort();
+
+    for (const [q, status, m] of [
+      [`Show processed refunds for ${approved.merchant}`, 'processed', approved.merchant], [`show approved refunds for ${approved.merchant}`, 'processed', approved.merchant],
+      ['Show processed refunds', 'processed', undefined], [`show rejected refunds for ${rejected.merchant}`, 'rejected', rejected.merchant], ['show rejected refunds', 'rejected', undefined],
+    ] as const) {
+      const { r, scope } = request(q);
+      expect(r.intent, q).toBe('process_refunds');
+      expect(scope.refundStates, q).toEqual([status]);
+      expect(scope.statuses, q).toBeUndefined(); // the refund's state, never its payment's status
+      expect(r.entities.mentions.map((x) => x.label), q).toContain(status[0].toUpperCase() + status.slice(1));
+      expect(ids(q), q).toEqual(raw(status, m));
+      // The queue lists exactly those; the summary counts them; no batch is offered from a history.
+      const queue = render('refunds_queue', scope, 'process_refunds', r.entities);
+      const shown = [...queue.matchAll(/aria-label="Open refund (RF-[\w-]+)"/g)].map((x) => x[1]);
+      expect(shown.length, q).toBe(Math.min(8, raw(status, m).length));
+      expect(shown.every((id) => raw(status, m).includes(id)), q).toBe(true);
+      expect(text(render('refund_summary', scope, 'process_refunds', r.entities)), q).toContain(`${status[0].toUpperCase()}${status.slice(1)} refunds ${raw(status, m).length}`);
+      expect(render('refund_bulk', scope, 'process_refunds', r.entities), q).not.toMatch(/>Process \d+ refund/);
+    }
+    // The approved one shows as processed and has left the pending queue; the rejected one likewise.
+    expect(ids(`Show processed refunds for ${approved.merchant}`)).toContain(approved.id);
+    expect(ids(`Show pending refunds for ${approved.merchant}`)).not.toContain(approved.id);
+    expect(ids(`show rejected refunds for ${rejected.merchant}`)).toContain(rejected.id);
+    expect(ids(`Show pending refunds for ${rejected.merchant}`)).not.toContain(rejected.id);
+    // Both states at once; the pending queue as before.
+    expect(ids('show pending and processed refunds')).toEqual([...raw('pending'), ...raw('processed')].sort());
+    // Zero matches: said, with the chip, and never a batch.
+    const none = db.refunds.map((r) => r.merchant).find((m) => !db.refunds.some((r) => r.merchant === m && r.status === 'rejected'));
+    if (none) {
+      const { r, scope } = request(`show rejected refunds for ${none}`);
+      expect(ids(`show rejected refunds for ${none}`)).toEqual([]);
+      expect(text(render('refunds_queue', scope, 'process_refunds', r.entities))).toContain(`No rejected refunds for ${none}.`);
+      expect(text(render('refund_summary', scope, 'process_refunds', r.entities))).toContain('Rejected refunds 0');
+    }
+    // "Declined" about payments stays a payment status.
+    expect(request('refunds for declined payments').scope.refundStates).toBeUndefined();
+  });
+
+  it('on a refund view, a state said alone is the refunds\' state; a new task drops it', () => {
+    const now = store.get().now;
+    let view: View = { intent: 'overview', entities: detectIntent('', undefined, now).entities, query: '' };
+    const say = (q: string) => { const t = converse(q, view, undefined, now); if (t.kind !== 'apply') throw new Error(`${q}: ${t.kind}`); view = { intent: t.result.intent, entities: t.result.entities, query: q }; return view.entities.mentions.map((m) => m.label); };
+    expect(say('show processed refunds')).toEqual(['Processed']);
+    expect(say('for Monsoon Travels')).toEqual(['Processed', 'Monsoon Travels']);
+    expect(say('only rejected')).toEqual(['Rejected', 'Monsoon Travels']);
+    expect(say('what about approved?')).toEqual(['Processed', 'Monsoon Travels']);
+    say('show failed payments today');
+    expect(view.entities.scope.refundStates).toBeUndefined();
+  });
+
+  it('a refund requested exactly at the three-day cutoff is counted once (B1 boundary, fixed fixture)', () => {
+    store.reset();
+    const db = store.get();
+    const tx = db.transactions.find((t) => t.status === 'success')!;
+    const base = { txId: tx.id, merchant: tx.merchant, amount: 500, reason: 'Fixture', status: 'pending' as const, flagged: false };
+    const atCut = { ...base, id: 'RF-CUT', requestedTs: db.now - 3 * 86_400_000 };
+    const justBefore = { ...base, id: 'RF-OLD', requestedTs: db.now - 3 * 86_400_000 - 1 };
+    const withFixture = { ...db, refunds: [...db.refunds, atCut, justBefore] };
+    const ids = (q: string) => scopedRefunds(withFixture, request(q).scope).map((r) => r.id);
+    const older = ids('Pending refunds older than 3 days'), recent = ids('Pending refunds in the last 3 days');
+    expect(recent).toContain('RF-CUT');
+    expect(older).not.toContain('RF-CUT');
+    expect(older).toContain('RF-OLD');
+    expect(recent).not.toContain('RF-OLD');
+    expect(older.filter((id) => recent.includes(id))).toEqual([]);
+    expect([...older, ...recent].sort()).toEqual(withFixture.refunds.filter((r) => r.status === 'pending').map((r) => r.id).sort());
+  });
+});
 
 describe('scoped actions act on exactly what they show', () => {
   it('a date that could not be read holds the bulk refund until the dates are chosen (B4)', () => {
