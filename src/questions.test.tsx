@@ -7,7 +7,7 @@ import { listOf, planLayout } from './engine/planner';
 import { DEFAULT_CONTEXT } from './engine/context';
 import { emptyLearned, learnCorrection, type Learned } from './engine/adaptation';
 import { INTENT_LIST, type IntentId } from './engine/intents';
-import { MERCHANTS, generateDatabase } from './data/generate';
+import { MERCHANTS, generateDatabase, startOfDay } from './data/generate';
 import { applyScope, inr, type Scope } from './data/query';
 import { MEASURES, rankRows } from './data/measures';
 import { compareSegments, isOpenDispute, scopedDisputes, scopedRefunds, segmentPair, segmentSides } from './data/scoped';
@@ -355,6 +355,38 @@ describe('one value against another: “is Kestrel healthier than Aurora?”', (
       expect(trend).toMatch(/Kestrel peak ₹[\d.]+ L ahead in \d of 7 days/);
       expect(trend).not.toMatch(/%/);
     }
+  });
+
+  it('“Compare A vs B by <measure>” answers on that measure, never on success rate in its place (A1)', () => {
+    // A pair whose volume leader is not its success-rate leader, so a silent fallback would show.
+    const yest = applyScope(db.transactions, { from: startOfDay(NOW) - 86_400_000, to: startOfDay(NOW) - 1 });
+    const of = (m: string) => {
+      const txs = yest.filter((t) => t.merchant === m), settled = txs.filter((t) => t.status !== 'pending');
+      return { volume: txs.reduce((n, t) => n + t.amount, 0), rate: settled.filter((t) => t.status === 'success' || t.status === 'refunded').length / settled.length };
+    };
+    const [a, b] = MERCHANTS.flatMap((x, i) => MERCHANTS.slice(i + 1).map((y) => [x, y])).find(([x, y]) => (of(x).volume > of(y).volume) !== (of(x).rate > of(y).rate))!;
+    const [hi, lo] = of(a).volume > of(b).volume ? [a, b] : [b, a];
+    for (const q of [`Compare ${a} vs ${b} in terms of volume yesterday`, `compare ${a} vs ${b} by volume yesterday`, `${a} vs ${b} volume yesterday`]) {
+      const { v, p } = ask(q);
+      expect(v.entities.compare, q).toMatchObject({ values: [a, b], rank: { by: 'volume' } });
+      expect(text(render('answer', v, p.scope)), q).toBe(`${hi} has more payment volume than ${lo} yesterday, ${inr(of(hi).volume)} vs ${inr(of(lo).volume)}`);
+      expect(p.stages.flatMap((st) => st.widgets.map((w) => w.title)), q).toEqual(['Answer', 'Merchants by payment volume', 'Payment volume over time']);
+    }
+    // The same pair on success rate keeps its own answer: the other merchant leads.
+    const rate = ask(`Compare ${a} vs ${b} in terms of success rate yesterday`);
+    expect(rate.v.entities.compare?.rank).toBeUndefined();
+    expect(text(render('comparison', rate.v, rate.p.scope))).toContain(`${hi === a ? b : a} leads ${hi} by`);
+    // Revenue and latency are read too; a failure rate is a rate, never a count of failed payments.
+    expect(ask('compare upi vs card by revenue').v.entities.compare?.rank).toEqual({ by: 'revenue' });
+    expect(ask('compare kestrel vs aurora by latency').v.entities.compare?.rank).toEqual({ by: 'latency' });
+    expect(ask('compare kestrel vs aurora by failure rate').v.entities.compare?.rank).toBeUndefined();
+    // Words that describe the payments filter them; they are not the measure.
+    expect(ask('compare failed upi vs card payments').v.entities.compare?.rank).toBeUndefined();
+    // A measure the console does not keep is said so, not swapped for success rate in silence.
+    const aov = ask(`compare ${a} vs ${b} by aov yesterday`);
+    expect(aov.v.entities.compare?.rank).toBeUndefined();
+    expect(aov.v.entities.ignored?.[0]).toMatchObject({ chip: '“aov” not a measure' });
+    expect(aov.v.entities.ignored?.[0].note).toMatch(/^“aov” isn't a measure this console keeps — comparing by success rate/);
   });
 
   it('“which has more X, A or B?” names the leader and the other one, also when the first named leads', () => {

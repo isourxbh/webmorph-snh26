@@ -749,6 +749,35 @@ export function measureIn(t: string): MeasureKey | undefined {
   return MEASURE_WORDS.find(([re]) => re.test(t))?.[1];
 }
 
+/** Measures named outright, as nouns: "volume", "latency", "failure rate". "Failed payments" names a filter instead. */
+const MEASURE_NOUN = /\b(volumes?|gtv|tpv|revenue|sales|gmv|turnover|earnings|income|latency|speed|response times?|(?:success|approval|conversion|failure|decline|error) rates?|failures|declines|traffic)\b(?!\s+(?:payments?|transactions?|txns?|orders?))/;
+const BY_PHRASE = /\b(?:by|in terms of|based on|on the basis of|measured by)\s+(?:the\s+)?(?:their\s+)?((?:[\w-]+\s*){1,3})/;
+const MEASURES_SAID = 'success rate, failures, payment volume, net revenue, payments or latency';
+/** Measures people ask for that this console does not keep. */
+const UNKEPT_MEASURE = /\b(aov|average (?:order|ticket|basket) (?:value|size)|ticket size|basket size|refunds?|refund rate|chargebacks?|disputes?|margins?|fees?|mdr|retention|churn|nps|customers|users|profit margin)\b/;
+
+/**
+ * The measure two named values are compared by: "by volume", "in terms of latency", "Kestrel vs Aurora latency".
+ * Words that describe the payments ("failed UPI and card payments") filter them; they are not the measure.
+ */
+export function namedMeasure(t: string): { rank?: Rank; unkept?: string } {
+  // A failure rate is the other side of the success rate, never a count of failed payments: traffic differs.
+  const of = (p: string) => (/\b(failure|decline|error) rates?\b/.test(p) ? 'success' : MEASURE_WORDS.find(([re]) => re.test(p))?.[1]);
+  const by = t.match(BY_PHRASE);
+  const said = by && of(by[1]);
+  if (said) return { rank: { by: said } };
+  const noun = t.match(MEASURE_NOUN);
+  const m = noun && of(noun[0]);
+  if (m) return { rank: { by: m } };
+  if (!by) return {};
+  // "in terms of growth yesterday": the measure asked for ends where the period or the next clause begins.
+  const words = by[1].trim().split(/\s+/);
+  const end = words.findIndex((w) => /^(today|yesterday|this|last|past|over|in|on|for|during|since|from|and|vs|versus|between)$/.test(w));
+  const asked = words.slice(0, end < 0 ? undefined : end).join(' ');
+  const unkept = asked.match(UNKEPT_MEASURE)?.[0] ?? (/\bin terms of\b/.test(by[0]) && asked ? asked : undefined);
+  return unkept ? { unkept } : {};
+}
+
 /** "rank the gateways by latency": a ranking with no superlative puts the highest value first. */
 export function rankOf(t: string): Rank | undefined {
   const m = measureIn(t);
@@ -1009,7 +1038,16 @@ export function extractEntities(typed: string, now: number): Entities {
     const rank = rankOf(t);
     if (rank) compare = { ...compare, rank };
   }
-  const asked = question?.kind === 'rank' && compare?.rank !== question.rank ? undefined : question;
+  let pairQuestion: Question | undefined;
+  if (!question && compare && !compare.rank && best && !periods) {
+    // "Compare Lumen Books vs Saffron Kitchen by volume": the named values are set against each other by the measure
+    // named and answered on it ("Saffron Kitchen has more payment volume than Lumen Books"), never by success rate in
+    // its place. Success rate is what a comparison shows anyway. A measure this console does not keep is said so.
+    const { rank, unkept } = namedMeasure(t);
+    if (rank && rank.by !== 'success') { compare = { ...compare, rank }; pairQuestion = { kind: 'rank', dim: compare.dim, rank }; }
+    else if (unkept) ignored.push({ term: unkept, chip: `“${unkept}” not a measure`, note: `“${unkept}” isn't a measure this console keeps — comparing by success rate. Ask by ${MEASURES_SAID}` });
+  }
+  const asked = question?.kind === 'rank' && compare?.rank !== question.rank ? undefined : question ?? pairQuestion;
   return { scope, urgency, urgencyTerms: [...strong, ...weak], compare, ...(compareIssue ? { compareIssue } : {}), ...(periods ? { periods } : {}), ...(split ? { split } : {}), mentions, timeExplicit: !!time || !!periods, ...(ignored.length ? { ignored } : {}), focus, ...(asked ? { question: asked } : {}) };
 }
 
