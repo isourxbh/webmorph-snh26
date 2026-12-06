@@ -1,7 +1,7 @@
 import type { Attempt, PaymentMethod, Refund, Region, Transaction, TxStatus } from './types';
 /** A refund's own decided state, kept apart from its payment's status ("processed refunds", "rejected refunds"). */
 export type RefundState = Exclude<Refund['status'], 'pending'>;
-import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS } from './generate';
+import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS, startOfDay } from './generate';
 
 /** A data scope derived from the user's intent (time range, filters…). Widgets render inside it. */
 export interface Scope {
@@ -217,6 +217,14 @@ export const LOCALE = 'en-IN';
 export const CLOCK = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const;
 export const timeOf = (ts: number) => new Date(ts).toLocaleTimeString(LOCALE, CLOCK);
 export const dateOf = (ts: number) => new Date(ts).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' });
+/**
+ * A clock time, dated when it is not today ("22:21", "22:21 yesterday", "22:21, 4 Dec"): just after midnight an
+ * incident that began last night is never read as today's.
+ */
+export function whenOf(ts: number, now: number): string {
+  const sod = startOfDay(now);
+  return ts >= sod ? timeOf(ts) : ts >= sod - 86_400_000 ? `${timeOf(ts)} yesterday` : `${timeOf(ts)}, ${dateOf(ts)}`;
+}
 export function ago(ts: number, now: number) {
   const m = Math.round((now - ts) / 60_000);
   if (m < 1) return 'just now';

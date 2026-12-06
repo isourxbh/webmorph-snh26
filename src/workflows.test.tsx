@@ -8,6 +8,7 @@ import type { Dispute, Transaction } from './data/types';
 import { derivedCompletion } from './data/progress';
 import { detectIntent } from './engine/detect';
 import { converse, type View } from './engine/converse';
+import { generateDatabase, startOfDay } from './data/generate';
 import { packPinned, planLayout, type PlannedWidget } from './engine/planner';
 import { DEFAULT_CONTEXT } from './engine/context';
 import { emptyLearned, togglePin } from './engine/adaptation';
@@ -112,6 +113,47 @@ describe('a refund\'s own state is searched as asked (round 2)', () => {
     expect(recent).not.toContain('RF-OLD');
     expect(older.filter((id) => recent.includes(id))).toEqual([]);
     expect([...older, ...recent].sort()).toEqual(withFixture.refunds.filter((r) => r.status === 'pending').map((r) => r.id).sort());
+  });
+});
+
+describe('the incident evidence names its cause and dates last night (round 2)', () => {
+  const at = (iso: string) => new Date(iso).getTime();
+  const renderWith = (db: ReturnType<typeof generateDatabase>, id: string, scope: Scope, intent: IntentId = 'investigate_failures') => {
+    const props: WidgetProps = { db, scope, variant: 'full', intent, entities: detectIntent('', undefined, db.now).entities, refine: noop, completeStage: noop, goIntent: noop, widen: noop, openRecord: noop };
+    const W = WIDGETS[id];
+    return renderToStaticMarkup(<W {...props} />);
+  };
+  const scopeAt = (q: string, now: number) => { const r = detectIntent(q, undefined, now); return planLayout({ intent: r.intent!, entities: r.entities, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now }).scope; };
+  const rows = (html: string) => [...html.matchAll(/<li class="sev-[^"]*">([\s\S]*?)<\/li>/g)].map((m) => text(m[1]));
+
+  it('the “likely cause” label sits on the Kestrel rollout row only, and on no row when the deploy is unrelated or absent', () => {
+    for (const scenario of ['linked', 'unrelated', 'none'] as const) {
+      const now = at('2026-12-04T15:30:00');
+      const db = generateDatabase(now, 2026, scenario);
+      const html = renderWith(db, 'related_events', scopeAt("Investigate today's failed transactions", now));
+      const labelled = rows(html).filter((r) => /likely cause/.test(r));
+      if (scenario === 'linked') {
+        expect(labelled).toHaveLength(1);
+        expect(labelled[0]).toMatch(/Kestrel gateway v4\.12 rolled out/);
+      } else expect(labelled, scenario).toEqual([]);
+    }
+  });
+
+  it('just after midnight, a since-midnight view dates the onset and the events of last night', () => {
+    const now = at('2026-12-04T01:30:00');
+    const db = generateDatabase(now);
+    const scope = scopeAt("Investigate today's failed transactions", now);
+    expect(scope.timeLabel).toBe('Today');
+    const onset = rootCauseOf(db, scope).onset!;
+    expect(onset).toBeLessThan(startOfDay(now));
+    expect(text(renderWith(db, 'root_cause', scope))).toContain(`Change-point detected at ${timeOf(onset)} yesterday`);
+    // Events before midnight carry their date above the time; the payments listed are all today's, times alone.
+    const deploy = rows(renderWith(db, 'related_events', scope)).find((r) => /Kestrel gateway v4\.12/.test(r))!;
+    const ev = db.events.find((e) => /Kestrel gateway v4\.12/.test(e.title) && e.ts < startOfDay(now) && e.ts > now - 86_400_000)!;
+    expect(deploy.startsWith(`${dateOf(ev.ts)} ${timeOf(ev.ts)}`)).toBe(true);
+    const failed = applyScope(db.transactions, { ...scope, statuses: ['failed'] });
+    expect(failed.length).toBeGreaterThan(0);
+    expect(failed.every((t) => t.ts >= startOfDay(now))).toBe(true);
   });
 });
 

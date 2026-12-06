@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { Scope } from '../data/query';
-import { attemptsOf, dateOf, inr, pct, plural, timeOf, vsNormal } from '../data/query';
+import { attemptsOf, dateOf, inr, pct, plural, timeOf, vsNormal, whenOf } from '../data/query';
 import { inPeriod } from '../data/periods';
 import { api } from '../data/store';
 import { ERROR_CODES, startOfDay, todayWindow } from '../data/generate';
@@ -60,8 +60,8 @@ export const failedTx: W = ({ db, scope, variant, openRecord }) => {
       </div>
       <DataTable maxRows={variant === 'compact' ? 5 : 8} onRow={(i) => openRecord({ kind: 'tx', id: list[i].id })} rowLabel={(i) => `Open payment ${list[i].id}`}
         columns={variant === 'compact' ? ['Time', 'Amount', 'Error'] : ['Time', 'ID', 'Merchant', 'Method', 'Gateway', 'Bank', 'Amount', 'Error']}
-        rows={list.map((t) => variant === 'compact' ? [timeOf(t.ts), inr(t.amount), <code>{err(t)}</code>]
-          : [timeOf(t.ts), <code>{t.id}</code>, <BrandName name={t.merchant} />, <BrandName name={t.method} />, <BrandName name={t.gateway} />, t.bank, inr(t.amount), <code title={ERROR_CODES[err(t) ?? '']}>{err(t)}{t.retried ? <Icon name="retry" size={12} className="inline-icon" label="retried" /> : null}</code>])} />
+        rows={list.map((t) => variant === 'compact' ? [whenOf(t.ts, db.now), inr(t.amount), <code>{err(t)}</code>]
+          : [whenOf(t.ts, db.now), <code>{t.id}</code>, <BrandName name={t.merchant} />, <BrandName name={t.method} />, <BrandName name={t.gateway} />, t.bank, inr(t.amount), <code title={ERROR_CODES[err(t) ?? '']}>{err(t)}{t.retried ? <Icon name="retry" size={12} className="inline-icon" label="retried" /> : null}</code>])} />
     </div>
   );
 };
@@ -103,11 +103,11 @@ export const rootCause: W = ({ db, scope, refine, completeStage, variant }) => {
       <div className="callout tone-bad">
         <div className="eyebrow">{inc ? <><Icon name="lock" size={12} /> Confirmed incident {inc.id}</> : 'Most likely root cause'}</div>
         <div className="callout-title">{inc ? inc.label : top.label}</div>
-        {inc ? <p>{inc.sample ? <>{rateCounts(inc.sample.failed, inc.sample.settled)} {inc.baselineRate === null ? '— ' : 'vs '}{baselineText({ baselineRate: inc.baselineRate, history: inc.sample.history })}</> : vsNormal(inc.failRate, inc.baselineRate)} when you confirmed it at {timeOf(inc.confirmedAt)}.</p> : <p>{describeCluster(top, scope.timeLabel)}</p>}
+        {inc ? <p>{inc.sample ? <>{rateCounts(inc.sample.failed, inc.sample.settled)} {inc.baselineRate === null ? '— ' : 'vs '}{baselineText({ baselineRate: inc.baselineRate, history: inc.sample.history })}</> : vsNormal(inc.failRate, inc.baselineRate)} when you confirmed it at {whenOf(inc.confirmedAt, db.now)}.</p> : <p>{describeCluster(top, scope.timeLabel)}</p>}
         {drifted && <p className="small note-line"><Icon name="info" size={13} /> Now ranked first: <strong>{top.label}</strong> (after retries). The incident stays on <strong>{inc.label}</strong>.</p>}
         {/* The last line carries the actions at its end, so they don't sit alone under the text. */}
         <div className="act-row">
-          {began && <p className="muted small act-text">Change-point detected at <strong>{timeOf(began.at)}{began.at < startOfDay(db.now) ? (began.at >= startOfDay(db.now) - 86_400_000 ? ' yesterday' : `, ${dateOf(began.at)}`) : ''}</strong> — since then {rateCounts(began.failed, began.settled)} in this segment.</p>}
+          {began && <p className="muted small act-text">Change-point detected at <strong>{whenOf(began.at, db.now)}</strong> — since then {rateCounts(began.failed, began.settled)} in this segment.</p>}
           <div className="act-group">
             {inc ? <span className="pill tone-neutral"><Icon name="lock" size={11} /> Target locked {timeOf(inc.confirmedAt)}</span>
               : <button className="btn sm" onClick={() => { confirmFrom(db, scope); completeStage('root'); }}>Confirm root cause</button>}
@@ -138,7 +138,7 @@ export const relatedEvents: W = ({ db, scope }) => {
       <ol className="timeline" {...(shown.length > 1 ? { 'data-grow': '' } : {})} style={spread ? { gap: 12 + spread } : undefined}>
         {shown.map(({ event: e, relevance, why, role }) => (
           <li key={e.id} className={`sev-${e.severity}`}>
-            <div className="tl-time">{timeOf(e.ts)}</div>
+            <div className="tl-time">{e.ts >= startOfDay(db.now) ? timeOf(e.ts) : <>{dateOf(e.ts)}<br />{timeOf(e.ts)}</>}</div>
             <div>
               <div className="row gap"><strong>{e.title}</strong><Pill tone={role === 'likely cause' ? 'bad' : role === 'symptom' ? 'warn' : 'neutral'}>{role}</Pill></div>
               <div className="muted small">{e.detail}</div>
@@ -164,8 +164,8 @@ function WindowEvents({ db, scope, onset, cap, grow }: { db: Parameters<W>[0]['d
   const before = newest.filter((e) => e.ts < from).slice(0, inside.length ? Math.max(0, Math.min(3, cap - inside.length)) : cap);
   const when = inPeriod(scope.timeLabel) || 'in this window';
   const resolved = db.incident?.resolvedAt && db.incident.resolvedAt >= from ? db.incident : undefined;
-  const why = onset !== undefined ? <>No changes or alerts near the failure onset at {timeOf(onset)}.</>
-    : resolved ? <>No failure spike now: incident {resolved.id} was resolved at {timeOf(resolved.resolvedAt!)}.</>
+  const why = onset !== undefined ? <>No changes or alerts near the failure onset at {whenOf(onset, db.now)}.</>
+    : resolved ? <>No failure spike now: incident {resolved.id} was resolved at {whenOf(resolved.resolvedAt!, db.now)}.</>
       : <>No failure spike {when}, so there is no onset to line events up with.</>;
   const sod = startOfDay(db.now);
   const n = inside.length + before.length;
@@ -237,7 +237,7 @@ export const resolution: W = ({ db, scope }) => {
       ? { title: `Ask ${inc.gateway} to roll back the change`, detail: `${inc.suspect.title}${lead}`, done: steps.rollback,
         action: <button className="btn sm" disabled={steps.rollback || resolved} onClick={() => api.rollback(inc.gateway)}>Request rollback</button> }
       : { title: `Escalate to ${inc.gateway} with the evidence`, detail: noRollback(db, inc), done: steps.escalate,
-        action: <button className="btn sm" disabled={steps.escalate || resolved} onClick={() => api.escalate(inc.gateway, escalation(inc))}>Escalate</button> },
+        action: <button className="btn sm" disabled={steps.escalate || resolved} onClick={() => api.escalate(inc.gateway, escalation(inc, db.now))}>Escalate</button> },
     { title: steps.retry ? `Retried recoverable failures` : `Retry ${recoverable.length} recoverable failure${recoverable.length === 1 ? '' : 's'}`,
       detail: inc.retried ? `${inc.recovered} of ${inc.retried} recovered` : 'Timeouts, TLS and network errors only',
       done: steps.retry, action: <button className="btn sm" disabled={!recoverable.length || resolved} onClick={() => api.retryFailed(recoverable.map((t) => t.id), { incident: true })}>Retry {recoverable.length || ''}</button> },
@@ -268,7 +268,7 @@ export const resolution: W = ({ db, scope }) => {
         ))}
       </ol>
       {resolved ? (
-        <div className="callout tone-good"><Icon name="check" /> <strong>Resolved at {timeOf(inc.resolvedAt!)}</strong> <span className="muted">— {ev.n} new {pathNoun(inc)} after the fix, {ev.failed} failed.</span></div>
+        <div className="callout tone-good"><Icon name="check" /> <strong>Resolved at {whenOf(inc.resolvedAt!, db.now)}</strong> <span className="muted">— {ev.n} new {pathNoun(inc)} after the fix, {ev.failed} failed.</span></div>
       ) : doneCount === rows.length ? (
         <div className="callout"><strong>Checking recovery…</strong> <span className="muted">{Math.min(ev.n, OBSERVE_MIN)} of {OBSERVE_MIN} new {pathNoun(inc)} seen since the fix{ev.n ? `, ${ev.failed} failed` : ''} (needs live payments).</span></div>
       ) : null}
@@ -293,8 +293,8 @@ function noRollback(db: Parameters<W>[0]['db'], inc: Incident) {
   return `No change linked to ${inc.label} before the failures began, so nothing to roll back${near ? ` (${near.title}, ${Math.max(1, Math.round(Math.abs(ref - near.ts) / 60_000))} min ${near.ts <= ref ? 'before' : 'after'}, touches none of it)` : ''}.`;
 }
 /** What the gateway is told: the segment, the rate, the main error and when it began. */
-const escalation = (inc: Incident) =>
-  `${inc.label} · ${vsNormal(inc.failRate, inc.baselineRate)}${inc.onset ? ` since ${timeOf(inc.onset)}` : ''}.`;
+const escalation = (inc: Incident, now: number) =>
+  `${inc.label} · ${vsNormal(inc.failRate, inc.baselineRate)}${inc.onset ? ` since ${whenOf(inc.onset, now)}` : ''}.`;
 
 function Outcomes({ st, now }: { st: IncidentStatus; now: number }) {
   const { inc } = st;
@@ -336,7 +336,7 @@ export const incidentTimeline: W = ({ db, scope }) => {
         {entries.map((e, i) => (
           <li key={i} className={e.tone ? `tone-${e.tone}` : ''}>
             <span className="inc-dot" aria-hidden><Icon name={e.icon} size={12} /></span>
-            <span className="tl-time num">{timeOf(e.ts)}</span>
+            <span className="tl-time num">{e.ts >= startOfDay(db.now) ? timeOf(e.ts) : <>{dateOf(e.ts)}<br />{timeOf(e.ts)}</>}</span>
             <div><strong>{e.title}</strong><div className="muted small">{e.detail}</div></div>
           </li>
         ))}
