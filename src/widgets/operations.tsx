@@ -198,15 +198,37 @@ export const refundReview: W = ({ db, scope, openRecord }) => {
   );
 };
 
-export const refundBulk: W = ({ db, scope }) => {
+/** Windows offered when a typed date could not be read: the requests of the last week or month, by when they came. */
+const REFUND_WINDOWS = [7, 30].map((d) => ({ days: d, label: `Last ${d} days` }));
+
+export const refundBulk: W = ({ db, scope, entities, refine, widen }) => {
   // The preview names the period too when the request named one ("Yesterday · Card · Saffron Kitchen").
-  const at = actionScope(scope, { time: !scope.timeDefault, empty: 'All merchants' });
+  const base = actionScope(scope, { time: !scope.timeDefault, empty: 'All merchants' });
+  // Every date, chosen on purpose: the scope says so, also on the receipt.
+  const every = entities.timeExplicit && scope.from === undefined && scope.to === undefined;
+  const at = every ? { ...base, scope: `All dates · ${base.scope}` } : base;
   const b = refundBatch(db, scope);
   const last = latestReceipt(db, 'refunds', at.scopeKey);
+  // A date typed but not read ("since Diwali") leaves the batch wider than asked: the refunds can be read, but none
+  // is processed until a window is chosen, or every date on purpose.
+  const unread = !entities.timeExplicit ? entities.ignored?.find((n) => n.time) : undefined;
+  const who = activeFilters(scope).length ? base.scope : 'every merchant';
   return (
     <div className="stack">
       {last && <ReceiptCard r={last} />}
-      <ActionPreview verb="Process" noun={['refund', 'refunds']} scope={at.scope} ids={b.ids} amount={b.amount} onRun={() => api.processRefunds(b.ids, at)}
+      {unread && b.ids.length > 0 && (
+        <div className="callout" id="action-hold" role="note">
+          <span><strong>“{unread.term}” isn't a date this console can read.</strong> <span className="muted">Choose which requests to process — this batch is every date until then.</span></span>
+          <div className="row gap wrap">
+            {REFUND_WINDOWS.map((w) => (
+              <button key={w.days} className="btn sm" onClick={() => refine({ from: db.now - w.days * DAY, to: db.now, timeLabel: w.label, live: true, rolling: true })}>{w.label}</button>
+            ))}
+            <button className="btn ghost sm" onClick={() => widen(['timeLabel'])}>All dates for {who}</button>
+          </div>
+        </div>
+      )}
+      <ActionPreview verb="Process" noun={['refund', 'refunds']} scope={unread ? `${base.scope} · dates not chosen` : at.scope} ids={b.ids} amount={b.amount} onRun={() => api.processRefunds(b.ids, at)}
+        hold={unread ? `Choose the dates first: “${unread.term}” was not read` : undefined}
         empty={<>No pending refunds match {at.scope}</>}
         table={{ columns: ['Refund', 'Merchant', 'Amount', 'Reason', 'Requested'], rows: b.ready.map((r) => [<code>{r.id}</code>, <BrandName name={r.merchant} />, inr(r.amount), r.reason, ago(r.requestedTs, db.now)]) }}
         note={b.held.length > 0 && <p className="small muted">{b.held.length} flagged refund{b.held.length > 1 ? 's' : ''} held back for manual verification: {b.held.map((r) => r.id).join(', ')}.</p>} />

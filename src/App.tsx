@@ -325,7 +325,9 @@ export default function App() {
       const scope = keys.reduce(dropFilter, { ...s.entities.scope });
       // Widening the window means every date: mark it as chosen, so the task's default window is not put back.
       const allDates = keys.includes('timeLabel') || keys.includes('day');
-      return { ...s, entities: { ...s.entities, scope, compare: undefined, ...(allDates ? { timeExplicit: true } : {}),
+      // Every date chosen answers a date that could not be read: it is no longer said.
+      const ignored = allDates ? s.entities.ignored?.filter((n) => !n.time) : s.entities.ignored;
+      return { ...s, entities: { ...s.entities, scope, compare: undefined, ...(allDates ? { timeExplicit: true, ignored: ignored?.length ? ignored : undefined } : {}),
         mentions: s.entities.mentions.filter((m) => !keys.includes(m.key as keyof Scope)) } };
     }));
   }, [morph]);
@@ -336,7 +338,12 @@ export default function App() {
       for (const [k, v] of Object.entries(patch)) {
         if (Array.isArray(v)) v.forEach((x) => { if (!mentions.some((m) => m.value === x)) mentions.push({ key: k as keyof Scope, label: String(x), value: String(x) }); });
       }
-      return { ...s, entities: { ...s.entities, scope: { ...s.entities.scope, ...patch }, mentions } };
+      // A period chosen on the page ("Last 7 days" for a date that could not be read) is a period typed: its chip
+      // replaces any other, and the unread date it answers is no longer said.
+      if (patch.timeLabel === undefined) return { ...s, entities: { ...s.entities, scope: { ...s.entities.scope, ...patch }, mentions } };
+      const ignored = s.entities.ignored?.filter((n) => !n.time);
+      return { ...s, entities: { ...s.entities, scope: { ...s.entities.scope, ...patch }, timeExplicit: true, ignored: ignored?.length ? ignored : undefined,
+        mentions: [...mentions.filter((m) => m.key !== 'timeLabel'), { key: 'timeLabel', label: patch.timeLabel }] } };
     }));
   }, [morph]);
 

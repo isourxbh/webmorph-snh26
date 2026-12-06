@@ -37,7 +37,8 @@ export interface Entities {
   mentions: { key: keyof Scope | 'urgency' | 'focus'; label: string; value?: string; not?: boolean }[];
   timeExplicit: boolean;
   /** Things the user asked to filter by that WebMorph cannot (e.g. cash): shown, never silently dropped. */
-  ignored?: { term: string; note: string; chip?: string }[];
+  /** Words read but not used, each said in the header. `time`: a period that could not be placed ("since Diwali"). */
+  ignored?: { term: string; note: string; chip?: string; time?: true }[];
   /** "UPI vs card success rate today vs yesterday": the values set side by side within each of the two periods. */
   split?: { dim: CompareDim; values: string[] };
   /** Topic areas and words named in the request; the custom workspace is built from these. */
@@ -897,7 +898,7 @@ export function extractEntities(typed: string, now: number): Entities {
 
   const compareAsked = /\b(vs|versus|v|compare\w*|against|between)\b/.test(t);
   const ignored: NonNullable<Entities['ignored']> = [];
-  if (unreadTime) ignored.push({ term: unreadTime[0], chip: `“${unreadTime[0]}” not read`, note: `“${unreadTime[0]}” isn't a period this console can place — showing the task's own window` });
+  if (unreadTime) ignored.push({ term: unreadTime[0], chip: `“${unreadTime[0]}” not read`, note: `“${unreadTime[0]}” isn't a period this console can place — showing the task's own window`, time: true });
   let rest = t;
   for (const re of UNSUPPORTED_METHODS) {
     const m = rest.match(re);

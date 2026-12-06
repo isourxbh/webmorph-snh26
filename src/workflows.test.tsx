@@ -32,6 +32,47 @@ const render = (id: string, scope: Scope, intent: IntentId = 'overview', entitie
 };
 
 describe('scoped actions act on exactly what they show', () => {
+  it('a date that could not be read holds the bulk refund until the dates are chosen (B4)', () => {
+    store.reset();
+    const db = store.get();
+    // A merchant with refunds ready to process, at least one older than a week, so a window narrows the batch.
+    const m = [...new Set(db.refunds.map((x) => x.merchant))].find((x) => {
+      const b = refundBatch(db, { merchants: [x] });
+      return b.ready.length > 1 && b.ready.some((y) => y.requestedTs < db.now - 7 * 86_400_000) && b.ready.some((y) => y.requestedTs >= db.now - 7 * 86_400_000);
+    });
+    if (!m) return; // depends on the second the data is generated; the seeded browser run checks this case too
+    const { r, scope } = request(`Show pending refunds for ${m} since Diwali`);
+    expect(r.entities.ignored).toEqual([expect.objectContaining({ term: 'since diwali', time: true })]);
+    const all = refundBatch(db, scope);
+    const before = JSON.stringify(db.refunds);
+    const held = render('refund_bulk', scope, 'process_refunds', r.entities);
+    // The records can be read; the button names the batch but is disabled, and the scope says the dates are open.
+    expect(held).toMatch(new RegExp(`<button class="btn act"[^>]*disabled=""[^>]*>Process ${all.ids.length} refunds</button>`));
+    expect(held).toContain(`${m} · dates not chosen`);
+    expect(held).toContain('“since diwali” isn&#x27;t a date this console can read');
+    for (const label of ['Last 7 days', 'Last 30 days', `All dates for ${m}`]) expect(held).toContain(`>${label}</button>`);
+    all.ids.slice(0, 6).forEach((id) => expect(held).toContain(`>${id}<`));
+    expect(JSON.stringify(store.get().refunds)).toBe(before);
+
+    // Every date, chosen on purpose: the button acts, and the scope (and so the receipt) says every date.
+    const every = { ...r.entities, timeExplicit: true, ignored: undefined };
+    const open = render('refund_bulk', scope, 'process_refunds', every);
+    expect(open).toMatch(new RegExp(`<button class="btn act"(?![^>]*disabled)[^>]*>Process ${all.ids.length} refunds</button>`));
+    expect(open).toContain(`All dates · ${m}`);
+
+    // The last 7 days, chosen instead: only the requests of that week, and the receipt holds exactly those.
+    const week = { ...scope, from: db.now - 7 * 86_400_000, to: db.now, timeLabel: 'Last 7 days', live: true, rolling: true };
+    const b = refundBatch(db, week);
+    // Independently of the widget's selector: the raw rows.
+    const expected = db.refunds.filter((x) => x.merchant === m && x.status === 'pending' && !x.flagged && x.requestedTs >= week.from).map((x) => x.id).sort();
+    expect([...b.ids].sort()).toEqual(expected);
+    expect(b.ids.length).toBeLessThan(all.ids.length);
+    const res = api.processRefunds(b.ids, { scopeKey: scopeKey(week), scope: `Last 7 days · ${m}` });
+    expect([...res.ids].sort()).toEqual(expected);
+    expect(store.get().refunds.filter((x) => x.status === 'pending' && x.merchant === m).map((x) => x.id).sort())
+      .toEqual(all.ids.filter((id) => !expected.includes(id)).concat(all.held.map((x) => x.id)).sort());
+  });
+
   it('a merchant-scoped bulk refund previews and processes only that merchant’s refunds', () => {
     store.reset();
     const { r, scope } = request('Process pending refunds for Saffron Kitchen');

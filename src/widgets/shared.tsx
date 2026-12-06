@@ -240,8 +240,10 @@ export function IdList({ ids, max = 8 }: { ids: string[]; max?: number }) {
  * A scoped action, previewed before it runs: what the request was understood as, how many records,
  * how much money, and the exact IDs. The button acts on exactly those IDs — nothing outside the scope.
  */
-export function ActionPreview({ verb, noun, scope, ids, amount, note, onRun, empty, table }: {
+export function ActionPreview({ verb, noun, scope, ids, amount, note, onRun, empty, table, hold }: {
   verb: string; noun: [string, string]; scope: string; ids: string[]; amount?: number; note?: ReactNode; onRun: () => void; empty: ReactNode;
+  /** Why the action waits (the records can be read, not acted on): the button shows, disabled, with this reason. */
+  hold?: string;
   /** The affected records in detail (shown instead of bare IDs), so the evidence sits right beside the button. */
   table?: { columns: string[]; rows: ReactNode[][] };
 }) {
@@ -256,7 +258,7 @@ export function ActionPreview({ verb, noun, scope, ids, amount, note, onRun, emp
           <div><dt>{noun[1][0].toUpperCase() + noun[1].slice(1)}</dt><dd className="num">{n}</dd></div>
           {amount !== undefined && <div><dt>Total</dt><dd className="num">{inr(amount)}</dd></div>}
         </dl>
-        {n > 0 && <button className="btn act" onClick={onRun}>{verb} {n} {n === 1 ? noun[0] : noun[1]}</button>}
+        {n > 0 && <button className="btn act" onClick={onRun} disabled={!!hold} title={hold} aria-describedby={hold ? 'action-hold' : undefined}>{verb} {n} {n === 1 ? noun[0] : noun[1]}</button>}
       </div>
       {table && n ? <DataTable columns={table.columns} rows={table.rows} maxRows={6} /> : <IdList ids={ids} />}
       {note}
