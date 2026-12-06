@@ -86,6 +86,18 @@ export const impossibleNote = (s: Scope) => impossibleAmounts(s)
   ? `No payment can be ${amountWords(s, 'minAmount')} and ${amountWords(s, 'maxAmount')} at once, so nothing matches. For a range, try “between ${rupees(Math.min(s.minAmount!, s.maxAmount!))} and ${rupees(Math.max(s.minAmount!, s.maxAmount!))}”.`
   : undefined;
 
+/**
+ * "Today" typed just after midnight is the few minutes since midnight, as asked. Said once, with the wider window
+ * to ask for, so a near-empty page is never mistaken for a quiet night.
+ */
+export function earlyDayNote(s: Scope, now: number): string | undefined {
+  if (s.timeLabel !== 'Today' || s.timeDefault || s.from === undefined) return undefined;
+  const mins = Math.floor((now - s.from) / 60_000);
+  if (mins < 0 || mins >= 6 * 60) return undefined;
+  const ran = mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)}h ${mins % 60} min`;
+  return `Today began ${ran} ago — showing since midnight only. Ask for “last 24 hours” to include last night`;
+}
+
 export function applyScope(txs: Transaction[], s: Scope, opts: { ignoreStatus?: boolean } = {}): Transaction[] {
   return txs.filter((t) =>
     (s.from === undefined || t.ts >= s.from) &&

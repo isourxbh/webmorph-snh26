@@ -7,7 +7,7 @@ import { emptyLearned, implicitIntent, learnCorrection, rateLayout, rateWidget, 
 import { matchRoot } from './text';
 import { repairQuery } from './spell';
 import { generateDatabase, startOfDay } from '../data/generate';
-import { applyScope, summarize, timeOf } from '../data/query';
+import { applyScope, earlyDayNote, summarize, timeOf } from '../data/query';
 import type { OpsEvent, Transaction } from '../data/types';
 import { correlateEvents, describeCluster, detectOnset, findRootCauses, MIN_HISTORY } from './analysis';
 import { api, store } from '../data/store';
@@ -156,7 +156,9 @@ describe('entity extraction', () => {
       ['past 24h', 'Last 24h'], ['this year', 'This year'], ['last couple of days', 'Last 2 days']] as const) expect(parseTime(q, NOW)?.label).toBe(label);
     expect(parseTime('revenue over 5k', NOW)).toBeUndefined();
     const early = new Date('2026-12-03T01:00:00').getTime();
-    expect(parseTime('today', early)).toMatchObject({ from: early - 86_400_000, label: 'Last 24h' });
+    // "Today" typed is the calendar day, also just after midnight (B2).
+    expect(parseTime('today', early)).toMatchObject({ from: startOfDay(early), label: 'Today' });
+    expect(parseTime('since midnight', early)).toMatchObject({ from: startOfDay(early), label: 'Today' });
   });
 
   it('extracts filters, amounts, urgency and comparisons', () => {
@@ -489,7 +491,8 @@ describe('the incident story holds at any hour', () => {
   // lands within half an hour of the injected spike, and the Kestrel rollout is the likely cause.
   it('onset near the spike and the Kestrel rollout as the likely cause, all day', () => {
     const bad: string[] = [];
-    for (let m = 0; m < 24 * 60; m += 20) {
+    // From 00:20: at midnight itself a typed "today" has no payments yet (asserted below).
+    for (let m = 20; m < 24 * 60; m += 20) {
       const now = new Date('2026-12-04T00:00:00').getTime() + m * 60_000;
       const db = generateDatabase(now);
       const r = detectIntent("Investigate today's failed transactions", undefined, now);
@@ -500,6 +503,44 @@ describe('the incident story holds at any hour', () => {
       if (off > 30 || !/Kestrel gateway v4.12/.test(cause)) bad.push(`${Math.floor(m / 60)}:${m % 60} off ${off} cause ${cause}`);
     }
     expect(bad).toEqual([]);
+  });
+
+  it('just after midnight, "today" lists only since midnight, while the onset is still found last night (B2)', () => {
+    const now = new Date('2026-12-04T00:05:00').getTime();
+    const sod = startOfDay(now);
+    const db = generateDatabase(now);
+    const plan = (q: string) => { const r = detectIntent(q, undefined, now); return planLayout({ intent: r.intent!, entities: r.entities, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now }).scope; };
+    const today = plan('Show failed payments today');
+    expect(today).toMatchObject({ from: sod, to: now, timeLabel: 'Today' });
+    const failed = db.transactions.filter((t) => t.status === 'failed');
+    const shown = applyScope(db.transactions, today).map((t) => t.id).sort();
+    // Independently: every failed payment from midnight to now, and none from just before midnight.
+    expect(shown).toEqual(failed.filter((t) => t.ts >= sod && t.ts <= now).map((t) => t.id).sort());
+    expect(failed.some((t) => t.ts >= sod - 3_600_000 && t.ts < sod)).toBe(true);
+    // "Since 2 hours ago" reaches back into yesterday, as typed.
+    expect(plan('Show failed payments since 2 hours ago')).toMatchObject({ from: now - 2 * 3_600_000 });
+    // With no period typed, the task's own default still reads the last 24 hours before 6 AM.
+    expect(plan('Investigate failed transactions')).toMatchObject({ from: now - 86_400_000, timeLabel: 'Last 24h', timeDefault: true });
+    // The incident began at 21:05: its onset is still found from a since-midnight window (from 00:20 the Kestrel
+    // rollout is named too, above), and the page says how short "today" is so far, with the wider window to ask for.
+    const inv = plan("Investigate today's failed transactions");
+    expect(Math.abs(rootCauseOf(db, inv).onset! - (now - 3 * 3_600_000))).toBeLessThanOrEqual(30 * 60_000);
+    expect(earlyDayNote(inv, now)).toBe('Today began 5 min ago — showing since midnight only. Ask for “last 24 hours” to include last night');
+    expect(earlyDayNote(plan('Investigate failed transactions'), now)).toBeUndefined();
+    // Before 6 AM the onset (and so which change came before it) is the same as the last 24 hours would time it.
+    for (let m = 10; m < 6 * 60; m += 10) {
+      const t = new Date('2026-12-04T00:00:00').getTime() + m * 60_000;
+      const d = generateDatabase(t);
+      const r = detectIntent("Investigate today's failed transactions", undefined, t);
+      const typed = planLayout({ intent: r.intent!, entities: r.entities, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now: t }).scope;
+      expect(typed.from, `${m}`).toBe(startOfDay(t));
+      expect(rootCauseOf(d, typed).onset, `${m}`).toBe(rootCauseOf(d, { ...typed, from: t - 86_400_000, timeLabel: 'Last 24h' }).onset);
+    }
+    // At midnight itself "today" holds nothing yet.
+    const midnight = new Date('2026-12-04T00:00:00').getTime();
+    const r = detectIntent('Show failed payments today', undefined, midnight);
+    const s0 = planLayout({ intent: r.intent!, entities: r.entities, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now: midnight }).scope;
+    expect(applyScope(generateDatabase(midnight).transactions, s0).filter((t) => t.ts < midnight)).toEqual([]);
   });
 });
 

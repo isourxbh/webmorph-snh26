@@ -1,7 +1,7 @@
 import type { PaymentMethod, Region, TxStatus } from '../data/types';
 import { ALL_VALUES, LOCALE, allBut, maxLabel, minLabel, valueLabel } from '../data/query';
 import type { FilterKey, Scope } from '../data/query';
-import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS, startOfDay, todayWindow } from '../data/generate';
+import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS, startOfDay } from '../data/generate';
 import { levenshtein, matchRoot, normalise, tokenize } from './text';
 import { AREAS } from './catalog';
 import { repairQuery } from './spell';
@@ -191,7 +191,9 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
   if (/\b(this morning|since morning)\b/.test(t)) return now >= sod + 6 * HOUR ? { from: sod + 6 * HOUR, to: now, label: 'Since 6 AM' } : { from: sod, to: now, label: 'Since midnight' };
   // Parts of the day: since noon, this afternoon, this evening, last night / overnight, since midnight, since dawn.
   if (/\bsince (?:dawn|sunrise|daybreak|first light)\b/.test(t)) return now >= sod + 6 * HOUR ? { from: sod + 6 * HOUR, to: now, label: 'Since 6 AM' } : { from: sod, to: now, label: 'Since midnight' };
-  if (/\bsince (?:midnight|the start of (?:the )?day)\b/.test(t)) return { ...todayWindow(now), day: sod };
+  // "Today" and "since midnight" typed are the calendar day so far, also just after midnight. Only the console's own
+  // default reads as the last 24 hours before 6 AM (`todayWindow`): a typed day is never widened into yesterday.
+  if (/\bsince (?:midnight|the start of (?:the )?day)\b/.test(t)) return { from: sod, to: now, label: 'Today', day: sod };
   if (/\b(?:last night|overnight)\b/.test(t)) return { from: sod - 4 * HOUR, to: Math.min(now, sod + 6 * HOUR), label: 'Last night' };
   const partOfDay = t.match(/\b(?:this|since)\s+(afternoon|evening|noon|midday)\b/);
   if (partOfDay) {
@@ -200,7 +202,7 @@ function parseTimeRaw(text: string, now: number): TimeHit | { future: string } |
     const label = partOfDay[1] === 'afternoon' ? 'This afternoon' : partOfDay[1] === 'evening' ? 'This evening' : 'Since 12:00';
     return { from: start, to: partOfDay[1] === 'afternoon' ? Math.min(now, sod + 18 * HOUR - 1) : now, label };
   }
-  if (/\btoday\b|\btonight\b/.test(t)) return { ...todayWindow(now), day: sod };
+  if (/\btoday\b|\btonight\b/.test(t)) return { from: sod, to: now, label: 'Today', day: sod };
   if (/\bthis week\b|\bwtd\b/.test(t)) {
     const d = new Date(sod);
     const back = (d.getDay() + 6) % 7; // Monday start
@@ -524,7 +526,7 @@ function parseDates(raw: string, now: number): TimeHit | { future: string } | un
     const to = /\bbefore\s+$/.test(before) ? first.day - 1 : end(first.day);
     return { from: 0, to, label: `Until ${dayLabel(first.day)}` };
   }
-  if (first.day === sod) return undefined; // plain "today": the existing reading (Today, or Last 24h after midnight)
+  if (first.day === sod) return undefined; // plain "today": the existing reading (since midnight)
   if (first.day === sod - DAY) return undefined; // plain "yesterday"
   return range(first.day, first.day, first.word);
 }

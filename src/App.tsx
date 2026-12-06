@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { Scenario } from './data/generate';
 import { store, useDb } from './data/store';
-import { allBut, dropFilter, filterWords, impossibleNote, type FilterKey, type Scope } from './data/query';
+import { allBut, dropFilter, earlyDayNote, filterWords, impossibleNote, type FilterKey, type Scope } from './data/query';
 import { useEnvironment } from './hooks/useEnvironment';
 import { detectIntent, type IntentResult } from './engine/detect';
 import { converse, type Choice, type Turn, type View } from './engine/converse';
@@ -468,6 +468,7 @@ export default function App() {
         ? [`Demo data starts ${dateOf(firstTx)} — “${plan.scope.timeLabel}” shows the ${Math.max(1, Math.round((Math.min(plan.scope.to ?? db.now, db.now) - firstTx) / 86_400_000))} days available`] : []),
     // Bounds that contradict each other are kept as typed, and said to match nothing.
     ...(impossibleNote(plan.scope) ? [impossibleNote(plan.scope)!] : []),
+    ...(earlyDayNote(plan.scope, db.now) ? [earlyDayNote(plan.scope, db.now)!] : []),
   ];
   const simulated = sim.device !== 'auto' && sim.device !== env.device;
   const classes = [

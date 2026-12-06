@@ -119,34 +119,43 @@ const rcCache = new WeakMap<Database, Map<string, ReturnType<typeof computeRootC
 function computeRootCause(db: Database, scope: Scope) {
   const windowTx = applyScope(db.transactions, scope, { ignoreStatus: true });
   const from = scope.from ?? todayWindow(db.now).from;
-  const baseline = applyScope(db.transactions, { ...scope, from: from - 7 * DAY, to: from }, { ignoreStatus: true });
+  const end = scope.to ?? db.now;
+  // "Today" typed just after midnight lists only what came since midnight, but an incident that began last night is
+  // still timed from where it began: the onset, its history and the changes before it are read over the last 24 hours
+  // (the console's own default then). The failures counted stay the window's own.
+  const look = scope.timeLabel === 'Today' && end - from < 6 * 3_600_000 ? Math.min(from, end - DAY) : from;
+  const baseline = applyScope(db.transactions, { ...scope, from: look - 7 * DAY, to: look }, { ignoreStatus: true });
   // The history's exact make-up names it: filters, start, and how many payments settled and failed, end to end.
   let settled = 0, failedN = 0;
   for (const t of baseline) { if (t.status !== 'pending') settled++; if (t.status === 'failed') failedN++; }
   const { from: _f, to: _t, timeLabel: _l, live: _v, rolling: _r, day: _d, ...filters } = scope;
-  const historyKey = `${JSON.stringify(filters)}|${from}|${baseline.length}|${settled}|${failedN}|${baseline[0]?.id}|${baseline[baseline.length - 1]?.id}`;
+  const historyKey = `${JSON.stringify(filters)}|${look}|${baseline.length}|${settled}|${failedN}|${baseline[0]?.id}|${baseline[baseline.length - 1]?.id}`;
   const clusters = findRootCauses(windowTx, baseline, 4, historyKey);
   const top = clusters[0];
   const inTop = (t: Transaction) => !top || Object.entries(top.dims).every(([k, v]) => String(t[k as keyof Transaction]) === v);
   const segTx = top ? windowTx.filter(inTop) : windowTx;
+  // Read over the lookback, the incident is timed on its own segment, found from all its failures rather than the
+  // few since midnight (which name a vaguer one). Without a lookback this is the window's top segment.
+  const lookTx = look < from ? applyScope(db.transactions, { ...scope, from: look }, { ignoreStatus: true }) : windowTx;
+  const story = look < from ? findRootCauses(lookTx, baseline, 4, historyKey)[0] ?? top : top;
+  const inStory = (t: Transaction) => !story || Object.entries(story.dims).every(([k, v]) => String(t[k as keyof Transaction]) === v);
   // A segment without a gateway ("Meridian Bank · Card") also holds other gateways' everyday failures, which blur
   // when the spike began. When one gateway carries most of its failures, time the onset (and match the changes)
   // on that gateway's share of the segment.
-  const failed = segTx.filter((t) => t.status === 'failed');
+  const failed = (story ? lookTx.filter(inStory) : lookTx).filter((t) => t.status === 'failed');
   const byGw = new Map<string, number>();
   failed.forEach((t) => byGw.set(t.gateway, (byGw.get(t.gateway) ?? 0) + 1));
   const [gw, k] = [...byGw.entries()].sort((a, b) => b[1] - a[1])[0] ?? [];
-  const lead = top && !top.dims.gateway && gw && k! >= 0.6 * failed.length ? gw : undefined;
-  const timed = (t: Transaction) => inTop(t) && (!lead || t.gateway === lead);
-  const onset = detectOnset(windowTx.filter(timed), from, scope.to ?? db.now, baseline.filter(timed));
+  const lead = story && !story.dims.gateway && gw && k! >= 0.6 * failed.length ? gw : undefined;
+  const timed = (t: Transaction) => inStory(t) && (!lead || t.gateway === lead);
+  const onset = detectOnset(lookTx.filter(timed), look, end, baseline.filter(timed));
   // Events line up with the onset, inside the window: with no onset there is nothing to line them up with (the
   // widget then lists the window's own events), and a change after the window ends never explains it.
   // A confirmed incident inside the window is the target, as in Root Cause: events line up with its onset and its
   // names, also once its failures are retried away and something else ranks first.
-  const end = scope.to ?? db.now;
-  const byInc = db.incident && db.incident.onset !== undefined && db.incident.onset >= from && db.incident.onset <= end ? db.incident : undefined;
+  const byInc = db.incident && db.incident.onset !== undefined && db.incident.onset >= look && db.incident.onset <= end ? db.incident : undefined;
   const at = byInc?.onset ?? onset;
-  const events = at === undefined ? [] : correlateEvents(db.events.filter((e) => e.ts <= end), at, byInc ? undefined : top, db.now,
+  const events = at === undefined ? [] : correlateEvents(db.events.filter((e) => e.ts <= end), at, byInc ? undefined : story, db.now,
     byInc ? [...Object.values(byInc.dims).map(String), byInc.gateway] : lead ? [lead] : []);
   return { windowTx, segTx, clusters, top, onset, events };
 }

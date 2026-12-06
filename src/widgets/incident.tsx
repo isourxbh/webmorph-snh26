@@ -107,7 +107,7 @@ export const rootCause: W = ({ db, scope, refine, completeStage, variant }) => {
         {drifted && <p className="small note-line"><Icon name="info" size={13} /> Now ranked first: <strong>{top.label}</strong> (after retries). The incident stays on <strong>{inc.label}</strong>.</p>}
         {/* The last line carries the actions at its end, so they don't sit alone under the text. */}
         <div className="act-row">
-          {began && <p className="muted small act-text">Change-point detected at <strong>{timeOf(began.at)}</strong> — since then {rateCounts(began.failed, began.settled)} in this segment.</p>}
+          {began && <p className="muted small act-text">Change-point detected at <strong>{timeOf(began.at)}{began.at < startOfDay(db.now) ? (began.at >= startOfDay(db.now) - 86_400_000 ? ' yesterday' : `, ${dateOf(began.at)}`) : ''}</strong> — since then {rateCounts(began.failed, began.settled)} in this segment.</p>}
           <div className="act-group">
             {inc ? <span className="pill tone-neutral"><Icon name="lock" size={11} /> Target locked {timeOf(inc.confirmedAt)}</span>
               : <button className="btn sm" onClick={() => { confirmFrom(db, scope); completeStage('root'); }}>Confirm root cause</button>}

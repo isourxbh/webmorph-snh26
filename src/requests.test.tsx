@@ -37,7 +37,7 @@ describe('day words as typed', () => {
 
   it('marks the calendar day for today / yesterday, also just after midnight', () => {
     const sod = startOfDay(AFTER_MIDNIGHT);
-    expect(parseTime("reconcile todays' settlements", AFTER_MIDNIGHT)).toMatchObject({ day: sod, label: 'Last 24h' });
+    expect(parseTime("reconcile todays' settlements", AFTER_MIDNIGHT)).toMatchObject({ day: sod, from: sod, label: 'Today' });
     expect(parseTime("reconcile yesterdays' settlements", AFTER_MIDNIGHT)).toMatchObject({ day: sod - 86_400_000, label: 'Yesterday' });
     expect(parseTime('reconcile the books', NOW)).toBeUndefined();
     expect(parseTime('total revenue', NOW)).toBeUndefined();
