@@ -4,6 +4,9 @@
   "version": "1.0.0",
   "description": "WebMorph — an interface that reconfigures itself around user intent (SNH'26 Web Dev Track, SNH-WD-02)",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
