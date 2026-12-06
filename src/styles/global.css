@@ -344,6 +344,8 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 .stage-head h2 { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.25; }
 .stage-head h2:focus { outline: none; }
 .stage-head h2:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.drawer-head h2:focus { outline: none; }
+.drawer-head h2:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
 .stage-head p { margin-top: 1px; }
 .stage-num { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; font-weight: 600; font-size: 12.5px; flex: none; color: var(--muted); background: var(--surface-2); border: 1px solid var(--line); }
 .stage.active .stage-num { background: var(--cta-bg); color: var(--cta-ink); border-color: transparent; }
@@ -532,6 +534,7 @@ body.resizing { cursor: ew-resize; user-select: none; }
 .drawer-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .drawer-head h2 { font-size: 17px; }
 .drawer-body { padding: 16px 18px 40px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; color: var(--ink-2); }
+.drawer-body > .contents { display: contents; }
 .drawer-body h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); font-weight: 600; margin-top: 10px; }
 @keyframes fade { from { opacity: 0; } }
 @keyframes slide { from { transform: translateX(24px); opacity: 0; } }

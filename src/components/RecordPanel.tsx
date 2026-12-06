@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import type { Database, Transaction } from '../data/types';
 import { attemptsOf, dateOf, inr, timeOf } from '../data/query';
 import { api } from '../data/store';
@@ -10,7 +10,7 @@ import type { RecordRef } from '../widgets/registry';
 import { StatusPill } from '../widgets/shared';
 import { EvidenceChips } from '../widgets/operations';
 import { BrandName, Icon } from './Icons';
-import { Drawer } from './Panels';
+import { Drawer, FOCUSABLE } from './Panels';
 
 const DAY = 86_400_000;
 const when = (ts: number) => `${dateOf(ts)}, ${timeOf(ts)}`;
@@ -45,11 +45,34 @@ export function RecordPanel({ db, stack, open, back, onClose, goIntent }: {
   db: Database; stack: RecordRef[]; open: (r: RecordRef) => void; back: () => void; onClose: () => void; goIntent: (i: IntentId, q: string) => void;
 }) {
   const ref = stack[stack.length - 1];
-  const body = ref && renderRecord(db, ref, open, goIntent);
+  // Keyboard focus follows the trail: a linked record opened from here takes focus to its heading, and Back returns
+  // it to the link that opened it (found again by its place in the record, which renders the same way). The link
+  // itself unmounts when the record changes, so without this focus would fall to the page.
+  const box = useRef<HTMLDivElement>(null);
+  const trail = useRef<number[]>([]);
+  const depth = useRef(stack.length);
+  const focusables = () => [...(box.current?.closest('.drawer')?.querySelector('.drawer-body')?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
+  const openHere = (r: RecordRef) => {
+    trail.current[stack.length - 1] = focusables().indexOf(document.activeElement as HTMLElement);
+    open(r);
+  };
+  useEffect(() => {
+    const was = depth.current;
+    depth.current = stack.length;
+    if (stack.length === was) return;
+    const heading = box.current?.closest('.drawer')?.querySelector<HTMLElement>('.drawer-head h2');
+    if (stack.length > was) { heading?.focus(); return; }
+    const at = trail.current[stack.length - 1];
+    const link = at !== undefined && at >= 0 ? focusables()[at] : undefined;
+    (link ?? heading)?.focus();
+  }, [stack.length]);
+  const body = ref && renderRecord(db, ref, openHere, goIntent);
   return (
     <Drawer title={body?.title ?? 'Record'} onClose={onClose}>
-      {stack.length > 1 && <button type="button" className="btn ghost sm self-start" onClick={back}><Icon name="arrowLeft" size={14} /> Back</button>}
-      {body ? body.content : <p className="muted">This record is no longer in the data (it may have aged out of the retention window).</p>}
+      <div ref={box} className="contents">
+        {stack.length > 1 && <button type="button" className="btn ghost sm self-start" onClick={back}><Icon name="arrowLeft" size={14} /> Back</button>}
+        {body ? body.content : <p className="muted">This record is no longer in the data (it may have aged out of the retention window).</p>}
+      </div>
     </Drawer>
   );
 }

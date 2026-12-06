@@ -22,7 +22,7 @@ export type Accent = 'amber' | 'emerald' | 'indigo';
 export const ACCENTS: [Accent, string][] = [['amber', 'Amber'], ['emerald', 'Emerald'], ['indigo', 'Indigo']];
 
 const DRAWER_KEY = 'webmorph.drawerWidth', DRAWER_W = 560, DRAWER_MIN = 380;
-const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+export const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
  * Modal side panel. Focus moves in (to Close), Tab and Shift+Tab stay inside, Escape closes from anywhere,
@@ -83,7 +83,7 @@ export function Drawer({ title, onClose, children }: { title: string; onClose: (
             else if (e.key === 'Home') { e.preventDefault(); resize(DRAWER_W); }
             else if (e.key === 'End') { e.preventDefault(); resize(window.innerWidth); }
           }} />
-        <header className="drawer-head"><h2>{title}</h2><button className="icon-btn" onClick={onClose} aria-label="Close" autoFocus><Icon name="x" /></button></header>
+        <header className="drawer-head"><h2 tabIndex={-1}>{title}</h2><button className="icon-btn" onClick={onClose} aria-label="Close" autoFocus><Icon name="x" /></button></header>
         <div className="drawer-body">{children}</div>
       </aside>
     </div>
