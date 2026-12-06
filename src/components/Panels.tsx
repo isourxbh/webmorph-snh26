@@ -55,9 +55,17 @@ export function Drawer({ title, onClose, children }: { title: string; onClose: (
     };
   }, [opener]);
   // Drag the left edge (or use the arrow keys on it) to widen the panel; the width is kept for next time.
-  const [width, setWidth] = useState(() => Number(localStorage.getItem(DRAWER_KEY)) || DRAWER_W);
+  const [width, setWidth] = useState(() => {
+    try { return Number(localStorage.getItem(DRAWER_KEY)) || DRAWER_W; }
+    catch { return DRAWER_W; }
+  });
   const fit = (w: number) => Math.round(Math.max(DRAWER_MIN, Math.min(window.innerWidth - 48, w)));
-  const resize = (w: number) => { const v = fit(w); setWidth(v); localStorage.setItem(DRAWER_KEY, String(v)); };
+  const resize = (w: number) => {
+    const v = fit(w);
+    setWidth(v);
+    try { localStorage.setItem(DRAWER_KEY, String(v)); }
+    catch { /* Width still applies for this session when storage is unavailable. */ }
+  };
   const drag = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();

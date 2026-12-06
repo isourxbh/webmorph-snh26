@@ -287,7 +287,10 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
   const lastStage = useRef({ stage: activeStage, step: plan.oneStageAtATime, intent: plan.intent });
   /** Set when a click inside a step selects it: that must highlight the step, not scroll the page. */
   const quiet = useRef(false);
-  const [pinsOpen, setPinsOpen] = useState(() => localStorage.getItem(PINS_KEY) !== '0');
+  const [pinsOpen, setPinsOpen] = useState(() => {
+    try { return localStorage.getItem(PINS_KEY) !== '0'; }
+    catch { return true; }
+  });
   const togglePins = () => setPinsOpen((o) => { try { localStorage.setItem(PINS_KEY, o ? '0' : '1'); } catch { /* ignore */ } return !o; });
   const [viewport, setViewport] = useState({ w: window.innerWidth, h: window.innerHeight });
   useEffect(() => {

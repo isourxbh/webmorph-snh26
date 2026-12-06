@@ -33,21 +33,26 @@ import { incidentStatus } from './data/incident';
 import { loadWorkspaces, storeWorkspaces, type SavedWorkspace } from './data/workspaces';
 import type { LayoutPlan } from './engine/planner';
 
+function readPreference(key: string): string | null {
+  try { return localStorage.getItem(key); }
+  catch { return null; }
+}
+
 const THEME_KEY = 'webmorph.theme';
 /** First visit follows the OS preference; an explicit choice is remembered. */
 function initialTheme(): Theme {
-  const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(THEME_KEY) : null;
+  const saved = readPreference(THEME_KEY);
   if (saved === 'dark' || saved === 'light') return saved;
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 const ACCENT_KEY = 'webmorph.accent';
 const initialAccent = (): Accent => {
-  const a = typeof localStorage !== 'undefined' ? localStorage.getItem(ACCENT_KEY) : null;
+  const a = readPreference(ACCENT_KEY);
   return a === 'emerald' || a === 'indigo' ? a : 'amber';
 };
 const LIVE_MS = 4000;
 const STEP_KEY = 'webmorph.stepview';
-const initialStepView = (): StepView => (localStorage.getItem(STEP_KEY) === 'all' ? 'all' : 'step');
+const initialStepView = (): StepView => (readPreference(STEP_KEY) === 'all' ? 'all' : 'step');
 
 interface Session {
   query: string;
