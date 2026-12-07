@@ -411,7 +411,13 @@ export default function App() {
     setRecords(stack);
     setAnnounce(`Back to ${stopLabel(was)}.`);
   };
-  const widgetProps = { db, scope: plan.scope, intent: session.intent, entities: session.entities, refine, completeStage, goIntent, widen, openRecord };
+  const goFromWidget: typeof goIntent = (intent, query, stage, focusId) => {
+    if (session.intent !== 'overview' && intent !== 'overview') {
+      setTrail((t) => pushStop(t, { intent: session.intent, query: session.query, session, records: [] }, { intent, query }));
+    }
+    goIntent(intent, query, stage, focusId);
+  };
+  const widgetProps = { db, scope: plan.scope, intent: session.intent, entities: session.entities, refine, completeStage, goIntent: goFromWidget, widen, openRecord };
 
   /** Restart demo (simulation controls): a fresh Kestrel incident; progress, receipts and decisions are cleared. */
   const resetScenario = (scenario: Scenario = 'linked') => {
