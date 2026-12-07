@@ -16,5 +16,8 @@ export const useGrow = () => useContext(GrowContext);
 export const ScaleContext = createContext(1);
 export const useScale = () => useContext(ScaleContext);
 
+/** True when the current step already displays its region chart. */
+export const HasRegionBreakdownContext = createContext(false);
+
 /** Rows a table or list can add for a given amount of extra height. */
 export const extraRows = (grow: number, rowHeight = 40) => Math.max(0, Math.floor(grow / rowHeight));

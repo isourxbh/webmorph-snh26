@@ -763,7 +763,7 @@ export function measureIn(t: string): MeasureKey | undefined {
 
 /** Measures named outright, as nouns: "volume", "latency", "failure rate". "Failed payments" names a filter instead. */
 const MEASURE_NOUN = /\b(volumes?|gtv|tpv|revenue|sales|gmv|turnover|earnings|income|latency|speed|response times?|(?:success|approval|conversion|failure|decline|error) rates?|failures|declines|traffic)\b(?!\s+(?:payments?|transactions?|txns?|orders?))/;
-const BY_PHRASE = /\b(?:by|in terms of|based on|on the basis of|measured by)\s+(?:the\s+)?(?:their\s+)?((?:[\w-]+\s*){1,3})/;
+const BY_PHRASE = /\b(?:by|in terms of|based on|on (?:the )?basis of|measured by)\s+(?:the\s+)?(?:their\s+)?((?:[\w-]+\s*){1,3})/;
 const MEASURES_SAID = 'success rate, failures, payment volume, net revenue, payments or latency';
 /** Measures people ask for that this console does not keep. */
 const UNKEPT_MEASURE = /\b(aov|average (?:order|ticket|basket) (?:value|size)|ticket size|basket size|refunds?|refund rate|chargebacks?|disputes?|margins?|fees?|mdr|retention|churn|nps|customers|users|profit margin)\b/;

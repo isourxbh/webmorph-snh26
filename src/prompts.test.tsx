@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { converse, liveApplicable, type Turn, type View } from './engine/converse';
-import { extractEntities, futureTime, parseTime } from './engine/entities';
+import { extractEntities, futureTime, namedMeasure, parseTime } from './engine/entities';
 import { detectIntent } from './engine/detect';
 import { planLayout } from './engine/planner';
 import { DEFAULT_CONTEXT } from './engine/context';
@@ -10,7 +10,7 @@ import { generateDatabase, historyStart } from './data/generate';
 import { dateOf, rateText, type Scope } from './data/query';
 import { comparePeriods, periodLabel } from './data/periods';
 import { WIDGETS, type WidgetProps } from './widgets/registry';
-import { GrowContext } from './widgets/space';
+import { GrowContext, HasRegionBreakdownContext } from './widgets/space';
 import { enterHint } from './components/CommandBar';
 
 /**
@@ -34,10 +34,12 @@ function talk(lines: string[]) {
 }
 const plan = (v: View) => planLayout({ intent: v.intent, entities: v.entities, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now: NOW });
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-const render = (id: string, v: View, scope: Scope, grow = 0) => {
+const render = (id: string, v: View, scope: Scope, grow = 0, hasRegionBreakdown = false) => {
   const props: WidgetProps = { db, scope, variant: 'full', intent: v.intent, entities: v.entities, refine: noop, completeStage: noop, goIntent: noop, widen: noop, openRecord: noop };
   const W = WIDGETS[id];
-  return renderToStaticMarkup(<GrowContext.Provider value={grow}><W {...props} /></GrowContext.Provider>);
+  return renderToStaticMarkup(<HasRegionBreakdownContext.Provider value={hasRegionBreakdown}>
+    <GrowContext.Provider value={grow}><W {...props} /></GrowContext.Provider>
+  </HasRegionBreakdownContext.Provider>);
 };
 const window = (q: string) => { const t = parseTime(q, NOW); return t && { label: t.label, from: new Date(t.from), to: new Date(t.to) }; };
 const at = (y: number, m: number, d: number) => new Date(y, m, d);
@@ -141,6 +143,13 @@ describe('rankings asked with a quality or a comparative', () => {
     expect(extractEntities('how many failed payments today', NOW).scope.statuses).toEqual(['failed']);
   });
 
+  it('treats “on basis of” as a measure phrase when comparing gateways', () => {
+    const result = applied(converse('Compare Kestrel vs Nimbus on basis of avg latency', HOME, undefined, NOW));
+    expect(result.intent).toBe('compare');
+    expect(result.entities.compare).toMatchObject({ values: ['Kestrel', 'Nimbus'], rank: { by: 'latency' } });
+    expect(namedMeasure('on basis of aov')).toEqual({ unkept: 'aov' });
+  });
+
   it('“more than ₹5,000” is an amount, and “more” alone ranks nothing', () => {
     const r = extractEntities('upi and card payments more than 5000', NOW);
     expect(r.question).toBeUndefined();
@@ -185,6 +194,17 @@ describe('steps that neither repeat nor run empty', () => {
     expect(tabs(tall)).toEqual([]);
     expect(text(tall).match(/net revenue/g)).toHaveLength(1); // the total in the first centre only
     expect(text(tall)).toContain('3 gateways');
+  });
+
+  it('uses merchant for the extra revenue donut only when a region chart already shares the step', () => {
+    const [{ view }] = talk(['Show revenue trends for last week']);
+    const p = plan(view);
+    const stage = p.stages.find((s) => s.id === 'breakdown')!;
+    const withRegion = stage.widgets.some((w) => w.id === 'region_breakdown');
+    const donuts = (paired: boolean) => [...render('revenue_breakdown', view, p.scope, 280, paired)
+      .matchAll(/aria-label="Revenue by (\w+):/g)].map((m) => m[1]);
+    expect(donuts(withRegion)).toEqual(['method', 'merchant']);
+    expect(donuts(false)).toEqual(['method', 'region']);
   });
 
   it('Top merchants marks the merchant you named, not the top three', () => {

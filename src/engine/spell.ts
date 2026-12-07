@@ -52,6 +52,7 @@ hi hey hello pls plz thx thanks kindly guys ok okay hmm um yo biz stuff it whats
 
 /** Everyday English around requests: known (so never read as an unknown name) but never a target for typo repair. */
 const COMMON = `
+basis based terms metric metrics measure measures criteria parameter parameters
 checkout complaining complaints owe owed matched matching
 ${INTENT_LIST.flatMap((intent) => Object.keys(intent.phrases ?? {})).join(' ')}
 not no yes one two three four five six seven eight nine ten first second third last next other another every each both either neither

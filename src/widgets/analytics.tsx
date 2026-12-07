@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useContext, useState } from 'react';
 import { ago, applyScope, dateOf, groupBy, inr, pct, plural, rateText, summarize, timeOf, type Summary } from '../data/query';
 import { api } from '../data/store';
 import { BANKS, GATEWAYS, MERCHANTS, METHODS, REGIONS } from '../data/generate';
@@ -9,7 +9,7 @@ import { compareSegments, isOpenDispute, refundStatesOf, scopeLabel, scopedDispu
 import { inPeriod } from '../data/periods';
 import { BrandMark, BrandName, Icon } from '../components/Icons';
 import { DataTable, DonutChart, HatchBar, Kpi, KpiRow, LineChart, RowFills, type DonutSlice } from './primitives';
-import { useGrow } from './space';
+import { HasRegionBreakdownContext, useGrow } from './space';
 import { OTHER, seriesColor } from './palette';
 import {
   DAY, SUCCESS_TARGET, StatusPill, actionScope, change, dataStart, downloadCsv, latestReceipt, previousWindow, segRows, useScoped, useSeries, type W,
@@ -29,8 +29,9 @@ export const revenueBreakdown: W = ({ db, scope, variant }) => {
   const tx = useScoped(db, scope);
   const total = summarize(tx).revenue || 1;
   // A step with room to spare shows the next splits under the first, rather than leaving the space empty.
+  const hasRegionChart = useContext(HasRegionBreakdownContext);
   const more = variant === 'text' ? 0 : Math.min(dims.length - 1, Math.floor(grow / 280));
-  const shown = [dim, ...dims.filter((d) => d !== dim).slice(0, more)];
+  const shown = [dim, ...dims.filter((d) => d !== dim && !(hasRegionChart && d === 'region')).slice(0, more)];
   const donut = (d: Split) => {
     const all = groupBy(tx, (t) => t[d]).sort((a, b) => b.revenue - a.revenue);
     // Merchants: the top six get one tone each, the long tail folds into a grey "Other".

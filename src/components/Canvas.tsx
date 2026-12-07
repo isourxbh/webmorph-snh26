@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { LayoutPlan, PlannedWidget } from '../engine/planner';
 import type { WidgetProps } from '../widgets/registry';
-import { GrowContext } from '../widgets/space';
+import { GrowContext, HasRegionBreakdownContext } from '../widgets/space';
 import { WidgetFrame, type FrameHandlers } from './WidgetFrame';
 import { Icon } from './Icons';
 
@@ -478,7 +478,9 @@ export function Canvas({ plan, widgetProps, handlers, ratings, activeStage, comp
                       </div>
                     </header>
                   )}
-                <div className="blocks">{layout(s.widgets, plan.columns, false, s.label)}</div>
+                <HasRegionBreakdownContext.Provider value={s.widgets.some((w) => w.id === 'region_breakdown')}>
+                  <div className="blocks">{layout(s.widgets, plan.columns, false, s.label)}</div>
+                </HasRegionBreakdownContext.Provider>
                 {plan.oneStageAtATime && bottomNav && next && (
                   <button className="btn wide" onClick={() => { if (!s.actionable) completeStage(s.id); setStage(i + 1); }}>Continue to {next.label} <Icon name="arrowRight" size={14} /></button>
                 )}
