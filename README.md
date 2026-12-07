@@ -4,7 +4,7 @@
 
 ![Track](https://img.shields.io/badge/SNH'26-Web_Development_Track-165744)
 ![Challenge](https://img.shields.io/badge/Challenge-SNH--WD--02-1f6feb)
-![Tests](https://img.shields.io/badge/tests-491_passing-2ea043)
+![Tests](https://img.shields.io/badge/tests-502_passing-2ea043)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
 **[▶ Live demo](https://isourxbh.github.io/webmorph-snh26/)** · **[🎬 Demo video](<VIDEO_LINK>)** · **[📄 Full details](docs/DETAILS.md)**
@@ -189,14 +189,14 @@ npm run dev        # http://localhost:5173
 | Command | Purpose |
 |---|---|
 | `npm run dev` | Start the development server |
-| `npm test` | Run all 491 tests |
+| `npm test` | Run all 502 tests |
 | `npm run build` | Type-check and build to `dist/` |
 | `npm run preview` | Serve the production build |
 | `npm run bench` | Engine timings at 10k / 30k / 60k payments |
 
 ## 9. Testing and performance
 
-- **491 passing tests** in 10 files: engine, requests, workflows, conversations, command bar, questions, prompts, records, time words, period phrases.
+- **502 passing tests** in 10 files: engine, requests, workflows, conversations, command bar, questions, prompts, records, time words, period phrases.
 - **64 registered widgets** in the catalog.
 
 `npm run bench`: time from typed request to rendered widget markup at the 60,000-payment retention cap (25 runs, Intel Core i5-12450H, Node 24, Linux; browser layout and paint not included):

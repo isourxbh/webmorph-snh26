@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { converse, liveApplicable, type Choice, type Turn, type View } from './engine/converse';
+import { converse, followUpLine, liveApplicable, type Choice, type Turn, type View } from './engine/converse';
 import { extractEntities } from './engine/entities';
 import { planLayout } from './engine/planner';
 import { DEFAULT_CONTEXT } from './engine/context';
@@ -111,6 +111,65 @@ describe('follow-ups change only what they name', () => {
       expect(r.followUp, q).toBeUndefined();
       expect(next.view.entities.scope.gateways, q).toBeUndefined();
     }
+  });
+
+  it.each(['URGENT card payments down!!', 'card payments are down', 'customers complaining that checkout is broken'])(
+    'opens the urgent resolution step for “%s” on its own or after refunds', (q) => {
+      const refunds = talk(['Process pending refunds for Saffron Kitchen yesterday'])[0].view;
+      for (const start of [HOME, refunds]) {
+        const [{ turn, view }] = talk([q], start);
+        expect(applied(turn).followUp).toBeUndefined();
+        expect(view.intent).toBe('investigate_failures');
+        expect(plan(view).stages[0]).toMatchObject({ id: 'resolve', label: 'Act now · Resolution' });
+        expect(view.entities.scope.merchants).toBeUndefined();
+        expect(view.entities.scope.statuses).toBeUndefined();
+        expect(view.entities.scope.refundStates).toBeUndefined();
+        expect(view.entities.timeExplicit).toBe(false);
+      }
+    },
+  );
+
+  it('ranks all merchants after a pending refunds request', () => {
+    const q = 'top merchant this month';
+    const [, next] = talk(['Process pending refunds', q]);
+    expect(applied(next.turn).intent).toBe('compare');
+    expect(applied(next.turn).followUp).toBeUndefined();
+    expect(next.view.entities).toEqual(talk([q])[0].view.entities);
+  });
+
+  it('leaves a weak new task to the detector instead of merging its card filter into refunds', () => {
+    const q = 'slow card payments today';
+    const [, next] = talk(['Process pending refunds', q]);
+    expect(next.turn).toEqual(converse(q, null, undefined, NOW));
+    expect(next.turn.result.followUp).toBeUndefined();
+  });
+
+  it('reads money owed to customers as a refund request', () => {
+    const [, next] = talk(['Show revenue trends for last week', 'show me money we owe customers']);
+    expect(applied(next.turn).intent).toBe('process_refunds');
+    expect(applied(next.turn).followUp).toBeUndefined();
+    expect(next.view.entities.timeExplicit).toBe(false);
+  });
+
+  it.each(["payouts didn't match the bank file", 'match payments'])('reads “%s” as reconciliation without a calendar filter', (q) => {
+    const [{ turn, view }] = talk([q]);
+    expect(applied(turn).intent).toBe('reconcile_settlements');
+    expect(view.entities.timeExplicit).toBe(false);
+    expect(applied(turn).repairs ?? []).not.toContainEqual({ from: 'match', to: 'march' });
+  });
+
+  it('keeps the original explanation when live morph or Enter reads the applied text again', () => {
+    let view = HOME;
+    for (const q of ["Investigate today's failed transactions", 'What about yesterday?', 'the day before']) {
+      const result = applied(converse(q, view, undefined, NOW));
+      if (view === HOME) expect(result.followUp).toBeUndefined();
+      else expect(followUpLine(result.followUp!)).toContain('instead of');
+      view = { query: q, intent: result.intent, entities: result.entities, result };
+      expect(applied(converse(q, view, undefined, NOW))).toEqual(result);
+    }
+    const [, yesterday, same] = talk(["Investigate today's failed transactions", 'What about yesterday?', 'only yesterday']);
+    expect(applied(yesterday.turn).followUp?.changed).toEqual(['Yesterday instead of Today']);
+    expect(followUpLine(applied(same.turn).followUp!)).toBe('');
   });
 
   it('a follow-up that keeps the task keeps the step you are on (the app passes it through)', () => {

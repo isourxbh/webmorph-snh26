@@ -11,5 +11,5 @@ export default defineConfig({
     },
   },
   plugins: [react()],
-  test: { environment: 'node', include: ['src/**/*.test.ts', 'src/**/*.test.tsx'] },
+  test: { environment: 'node', setupFiles: ['./scripts/test-clock.ts'], include: ['src/**/*.test.ts', 'src/**/*.test.tsx'] },
 });

@@ -24,7 +24,7 @@ import type { Learned } from './adaptation';
  */
 
 /** What the page shows now: the context a follow-up builds on. */
-export interface View { intent: IntentId; entities: Entities; query: string }
+export interface View { intent: IntentId; entities: Entities; query: string; result?: IntentResult | null }
 
 /** One answer to a question (or a way forward from a request that can't run): applied as is when picked. */
 export interface Choice { label: string; query: string; intent: IntentId; entities: Entities }
@@ -166,6 +166,7 @@ function followUpKind(n: string, r: IntentResult, prev: View | null, d: Delta): 
   const other = r.task && r.task.intent !== prev.intent ? r.task.intent : undefined;
   // In a custom workspace, naming a topic with "also" / "add" / "without" changes its topics, not the task.
   if (other && prev.intent === 'custom_view' && (ADDING.test(n) || d.areasOut.length) && (r.entities.focus?.areas.length || d.areasOut.length)) return 'refine';
+  if (r.entities.question && r.intent !== prev.intent) return null;
   if (other) return strong && (delta || !!r.task) ? 'switch' : null;
   // "How is X doing?" asks its own question, unless it is "how about X".
   if (HEALTH.test(n) && !strong && !/\b(?:what|how)\s+about\b/.test(n)) return null;
@@ -176,8 +177,11 @@ function followUpKind(n: string, r: IntentResult, prev: View | null, d: Delta): 
   const short = n.split(' ').filter(Boolean).length <= 6;
   // The same task restated ("URGENT: card payments failing on Kestrel!") starts fresh; only a bare comparison
   // ("card vs upi") during a comparison reorders it in place.
-  if (r.task) return short && !SHOW.test(n) && !ASKING.test(n) && r.task.intent === 'compare' && prev.intent === 'compare' ? 'fragment' : null;
-  return short && !SHOW.test(n) ? 'fragment' : null;
+  if (r.entities.urgency || r.entities.question || r.entities.periods || ASKING.test(n)) return null;
+  if (r.task) return short && !SHOW.test(n) && r.task.intent === 'compare' && prev.intent === 'compare' ? 'fragment' : null;
+  // Even weak evidence for another task should get its own reading or clarification.
+  if (r.weakTask && r.weakTask !== prev.intent) return null;
+  return short && !SHOW.test(n) && !unknownWords(n).length ? 'fragment' : null;
 }
 
 /** The view, changed by a follow-up: what it names is replaced (or added / removed), everything else is kept. */
@@ -293,10 +297,14 @@ function merge(prev: View, r: IntentResult, d: Delta, kind: 'refine' | 'switch' 
   for (const k of ['minAmount', 'maxAmount'] as const) {
     const strict = k === 'minAmount' ? 'minExclusive' : 'maxExclusive';
     if (n.scope[k] !== undefined) {
+      const differs = scope[k] !== n.scope[k] || !!scope[strict] !== !!n.scope[strict];
       scope[k] = n.scope[k];
       if (n.scope[strict]) scope[strict] = true; else delete scope[strict];
-      changed.push(amountWords(scope, k));
-    } else if (d.widen.includes(k)) { delete scope[k]; delete scope[strict]; }
+      if (differs) changed.push(amountWords(scope, k));
+    } else if (d.widen.includes(k) && scope[k] !== undefined) {
+      changed.push(`removed ${amountWords(scope, k)}`);
+      delete scope[k]; delete scope[strict];
+    }
   }
 
   // Two periods named: a comparison of them, whatever the view was.
@@ -603,14 +611,24 @@ export function converse(text: string, prev: View | null, learned?: Learned, now
   // The answer to the question on screen, typed: the same as picking it.
   const answer = asked && answerOf(text, asked);
   if (answer) return { kind: 'apply', answer, result: { ...asked.result, intent: answer.intent, entities: answer.entities, needsClarification: false, clarifyReason: undefined } };
+  // The preview runs again when live morph updates the view. Reuse the interpretation that produced
+  // that exact view, so Enter neither loses the original change nor applies a relative period twice.
+  if (!asked && prev?.result && prev.query.trim() === text.trim() && prev.result.entities === prev.entities && prev.result.intent === prev.intent) {
+    return { kind: 'apply', result: { ...prev.result, intent: prev.intent } };
+  }
   // On a refund view a state said alone ("only rejected", "what about processed?") is the refunds' state.
-  const refundState = prev?.intent === 'process_refunds' && !/\brefund/i.test(text) && /\b(processed|approved|completed|rejected|denied|declined|refused)\b/i.test(text);
-  let r = detectIntent(refundState ? `${text} refunds` : text, learned, now);
+  const refundState = /^(?:(?:only|just|and|what about|how about)\s+)*(processed|approved|completed|rejected|denied|declined|refused)\b(?= *(?:[?.!]*$|(?:ones?|today|yesterday|this|last|for|since|on|from)\b))/i;
+  const query = prev?.intent === 'process_refunds' && !/\brefund/i.test(text)
+    ? text.trim().replace(refundState, '$& refunds') : text;
+  let r = detectIntent(query, learned, now);
+  if (query !== text) r = { ...r, query: text };
   const n = normalise(repairQuery(text).text);
+  let compareWithView = false;
   // "Compare with yesterday" on a view of today: the view's period and the one named, side by side.
   if (prev && !r.entities.periods && !r.entities.compare && /\b(?:compar\w*|vs|versus|against|than)\b/.test(n)) {
     const said = periodWords(text), mine = calendarOf(prev, now);
     if (said.length === 1 && mine && !samePeriod(said[0], mine)) {
+      compareWithView = true;
       const pair: [Period, Period] = [mine, said[0]];
       const w = pairScope(pair, now);
       const entities = edit(r.entities, { from: w.from, to: w.to, timeLabel: w.timeLabel, live: w.live, rolling: undefined, day: undefined }, { periods: pair, timeExplicit: true, compare: undefined, compareIssue: undefined });
@@ -618,7 +636,7 @@ export function converse(text: string, prev: View | null, learned?: Learned, now
     }
   }
   const d = readDelta(n, now);
-  const kind = followUpKind(n, r, prev, d);
+  const kind = compareWithView && prev?.query.trim() ? 'fragment' : followUpKind(n, r, prev, d);
 
   const gap = gaps(text, n, r, kind ? prev : null, now);
   if (gap) return gap;
@@ -628,7 +646,7 @@ export function converse(text: string, prev: View | null, learned?: Learned, now
     const result: IntentResult & { intent: IntentId } = {
       ...r, intent: m.intent, entities: m.entities, needsClarification: false, clarifyReason: undefined,
       confidence: kind === 'fragment' ? 0.8 : kind === 'refine' ? 0.9 : Math.max(0.8, r.confidence),
-      followUp: { of: prev.query, changed: m.changed.length ? m.changed : ['nothing — the view already shows this'], kept: m.kept },
+      followUp: { of: prev.query, changed: m.changed, kept: m.kept },
     };
     // A bare name could narrow the view or open that name's own page: ask, with both as answers.
     const s = r.entities.scope;
@@ -685,6 +703,7 @@ export function unknownWords(text: string): string[] {
 
 /** For "Why this layout?" and the command bar: a follow-up, in one line. */
 export function followUpLine(f: NonNullable<IntentResult['followUp']>): string {
+  if (!f.changed.length) return '';
   return `${cap(f.changed.join('; '))}${f.kept.length ? ` · kept ${f.kept.join(', ')}` : ''}`;
 }
 

@@ -64,7 +64,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
   reconcile_settlements: {
     id: 'reconcile_settlements', label: 'Reconcile settlements', verb: 'Reconciling settlements', icon: 'swap',
     keywords: { settl: 4, reconcil: 4, payout: 3, ledger: 3, mismatch: 3, batch: 1.5, short: 1, missing: 1, books: 2 },
-    phrases: { 'close out': 2, 'match payments': 2 },
+    phrases: { 'close out': 2, 'match payments': 3 },
     tags: ['settlements', 'events'],
     stages: [
       { id: 'batches', label: 'Settlement Batches', hint: 'Expected vs settled per gateway and day', widgets: ['settlements_table', 'settlement_trend'] },
@@ -103,7 +103,7 @@ export const INTENTS: Record<IntentId, IntentDef> = {
   process_refunds: {
     id: 'process_refunds', label: 'Process refunds', verb: 'Processing refunds', icon: 'undo',
     keywords: { refund: 4, reimburs: 3, return: 1.5, cancel: 1, approv: 1 },
-    phrases: { 'money back': 3, 'pay back': 2, 'pending refund': 2, 'process refund': 2 },
+    phrases: { 'money we owe customers': 5, 'money back': 3, 'pay back': 2, 'pending refund': 2, 'process refund': 2 },
     tags: ['refunds'],
     stages: [
       { id: 'queue', label: 'Refund Queue', hint: 'Pending requests', widgets: ['refund_summary', 'refunds_queue'] },

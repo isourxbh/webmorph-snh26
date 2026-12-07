@@ -93,6 +93,7 @@ describe('a refund\'s own state is searched as asked (round 2)', () => {
     expect(say('for Monsoon Travels')).toEqual(['Processed', 'Monsoon Travels']);
     expect(say('only rejected')).toEqual(['Rejected', 'Monsoon Travels']);
     expect(say('what about approved?')).toEqual(['Processed', 'Monsoon Travels']);
+    expect(say('only rejected yesterday')).toEqual(['Yesterday', 'Rejected', 'Monsoon Travels']);
     say('show failed payments today');
     expect(view.entities.scope.refundStates).toBeUndefined();
   });
@@ -369,6 +370,22 @@ describe('the incident record', () => {
     const html = render('resolution', scope, 'investigate_failures');
     expect(html).toContain(inc.label);
     expect(html).toContain(`Reroute Kestrel card traffic → ${inc.failover}`);
+  });
+
+  it('rerouting a confirmed incident advances the visible counter, transfers its share and records the action', () => {
+    store.reset();
+    const { scope, inc } = confirm();
+    const playbook = () => render('resolution', scope, 'investigate_failures');
+    expect(playbook()).toContain('0 of 5 steps recorded');
+    const original = inc.routeBefore;
+    expect(original[inc.gateway]).toBeGreaterThan(0);
+    api.reroute(inc.gateway, inc.failover);
+
+    expect(playbook()).toContain('1 of 5 steps recorded');
+    expect(incidentStatus(store.get())!.steps.reroute).toBe(true);
+    const shares = Object.fromEntries(store.get().gateways.map((g) => [g.name, g.routingShare]));
+    expect(shares).toEqual({ ...original, [inc.gateway]: 0, [inc.failover]: original[inc.failover] + original[inc.gateway] });
+    expect(store.get().incident).toMatchObject({ id: inc.id, actions: [{ kind: 'reroute', detail: `${inc.gateway} → ${inc.failover}` }] });
   });
 
   it('actions on another gateway do not count, and “resolved” needs every step plus recovery evidence', () => {

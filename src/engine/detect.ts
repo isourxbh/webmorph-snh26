@@ -1,6 +1,6 @@
 import { INTENTS, INTENT_LIST, type IntentId } from './intents';
 import { AREA_BY_ID } from './catalog';
-import { HEALTH, bare, extractEntities, measureIn, splitExclusions, type CompareDim, type Entities } from './entities';
+import { HEALTH, PAYMENT_OUTAGE, bare, extractEntities, measureIn, splitExclusions, type CompareDim, type Entities } from './entities';
 import { matchRoot, normalise, tokenize } from './text';
 import { positiveScope } from '../data/query';
 import { MEASURES } from '../data/measures';
@@ -31,6 +31,8 @@ export interface IntentResult {
    * one: a follow-up like "what about yesterday?" has none, "show open chargebacks" has one.
    */
   task?: { intent: IntentId; score: number };
+  /** Task vocabulary below the threshold for choosing a task (e.g. "slow"). */
+  weakTask?: IntentId;
   /** Set when the request was read as a follow-up to the view on screen (see converse.ts). */
   followUp?: { of: string; changed: string[]; kept: string[] };
 }
@@ -90,6 +92,11 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
       if (best) evidence.push({ term: best < 1 ? `${term} (≈${root})` : term, weight: w * best, fuzzy: best < 1 });
       if (best && !GENERIC_ROOTS.has(root) && !(KIND_ROOTS[root] && entities.scope[KIND_ROOTS[root]]?.length)) mine += w * best;
     }
+    const outage = def.id === 'investigate_failures' && norm.match(PAYMENT_OUTAGE);
+    if (outage) {
+      evidence.push({ term: outage[0], weight: 6 });
+      mine += 6;
+    }
     for (const [phrase, w] of Object.entries(def.phrases ?? {})) {
       if (norm.includes(phrase)) { evidence.push({ term: `“${phrase}”`, weight: w }); if (!GENERIC_PHRASES.has(phrase)) mine += w; }
     }
@@ -107,7 +114,8 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
     return { intent: def.id, score: 0, evidence };
   });
   const ownTop = (Object.entries(own) as [IntentId, number][]).sort((a, b) => b[1] - a[1])[0];
-  const task = ownTop && ownTop[1] >= 2.5 ? { task: { intent: ownTop[0], score: ownTop[1] } } : {};
+  const task = ownTop && ownTop[1] >= 2.5 ? { task: { intent: ownTop[0], score: ownTop[1] } }
+    : ownTop && ownTop[1] > 0 ? { weakTask: ownTop[0] } : {};
 
   // Before any entity evidence: did the request contain a single task word? And a word this console doesn't know?
   const taskWords = ranked.some((r) => r.evidence.length > 0);

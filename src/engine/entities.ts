@@ -76,6 +76,9 @@ const UNSUPPORTED_METHODS: RegExp[] = [
   /\b(bnpl|buy now pay later|pay ?later)\b/, /\bdemand drafts?\b/,
 ];
 const URGENT_STRONG = /\b(urgent(ly)?|asap|emergency|critical|p0|sev ?1|immediately|right now)\b/g;
+// A concrete report of an unavailable payment path is urgent even without an urgency word.
+export const PAYMENT_OUTAGE = /\b(?:(?:card )?payments? (?:are |is )?down|checkout (?:is )?broken)\b(?! (?:by|from|to|\d))/;
+
 const URGENT_WEAK = /\b(quick(ly)?|fast|now|down|outage|losing|complain\w*|spik\w*|burning)\b|!{1,}/g;
 
 const DAY_NAMES = (n: number) => (n === 1 ? 'day' : 'days');
@@ -950,6 +953,8 @@ export function extractEntities(typed: string, now: number): Entities {
   if (scope.maxAmount !== undefined) mentions.push({ key: 'maxAmount', label: maxLabel(scope) });
 
   const strong = [...text.toLowerCase().matchAll(URGENT_STRONG)].map((m) => m[0]);
+  const outage = full.match(PAYMENT_OUTAGE);
+  if (outage) strong.push(outage[0]);
   const weak = [...text.toLowerCase().matchAll(URGENT_WEAK)].map((m) => m[0]);
   const urgency: Urgency = strong.length || weak.length >= 2 ? 2 : weak.length ? 1 : 0;
   if (urgency) mentions.push({ key: 'urgency', label: urgency === 2 ? 'Urgent' : 'Time-sensitive' });

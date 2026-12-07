@@ -138,7 +138,7 @@ export function ExplainPanel({ result, plan, ctx, entities, onClose }: { result:
   return (
     <Drawer title="Why this layout?" onClose={onClose}>
       <p className="explain-lead">{layoutSummary(plan, entities)}</p>
-      {result?.followUp ? (
+      {result?.followUp?.changed.length ? (
         <p className="small muted">A follow-up to <strong className="ink">“{result.followUp.of}”</strong>: {followUpLine(result.followUp)}.</p>
       ) : result && top && (
         <p className="small muted">Read as <strong className="ink">{INTENTS[plan.intent].label}</strong> · {(result.confidence * 100).toFixed(0)}% sure · from {top.evidence.slice(0, 3).map((e) => e.term).join(', ')}</p>

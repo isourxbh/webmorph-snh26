@@ -250,7 +250,7 @@ export default function App() {
   }, [morph]);
 
   /** The view on screen: what a follow-up in the command bar builds on. */
-  const view: View = useMemo(() => ({ intent: session.intent, entities: session.entities, query: session.query }), [session.intent, session.entities, session.query]);
+  const view: View = useMemo(() => ({ intent: session.intent, entities: session.entities, query: session.query, result: session.result }), [session.intent, session.entities, session.query, session.result]);
   /** Applies a turn of the conversation. A follow-up that keeps the task keeps your step and progress too. */
   const take = useCallback((q: string, turn: Turn, typed = true) => {
     // A typed answer to the question on screen: exactly as if that choice were picked (the bar shows its request).
@@ -264,7 +264,7 @@ export default function App() {
       const r = turn.result;
       const same = !!r.followUp && r.intent === session.intent;
       apply(r.intent, r.entities, q, r, same ? session.stage : 0, undefined, same ? session.completed : undefined);
-      if (r.followUp) setAnnounce(`Follow-up applied: ${r.followUp.changed.join('; ')}.`);
+      if (r.followUp?.changed.length) setAnnounce(`Follow-up applied: ${r.followUp.changed.join('; ')}.`);
     } else if (turn.kind === 'clarify') setClarify({ query: q, result: turn.result, reason: 'unsure' });
     else {
       setClarify({ query: q, result: turn.result, reason: 'unsure', turn });

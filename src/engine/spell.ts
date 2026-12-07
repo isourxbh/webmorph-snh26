@@ -1,4 +1,5 @@
 import { BANKS, GATEWAYS, MERCHANTS } from '../data/generate';
+import { INTENT_LIST } from './intents';
 import { levenshtein } from './text';
 
 /**
@@ -51,6 +52,8 @@ hi hey hello pls plz thx thanks kindly guys ok okay hmm um yo biz stuff it whats
 
 /** Everyday English around requests: known (so never read as an unknown name) but never a target for typo repair. */
 const COMMON = `
+checkout complaining complaints owe owed matched matching
+${INTENT_LIST.flatMap((intent) => Object.keys(intent.phrases ?? {})).join(' ')}
 not no yes one two three four five six seven eight nine ten first second third last next other another every each both either neither
 large larger largest huge tiny small smaller big bigger biggest high higher highest low lower lowest long short quick slow fast
 expire expires expiring expired expiry due soon later early late recently right wrong working work works worked broke broken break

@@ -197,7 +197,7 @@ export function CommandBar({ learned, view, currentKey, sync, onSubmit, onLiveAp
 
       <div id="cmd-status" className="sr-only" aria-live="polite">
         {turn?.kind === 'ask' ? `Will ask: ${turn.question}` : turn?.kind === 'unsupported' ? `Can't show this: ${turn.message}`
-          : preview && pIntent ? `Understood as ${pIntent.label}${ready?.followUp ? `, follow-up: ${followUpLine(ready.followUp)}` : ''}, ${(conf * 100).toFixed(0)} percent confident${preview.needsClarification ? ', will ask to clarify' : ''}.` : ''}
+          : preview && pIntent ? `Understood as ${pIntent.label}${ready?.followUp?.changed.length ? `, follow-up: ${followUpLine(ready.followUp)}` : ''}, ${(conf * 100).toFixed(0)} percent confident${preview.needsClarification ? ', will ask to clarify' : ''}.` : ''}
       </div>
 
       {expanded && (
@@ -216,7 +216,7 @@ export function CommandBar({ learned, view, currentKey, sync, onSubmit, onLiveAp
                   <span className={`intent-pill ${preview.needsClarification ? 'unsure' : ''}`}><Icon name={pIntent.icon} size={12} /> {pIntent.label}</span>
                   <span className="confbar" title={`Confidence ${(conf * 100).toFixed(0)}%`}><span style={{ width: `${conf * 100}%` }} /></span>
                   <span className="small num">{(conf * 100).toFixed(0)}%</span>
-                  {ready?.followUp
+                  {ready?.followUp?.changed.length
                     ? <span className="small cmd-follow"><strong>Follow-up</strong> · {followUpLine(ready.followUp)}</span>
                     : preview.entities.mentions.map((m, i) => <span key={i} className="chip static">{m.label}</span>)}
                   {preview.entities.ignored?.map((n) => <span key={n.term} className="chip static notice" title={n.note}><Icon name="info" size={12} /> {n.chip ?? <>“{n.term}” not tracked</>}</span>)}

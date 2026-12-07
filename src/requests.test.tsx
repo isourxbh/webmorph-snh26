@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { detectIntent } from './engine/detect';
 import { droppedMentions, extractEntities, parseTime } from './engine/entities';
@@ -19,10 +19,11 @@ import type { IntentId } from './engine/intents';
 const NOW = new Date('2026-12-03T15:30:00').getTime();
 const AFTER_MIDNIGHT = new Date('2026-12-03T00:20:00').getTime();
 const noop = () => undefined;
-const render = (id: string, q: string, now = store.get().now) => {
+const render = (id: string, q: string, db = store.get()) => {
+  const now = db.now;
   const r = detectIntent(q, undefined, now);
   const plan = planLayout({ intent: r.intent ?? 'overview', entities: r.entities, ctx: DEFAULT_CONTEXT, learned: emptyLearned(), now });
-  const props: WidgetProps = { db: store.get(), scope: plan.scope, variant: 'full', intent: (r.intent ?? 'overview') as IntentId, entities: r.entities, refine: noop, completeStage: noop, goIntent: noop, widen: noop, openRecord: noop };
+  const props: WidgetProps = { db, scope: plan.scope, variant: 'full', intent: (r.intent ?? 'overview') as IntentId, entities: r.entities, refine: noop, completeStage: noop, goIntent: noop, widen: noop, openRecord: noop };
   const Widget = WIDGETS[id];
   return renderToStaticMarkup(<Widget {...props} />);
 };
@@ -224,9 +225,7 @@ describe('review fixes (ASTRA, 3 Dec)', () => {
   });
 
   it('the open-dispute queue lists exactly the open disputes the summary counts', () => {
-    // A fixed clock: at some start times every generated dispute is still open, leaving no history to leave out.
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-04T15:30:00') });
-    try { store.reset(); } finally { vi.useRealTimers(); }
+    store.reset();
     const db = store.get();
     const open = db.disputes.filter((d) => d.status === 'open' || d.status === 'evidence').length;
     expect(db.disputes.length).toBeGreaterThan(open); // there is closed history to leave out
@@ -349,6 +348,14 @@ describe('final steps carry their own context', () => {
     expect(shown.length).toBeGreaterThan(0);
     const people = new Set(suspiciousCustomers(db, resolveScope('review_fraud', detectIntent(q, undefined, db.now).entities, db.now).scope).map((c) => c.customer));
     for (const c of shown) expect(people.has(c)).toBe(true);
+  });
+
+  it('shows an empty fraud payment list just after midnight when all card testing happened yesterday', () => {
+    const db = generateDatabase(new Date(2026, 11, 4, 0, 3).getTime());
+    expect(db.transactions.some((t) => t.riskScore >= 80)).toBe(true);
+    expect(db.transactions.filter((t) => t.riskScore >= 80 && t.ts >= startOfDay(db.now))).toHaveLength(0);
+    expect(render('customer_payments', 'Any suspicious card testing today?', db)).not.toContain('<td>');
+    expect(render('customer_payments', 'Any suspicious card testing yesterday?', db)).toContain('<td>CUS-7741');
   });
 
   it('card success by gateway draws one line per gateway on one scale', () => {
