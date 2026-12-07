@@ -5,6 +5,10 @@ import { droppedMentions, entitySignature } from '../engine/entities';
 import { converse, followUpLine, liveApplicable, type Turn, type View } from '../engine/converse';
 import { Icon } from './Icons';
 
+export function isCommandShortcut(e: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'key'>) {
+  return (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !document.querySelector('[role="dialog"]');
+}
+
 const RECENT_KEY = 'webmorph.recent.v1';
 const loadRecent = (): string[] => { try { return JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]'); } catch { return []; } };
 
@@ -75,7 +79,7 @@ export function CommandBar({ learned, view, currentKey, sync, onSubmit, onLiveAp
   // Ctrl/Cmd + K focuses the command bar from anywhere.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); inputRef.current?.focus(); inputRef.current?.select(); setOpen(true); }
+      if (isCommandShortcut(e)) { e.preventDefault(); inputRef.current?.focus(); inputRef.current?.select(); setOpen(true); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

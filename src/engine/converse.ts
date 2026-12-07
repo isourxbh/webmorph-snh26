@@ -3,7 +3,7 @@ import { LOCALE, amountWords, dateOf, maxLabel, minLabel, valueLabel } from '../
 import type { FilterKey, Scope } from '../data/query';
 import { AREA_BY_ID } from './catalog';
 import { detectIntent, type IntentResult } from './detect';
-import { HEALTH, extractEntities, futureTime, measureIn, parseTime, periodWords, type CompareDim, type Entities } from './entities';
+import { HEALTH, extractEntities, futureTime, measureIn, namedMeasure, parseTime, periodWords, type CompareDim, type Entities } from './entities';
 import { MEASURES } from '../data/measures';
 import { before, pairScope, periodLabel, periodStart, samePeriod, type Period } from '../data/periods';
 import { INTENTS, type IntentId } from './intents';
@@ -454,6 +454,13 @@ function baseOf(r: IntentResult, prev: View | null, followUp: boolean): { intent
 function gaps(text: string, n: string, r: IntentResult, prev: View | null, now: number): Turn | undefined {
   if (r.entities.filterConflict) {
     return { kind: 'unsupported', result: r, message: r.entities.filterConflict, choices: [] };
+  }
+  if (r.entities.question?.kind === 'rank') {
+    const { unkept } = namedMeasure(n);
+    if (unkept) return {
+      kind: 'unsupported', result: r, choices: [],
+      message: `Ranking by “${unkept}” is unavailable. Try net revenue, payment volume, success rate or latency.`,
+    };
   }
   const followUp = !!prev?.query.trim() && (STRONG.test(n) || WEAK.test(n)) && !r.task;
   const base = baseOf(r, prev, followUp);

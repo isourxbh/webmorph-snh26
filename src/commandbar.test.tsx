@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { answerOf, converse, type Turn, type View } from './engine/converse';
 import { extractEntities } from './engine/entities';
@@ -10,6 +10,7 @@ import { applyScope, impossibleNote, type Scope } from './data/query';
 import { compareSegments, isOpenDispute, refundBatch, scopedDisputes, scopedRefunds, txById } from './data/scoped';
 import type { Database, Dispute, Refund, Transaction } from './data/types';
 import { WIDGETS, type WidgetProps } from './widgets/registry';
+import { isCommandShortcut } from './components/CommandBar';
 import { ContextBar } from './components/Panels';
 import type { IntentId } from './engine/intents';
 
@@ -343,5 +344,34 @@ describe('C02 · a typed answer is the same as a click', () => {
     expect(last(['Compare payment apps', 'Show open chargebacks']).view.intent).toBe('manage_disputes');
     expect(last(['Compare payment apps', 'Is Kestrel healthy?']).view.intent).toBe('gateway_health');
     expect(last(['Compare payment apps', 'Compare UPI vs Card']).view.entities.compare?.values).toEqual(['UPI', 'Card']);
+  });
+});
+
+it('only handles Ctrl/Cmd+K when the modal drawer is closed', () => {
+  const querySelector = vi.fn((selector: string) => selector === '[role="dialog"]' ? {} : null);
+  vi.stubGlobal('document', { querySelector });
+  try {
+    for (const metaKey of [false, true]) {
+      expect(isCommandShortcut({ key: 'K', ctrlKey: !metaKey, metaKey })).toBe(false);
+    }
+    querySelector.mockReturnValue(null);
+    expect(isCommandShortcut({ key: 'k', ctrlKey: true, metaKey: false })).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps refunded payment statuses on Overview and refund requests in the queue', () => {
+  const { turn } = last(['show failed successful pending refunded payments']);
+  expect(turn).toMatchObject({ kind: 'apply', result: { intent: 'overview' } });
+  expect(turn.result.entities.scope.statuses?.slice().sort()).toEqual(['failed', 'pending', 'refunded', 'success']);
+  for (const query of ['process pending refunds', 'show processed refunds', 'refunds for Saffron Kitchen']) {
+    expect(last([query]).turn).toMatchObject({ kind: 'apply', result: { intent: 'process_refunds' } });
+  }
+});
+
+it('names the unavailable AOV measure before applying a superlative ranking', () => {
+  expect(last(['top merchant of last century by aov']).turn).toMatchObject({
+    kind: 'unsupported', message: expect.stringMatching(/aov.*revenue.*volume.*success rate.*latency/i),
   });
 });

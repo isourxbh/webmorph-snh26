@@ -67,8 +67,13 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
   const fixed = repairQuery(query);
   // "Between ₹500 and ₹5,000" is an amount range, not a comparison; words left out ("not failed", "except Kestrel
   // gateway") name what to leave out, not the task.
-  const tokens = tokenize(splitExclusions(normalise(fixed.text.replace(/\bbetween\s+(?=(?:rs\.?|inr|₹)?\s*\d)/gi, ' '))).kept);
-  const norm = normalise(fixed.text);
+  // In a payment list, “refunded” and its sibling status adjectives describe the records.
+  // Keep them for entity extraction, but score task words outside that list.
+  const taskText = fixed.text.replace(/\b(?:(?:failed|successful|pending|refunded)(?:[\s,]+(?:and\s+)?))+(?=(?:payments?|transactions?|txns?)\b)/gi,
+    (statuses) => /\brefunded\b/i.test(statuses) ? '' : statuses);
+  const statusList = taskText !== fixed.text;
+  const tokens = tokenize(splitExclusions(normalise(taskText.replace(/\bbetween\s+(?=(?:rs\.?|inr|₹)?\s*\d)/gi, ' '))).kept);
+  const norm = normalise(taskText);
   const entities = extractEntities(fixed.text, now);
   const repairs = fixed.fixes.length ? { repairs: fixed.fixes } : {};
   // A word repaired from a typo is still only a typo-match: it counts for less and can't carry a guess alone.
@@ -127,7 +132,7 @@ export function detectIntent(query: string, learned?: Learned, now = Date.now())
   // "by revenue") pick what to rank by, not a task of their own, and the names of the ranked kind are the field.
   const rank = entities.compare?.rank;
   const ranked1 = rank ? entities.compare!.dim : undefined;
-  if (s.statuses?.includes('failed') && rank?.by !== 'failures') boost('investigate_failures', 'status: failed', 1.5);
+  if (!statusList && s.statuses?.includes('failed') && rank?.by !== 'failures') boost('investigate_failures', 'status: failed', 1.5);
   // A merchant name is the subject of "how is X doing?", but only a filter in "process refunds for X":
   // it argues for merchant health strongly only when no other task has clear keyword evidence of its own.
   const otherTask = Math.max(0, ...ranked.filter((r) => r.intent !== 'merchant_health' && r.intent !== 'overview').map((r) => r.evidence.reduce((a, e) => a + e.weight, 0)));
