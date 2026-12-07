@@ -22,6 +22,7 @@ export type Question =
 
 export interface Entities {
   scope: Scope;
+  filterConflict?: string;
   urgency: Urgency;
   urgencyTerms: string[];
   /** `focus`: one value ranked against all the others ("compare Lumen Books with all merchants"). */
@@ -890,8 +891,19 @@ export function extractEntities(typed: string, now: number): Entities {
   };
   const named = namesIn(t);
   const outNames = namesIn(tOut);
+  let filterConflict: string | undefined;
+  const checkExclusions = (kind: string, included: string[], excluded: string[], known: readonly string[]) => {
+    if (!excluded.length || filterConflict) return;
+    const overlap = included.filter((v) => excluded.includes(v));
+    if (overlap.length) {
+      filterConflict = `Both included and excluded: ${overlap.join(', ')}. Remove the conflicting filter to continue.`;
+    } else if (known.every((v) => excluded.includes(v))) {
+      filterConflict = `All tracked ${kind} are excluded. Leave at least one included to see results.`;
+    }
+  };
   /** A filter's chips; an exclusion ("except Kestrel") filters to every other value and says "Not Kestrel gateway". */
   const setList = (k: FilterKey, label: (v: string) => string) => {
+    checkExclusions(k === 'methods' ? 'payment methods' : k, named[k], outNames[k], ALL_VALUES[k]);
     const out = outNames[k].filter((v) => !named[k].includes(v));
     if (named[k].length) {
       (scope as Record<string, unknown>)[k] = named[k].filter((v) => !out.includes(v));
@@ -934,7 +946,9 @@ export function extractEntities(typed: string, now: number): Entities {
   const statusesIn = (x: string) => STATUS_WORDS.filter(([re]) => re.test(x)).map(([, s]) => s);
   const outStatuses = tOut ? statusesIn(tOut) : [];
   const said = statusesIn(tStatus);
-  const statuses = said.length ? said : outStatuses.length ? (['success', 'failed', 'pending', 'refunded'] as TxStatus[]).filter((x) => !outStatuses.includes(x)) : [];
+  const outcomes: TxStatus[] = ['success', 'failed', 'pending', 'refunded'];
+  checkExclusions('payment statuses', said, outStatuses, outcomes);
+  const statuses = said.length ? said : outStatuses.length ? outcomes.filter((x) => !outStatuses.includes(x)) : [];
   if (statuses.length) { scope.statuses = statuses; statuses.forEach((s) => mentions.push({ key: 'statuses', label: s[0].toUpperCase() + s.slice(1), value: s })); }
 
   const gateways = named.gateways;
@@ -1070,7 +1084,7 @@ export function extractEntities(typed: string, now: number): Entities {
     else if (unkept) ignored.push({ term: unkept, chip: `“${unkept}” not a measure`, note: `“${unkept}” isn't a measure this console keeps — comparing by success rate. Ask by ${MEASURES_SAID}` });
   }
   const asked = question?.kind === 'rank' && compare?.rank !== question.rank ? undefined : question ?? pairQuestion;
-  return { scope, urgency, urgencyTerms: [...strong, ...weak], compare, ...(compareIssue ? { compareIssue } : {}), ...(periods ? { periods } : {}), ...(split ? { split } : {}), mentions, timeExplicit: !!time || !!periods, ...(ignored.length ? { ignored } : {}), focus, ...(asked ? { question: asked } : {}) };
+  return { scope, ...(filterConflict ? { filterConflict } : {}), urgency, urgencyTerms: [...strong, ...weak], compare, ...(compareIssue ? { compareIssue } : {}), ...(periods ? { periods } : {}), ...(split ? { split } : {}), mentions, timeExplicit: !!time || !!periods, ...(ignored.length ? { ignored } : {}), focus, ...(asked ? { question: asked } : {}) };
 }
 
 /**

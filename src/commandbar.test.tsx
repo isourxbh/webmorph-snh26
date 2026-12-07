@@ -53,6 +53,18 @@ describe('S06 · exclusions leave the named values out', () => {
   const except = last(['Show failed payments today except on Kestrel']).view;
   const all = last(['Show failed payments today']).view;
 
+  it('explains an exclusion covering every method without opening an unrestricted overview', () => {
+    const [before, after] = talk(['Show failed payments today', 'everything except UPI and Card and NetBanking and Wallet']);
+    expect(after.turn).toMatchObject({ kind: 'unsupported', message: expect.stringContaining('All tracked payment methods are excluded') });
+    expect(after.view).toBe(before.view);
+  });
+
+  it('warns when a refund request both includes and excludes the same merchant', () => {
+    const { turn, view } = last(['show refunds for Saffron Kitchen except Saffron Kitchen']);
+    expect(turn).toMatchObject({ kind: 'unsupported', message: expect.stringContaining('Both included and excluded: Saffron Kitchen') });
+    expect(view).toBe(HOME);
+  });
+
   it('“only Kestrel” and “except Kestrel” are disjoint and together are every failure of the day', () => {
     const a = failedIds(only), b = failedIds(except), every = failedIds(all);
     expect(a.length).toBeGreaterThan(0);

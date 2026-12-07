@@ -452,6 +452,9 @@ function baseOf(r: IntentResult, prev: View | null, followUp: boolean): { intent
 }
 
 function gaps(text: string, n: string, r: IntentResult, prev: View | null, now: number): Turn | undefined {
+  if (r.entities.filterConflict) {
+    return { kind: 'unsupported', result: r, message: r.entities.filterConflict, choices: [] };
+  }
   const followUp = !!prev?.query.trim() && (STRONG.test(n) || WEAK.test(n)) && !r.task;
   const base = baseOf(r, prev, followUp);
   const label = INTENTS[base.intent].label;
